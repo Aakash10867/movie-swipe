@@ -177,3 +177,22 @@ alter table public.profiles add column username text unique;
 
 -- new rooms start with no taste notes
 alter table public.rooms alter column taste_notes set default '';
+
+-- per-person preference answers (question cards)
+create table public.user_prefs (
+  user_id uuid references auth.users on delete cascade default auth.uid(),
+  key text not null,
+  answer jsonb,
+  answered_at timestamptz,
+  skips int not null default 0,
+  next_ask_at timestamptz,
+  primary key (user_id, key)
+);
+alter table public.user_prefs enable row level security;
+create policy "see own and roommates prefs" on public.user_prefs for select using (user_id = auth.uid() or public.shares_room(user_id));
+create policy "insert own prefs" on public.user_prefs for insert with check (user_id = auth.uid());
+create policy "update own prefs" on public.user_prefs for update using (user_id = auth.uid());
+create policy "delete own prefs" on public.user_prefs for delete using (user_id = auth.uid());
+alter table public.profiles add column note text;
+alter table public.rooms add column learned_summary text, add column learned_at timestamptz, add column learned_swipes int not null default 0;
+alter table public.titles add column original_language text;

@@ -95,7 +95,10 @@ async function loadRooms() {
 $("btn-create").onclick = async () => {
   const { data, error } = await sb.rpc("create_room", { room_name: $("new-room-name").value.trim() || "Movie night" });
   if (error) return toast(error.message);
-  await loadRooms(); openRoom(data);
+  await loadRooms(); await openRoom(data);
+  S.refilling = true; renderDeck();
+  try { await fn({ action: "calibrate", room_id: data.id }); } catch (e) { console.warn(e); }
+  S.refilling = false; loadDeck();
 };
 $("btn-join").onclick = async () => {
   const { data, error } = await sb.rpc("join_room", { room_code: $("join-code").value.trim() });
@@ -119,9 +122,12 @@ async function openRoom(room) {
   renderMembers(); renderRoomList();
   const me = S.members.find((m) => m.id === S.user.id);
   $("acct-who").textContent = "Signed in as " + (S.user.email?.endsWith("@users.movie-swipe.app") ? "@" + S.user.email.split("@")[0] : (me?.name || "") + " · " + (S.user.email || ""));
+  await loadPrefs();
   await loadSwipes();
   await loadDeck();
+  renderLearned(); renderPeople();
   setTimeout(pendingRatings, 800);
+  maybeLearn();
   if (channel) sb.removeChannel(channel);
   channel = sb.channel("swipes-" + room.id)
     .on("postgres_changes", { event: "*", schema: "public", table: "swipes" }, onRemoteSwipe)
@@ -165,6 +171,56 @@ async function loadSwipes() {
   updateBadge();
 }
 
+// ---------- preference question cards ----------
+const QUESTIONS = [
+  { key: "never", icon: "🚫", q: "Anything you never want to see?", multi: true,
+    opts: [["horror", "Horror"], ["gore", "Gore / violence"], ["anime", "Anime"], ["reality", "Reality shows"], ["sad", "Sad endings"], ["musicals", "Musicals"], ["war", "War"], ["slow", "Slow-burn"]] },
+  { key: "langs", icon: "🗣", q: "Languages you're happy with?", multi: true,
+    opts: [["en", "English"], ["hi", "Hindi"], ["ta", "Tamil"], ["te", "Telugu"], ["ml", "Malayalam"], ["ko", "Korean"], ["ja", "Japanese"], ["es", "Spanish"], ["any", "Any — subtitles are fine"]] },
+  { key: "genres", icon: "❤️", q: "Genres you love most?", multi: true,
+    opts: [["Comedy", "Comedy"], ["Romance", "Romance"], ["Thriller", "Thriller"], ["Action", "Action"], ["Drama", "Drama"], ["Science Fiction", "Sci-fi"], ["Fantasy", "Fantasy"], ["Mystery", "Mystery"], ["Crime", "Crime"], ["Animation", "Animation"], ["Documentary", "Documentary"], ["Horror", "Horror"]] },
+  { key: "length", icon: "⏱", q: "For films, usually how long?", multi: false, opts: [["90", "Under 1.5h"], ["120", "Under 2h"], ["any", "Any length"]] },
+  { key: "era", icon: "📅", q: "Classics, recent, or both?", multi: true, opts: [["classic", "Classics (before 2000)"], ["2000s", "2000s–2010s"], ["recent", "Recent (last 5 years)"], ["mix", "A mix of all"]] },
+  { key: "series", icon: "📺", q: "For series: short or long?", multi: false, opts: [["short", "Short (1–2 seasons)"], ["long", "Long, many seasons"], ["either", "Either"]] },
+];
+const NEVER_GENRES = { horror: ["Horror"], reality: ["Reality"], war: ["War", "War & Politics"], musicals: ["Music"] };
+const GENRE_ALIAS = { "Science Fiction": ["Sci-Fi & Fantasy"], Fantasy: ["Sci-Fi & Fantasy"], Action: ["Action & Adventure"] };
+S.prefs = new Map(); // user_id -> { key: row }
+S.session = { sinceQ: 0, qShown: 0, asked: new Set(), swipes: 0 };
+const ans = (uid, key) => S.prefs.get(uid)?.[key]?.answer || null;
+async function loadPrefs() {
+  const ids = S.members.map((m) => m.id);
+  const { data } = await sb.from("user_prefs").select("*").in("user_id", ids);
+  S.prefs = new Map();
+  for (const r of data || []) (S.prefs.get(r.user_id) || S.prefs.set(r.user_id, {}).get(r.user_id))[r.key] = r;
+  const { data: profs } = await sb.from("profiles").select("id, note").in("id", ids);
+  for (const p of profs || []) { const m = S.members.find((x) => x.id === p.id); if (m) m.note = p.note; }
+}
+// does this person's "never" list rule the title out?
+function neverVeto(uid, t) {
+  for (const k of ans(uid, "never") || []) {
+    if (k === "anime" ? (t.genres || []).includes("Animation") && t.original_language === "ja" : (NEVER_GENRES[k] || []).some((g) => (t.genres || []).includes(g))) return true;
+  }
+  return false;
+}
+// stated preferences nudge the predicted fit
+function prefAdjust(uid, t) {
+  let a = 0; const gs = t.genres || [];
+  const love = ans(uid, "genres") || [];
+  a += 0.3 * Math.min(2, love.filter((g) => gs.includes(g) || (GENRE_ALIAS[g] || []).some((x) => gs.includes(x))).length);
+  const langs = ans(uid, "langs");
+  if (langs?.length && !langs.includes("any") && t.original_language && !langs.includes(t.original_language)) a -= 0.8;
+  const len = ans(uid, "length")?.[0];
+  if (t.media_type === "movie" && t.runtime && len && len !== "any" && t.runtime > Number(len) + 10) a -= 0.5;
+  const era = ans(uid, "era");
+  if (era?.length && !era.includes("mix") && t.year) {
+    const now = new Date().getFullYear();
+    const bucket = t.year < 2000 ? "classic" : t.year >= now - 5 ? "recent" : "2000s";
+    if (!era.includes(bucket)) a -= 0.3;
+  }
+  return a;
+}
+
 // ---------- taste, group scoring & variety ----------
 const MOODS = {
   light: ["Comedy", "Romance", "Family", "Animation", "Music"],
@@ -206,12 +262,12 @@ function predict(uid, t) {
   const taste = tasteOf(uid), gs = t.genres || [];
   const g = gs.length ? gs.reduce((a, x) => a + (taste[x] || 0), 0) / gs.length : 0;
   const r = t.rating ? (t.rating - 6.5) / 6 : 0;
-  return Math.max(-1, Math.min(1, g * 1.5 + r));
+  return Math.max(-1, Math.min(1, g * 1.5 + r + prefAdjust(uid, t)));
 }
 // one person's signal on a title
 function signal(uid, t) {
   const s = swipeOf(uid, t.id);
-  if (!s) return { v: predict(uid, t), voted: false };
+  if (!s) return neverVeto(uid, t) ? { veto: true, voted: false } : { v: predict(uid, t), voted: false };
   if (s.status === "no") return { veto: true, voted: true };
   if (s.status === "want") return { v: daysAgo(s.updated_at) > 45 ? 1 : 2, want: true, voted: true };
   if (s.status === "maybe") return { v: 1, voted: true };
@@ -251,8 +307,10 @@ function deckScore(t, shown, recent) {
   const mood = S.mood === "any" ? 0 : fitsMood(t, S.mood) ? 1.5 : -1;
   const variety = -0.25 * Math.min(3, (t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0));
   const explore = t.source === "different" || t.source === "new" ? 0.3 : 0;
+  const calib = t.source === "calibration" ? (S.swipes.size < 10 ? 6 : -0.5) : 0;
+  const myNever = neverVeto(S.user.id, t) ? -5 : 0;
   const seenPenalty = shown[t.id] && !t.back ? -4 : 0;
-  return social + mine + mood + variety + explore + seenPenalty + Math.random() * 0.15;
+  return social + mine + mood + variety + explore + calib + myNever + seenPenalty + Math.random() * 0.15;
 }
 
 async function loadDeck() {
@@ -276,6 +334,7 @@ async function loadDeck() {
   });
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
   S.deck.sort((a, b) => sc.get(b.id) - sc.get(a.id));
+  if (S.qTop) S.deck.unshift(S.qTop);
   const moodKey = S.mood + S.media;
   if (S.mood !== "any" && !S.moodRefilled?.has(moodKey) && S.deck.filter((t) => fitsMood(t, S.mood)).length < 4) {
     (S.moodRefilled ||= new Set()).add(moodKey); renderDeck(); return refill();
@@ -310,6 +369,7 @@ function cardHTML(t) {
       <div class="t">${esc(t.title)}</div>
       <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}<span>${esc((t.genres || []).slice(0, 3).join(" · "))}</span></div>
       ${t.back ? `<div class="kind">↺ ${{ no: "You passed on this", maybe: "Still keen? You said Maybe", want: "Still want this?", watched: "Rewatch? You saw this" }[t.back.status]} ${t.back.days} day${t.back.days > 1 ? "s" : ""} ago</div>` : ""}
+      ${t.source === "calibration" ? `<div class="kind">🎯 Calibration</div>` : ""}
       ${t.source === "different" ? `<div class="kind">🎲 Something different</div>` : t.source === "new" ? `<div class="kind">🆕 New release</div>` : ""}
       ${t.reason ? `<div class="reason">✨ ${esc(t.reason)}</div>` : ""}
       <div class="ov">${esc(t.overview)}</div>
@@ -325,7 +385,8 @@ function renderDeck() {
     return;
   }
   const [top, next] = S.deck;
-  if (next) { const c = document.createElement("div"); c.className = "card back"; c.style.backgroundImage = `url(${poster(next.poster_path)})`; c.innerHTML = cardHTML(next); d.appendChild(c); }
+  if (next && !next.qcard) { const c = document.createElement("div"); c.className = "card back"; c.style.backgroundImage = `url(${poster(next.poster_path)})`; c.innerHTML = cardHTML(next); d.appendChild(c); }
+  if (top.qcard) { const c = document.createElement("div"); c.className = "card qcard"; c.innerHTML = qcardHTML(top); d.appendChild(c); bindQcard(c, top); drag(c, top); return; }
   const c = document.createElement("div"); c.className = "card"; c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(top);
   const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"); shown[top.id] = Date.now(); store.set("shown-" + S.user.id, JSON.stringify(shown));
   d.appendChild(c); drag(c, top);
@@ -336,20 +397,20 @@ function renderDeck() {
 function drag(el, t) {
   let sx = 0, sy = 0, dx = 0, dy = 0, down = false, moved = false;
   const stamps = { right: el.querySelector(".stamp.want"), left: el.querySelector(".stamp.no"), up: el.querySelector(".stamp.seen"), down: el.querySelector(".stamp.maybe") };
-  el.addEventListener("pointerdown", (e) => { down = true; moved = false; sx = e.clientX; sy = e.clientY; el.setPointerCapture(e.pointerId); el.style.transition = "none"; });
+  el.addEventListener("pointerdown", (e) => { if (e.target.closest("button")) return; down = true; moved = false; sx = e.clientX; sy = e.clientY; el.setPointerCapture(e.pointerId); el.style.transition = "none"; });
   el.addEventListener("pointermove", (e) => {
     if (!down) return; dx = e.clientX - sx; dy = e.clientY - sy;
     if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
     el.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx / 18}deg)`;
     const dir = dirOf(dx, dy, 0);
-    for (const [k, s] of Object.entries(stamps)) s.style.opacity = k === dir ? Math.min(1, Math.max(Math.abs(dx), Math.abs(dy)) / 110) : 0;
+    for (const [k, s] of Object.entries(stamps)) if (s) s.style.opacity = k === dir ? Math.min(1, Math.max(Math.abs(dx), Math.abs(dy)) / 110) : 0;
   });
   const end = () => {
     if (!down) return; down = false;
     if (!moved) { el.classList.toggle("open"); return; }
     const dir = dirOf(dx, dy, 100);
     if (dir) return fling(el, dir, t);
-    el.style.transition = "transform .25s"; el.style.transform = ""; Object.values(stamps).forEach((s) => (s.style.opacity = 0));
+    el.style.transition = "transform .25s"; el.style.transform = ""; Object.values(stamps).forEach((s) => s && (s.style.opacity = 0));
   };
   el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
 }
@@ -363,7 +424,7 @@ const ACT_DIR = { want: "right", no: "left", watched: "up", maybe: "down" };
 function fling(el, dir, t) {
   const x = { right: 600, left: -600, up: 0, down: 0 }[dir], y = { up: -900, down: 900, right: 60, left: 60 }[dir];
   el.style.transition = "transform .3s ease-out"; el.style.transform = `translate(${x}px, ${y}px) rotate(${x / 20}deg)`;
-  el.querySelector(`.stamp.${{ right: "want", left: "no", up: "seen", down: "maybe" }[dir]}`).style.opacity = 1;
+  const st = el.querySelector(`.stamp.${{ right: "want", left: "no", up: "seen", down: "maybe" }[dir]}`); if (st) st.style.opacity = 1;
   setTimeout(() => decide(t, DIR_ACT[dir]), 220);
 }
 
@@ -373,7 +434,10 @@ document.querySelectorAll(".act").forEach((b) => b.onclick = () => {
 });
 
 async function decide(t, status) {
-  S.deck.shift(); renderDeck();
+  if (t.qcard) { S.qTop = null; S.deck.shift(); renderDeck(); return skipQuestion(t.qcard); }
+  S.deck.shift(); S.session.sinceQ++; S.session.swipes++;
+  maybeQuestion(); renderDeck();
+  if (S.session.swipes % 20 === 0) maybeLearn();
   if (S.deck.length < 5) refill();
   await saveSwipe(t, status, null);
   if (status === "watched") askLiked(t);
@@ -719,3 +783,131 @@ async function pendingRatings() {
   for (const id of ["sheet", "match-pop", "login", "setup", "main", "tab-swipe", "tab-matches", "tab-library", "tab-room"])
     obs.observe($(id), { attributes: true, attributeFilter: ["class"] });
 })();
+
+// ---------- question cards: scheduling, answering, skipping ----------
+const QLADDER = [0, 3, 7, 30]; // days until a skipped question returns (0 = next session)
+function dueQuestion() {
+  const mine = S.prefs.get(S.user.id) || {}, now = Date.now();
+  for (const q of QUESTIONS) {
+    if (S.session.asked.has(q.key)) continue;
+    const r = mine[q.key];
+    if (!r || !r.next_ask_at || new Date(r.next_ask_at).getTime() <= now) return q;
+  }
+  return null;
+}
+function maybeQuestion() {
+  if (S.qTop || S.session.qShown >= 2 || S.session.sinceQ < 10) return;
+  const calibLeft = S.deck.some((t) => t.source === "calibration");
+  if (calibLeft && S.swipes.size < 10) return;
+  const q = dueQuestion(); if (!q) return;
+  S.session.asked.add(q.key); S.session.qShown++; S.session.sinceQ = 0;
+  S.qTop = { qcard: q.key, id: "q:" + q.key };
+  S.deck.unshift(S.qTop);
+}
+function qcardHTML(t) {
+  const q = QUESTIONS.find((x) => x.key === t.qcard);
+  const prev = ans(S.user.id, q.key) || [];
+  const refresh = prev.length > 0;
+  return `<div class="qicon">${q.icon}</div>
+    <div class="qsub">${refresh ? "Still true? Your answer from before is ticked" : "Quick question · helps us pick better"}</div>
+    <div class="qtitle">${esc(q.q)}</div>
+    <div class="qopts">${q.opts.map(([v, l]) => `<button data-v="${esc(v)}" class="${prev.includes(v) ? "on" : ""}">${esc(l)}</button>`).join("")}</div>
+    <button class="btn btn-red qdone">${refresh ? "Yes, still true" : "Done"}</button>
+    <div class="qsub">${q.multi ? "Pick any · " : ""}Swipe away to skip for now</div>`;
+}
+function bindQcard(el, t) {
+  const q = QUESTIONS.find((x) => x.key === t.qcard);
+  const btns = [...el.querySelectorAll(".qopts button")], done = el.querySelector(".qdone");
+  const sync = () => { done.textContent = btns.some((b) => b.classList.contains("on")) ? (ans(S.user.id, q.key) ? "Save" : "Done") : "Done"; };
+  btns.forEach((b) => b.onclick = () => {
+    if (!q.multi) btns.forEach((x) => x !== b && x.classList.remove("on"));
+    b.classList.toggle("on"); sync();
+  });
+  done.onclick = async () => {
+    const vals = btns.filter((b) => b.classList.contains("on")).map((b) => b.dataset.v);
+    S.qTop = null; S.deck.shift(); renderDeck();
+    if (!vals.length) return skipQuestion(q.key);
+    await answerQuestion(q.key, vals); toast("Thanks — noted 👍");
+  };
+}
+async function savePref(key, patch) {
+  const mine = S.prefs.get(S.user.id) || S.prefs.set(S.user.id, {}).get(S.user.id);
+  const row = { ...(mine[key] || {}), ...patch, user_id: S.user.id, key };
+  mine[key] = row; tasteCache.clear();
+  const { error } = await sb.from("user_prefs").upsert({ user_id: S.user.id, key, answer: row.answer ?? null, answered_at: row.answered_at ?? null, skips: row.skips ?? 0, next_ask_at: row.next_ask_at ?? null });
+  if (error) toast("Couldn't save: " + error.message);
+  renderPeople();
+}
+const inDays = (d) => new Date(Date.now() + d * 864e5).toISOString();
+async function answerQuestion(key, vals) {
+  await savePref(key, { answer: vals, answered_at: new Date().toISOString(), skips: 0, next_ask_at: inDays(60) });
+}
+async function skipQuestion(key) {
+  const r = S.prefs.get(S.user.id)?.[key];
+  if (r?.answer) return savePref(key, { next_ask_at: inDays(14) }); // skipped a "still true?" check: keep answer, ask again later
+  const skips = (r?.skips || 0) + 1;
+  await savePref(key, { skips, next_ask_at: inDays(QLADDER[Math.min(skips, QLADDER.length) - 1]) });
+}
+
+// ---------- Room tab: each person + what we've learned ----------
+function prefSummary(uid) {
+  const out = [];
+  for (const q of QUESTIONS) {
+    const a = ans(uid, q.key); if (!a?.length) continue;
+    out.push(`${q.icon} ${a.map((v) => q.opts.find((o) => o[0] === v)?.[1] || v).join(", ")}`);
+  }
+  return out;
+}
+function renderPeople() {
+  if (!$("people-prefs")) return;
+  $("people-prefs").innerHTML = S.members.map((m) => {
+    const lines = prefSummary(m.id);
+    return `<div class="person"><b>${esc(m.name)}${m.id === S.user.id ? " (you)" : ""}</b>
+      ${lines.length ? lines.map((l) => `<div>${esc(l)}</div>`).join("") : `<div class="muted">No answers yet</div>`}
+      ${m.note ? `<div>📝 ${esc(m.note)}</div>` : ""}
+      ${m.id === S.user.id ? `<button class="btn btn-dark sm" id="btn-edit-prefs" style="align-self:flex-start">Edit mine</button>` : ""}</div>`;
+  }).join("");
+  const b = $("btn-edit-prefs"); if (b) b.onclick = editPrefs;
+}
+function editPrefs() {
+  const me = S.members.find((m) => m.id === S.user.id);
+  openSheet(`<h3>Your preferences</h3><div class="muted small">Used in every room you're in.</div>
+    ${QUESTIONS.map((q) => { const a = ans(S.user.id, q.key) || []; return `<div class="pref-group" data-k="${q.key}" data-multi="${q.multi ? 1 : 0}"><b>${q.icon} ${esc(q.q)}</b><div class="qopts">${q.opts.map(([v, l]) => `<button data-v="${esc(v)}" class="${a.includes(v) ? "on" : ""}">${esc(l)}</button>`).join("")}</div></div>`; }).join("")}
+    <b>📝 Anything else, in your words</b>
+    <textarea id="my-note" class="input" rows="2" placeholder="e.g. nothing too scary, love a good twist">${esc(me?.note || "")}</textarea>
+    <button class="btn btn-red" id="prefs-save">Save</button>`);
+  $("sheet-body").querySelectorAll(".pref-group").forEach((g) => {
+    const btns = [...g.querySelectorAll("button")];
+    btns.forEach((b) => b.onclick = () => { if (g.dataset.multi === "0") btns.forEach((x) => x !== b && x.classList.remove("on")); b.classList.toggle("on"); });
+  });
+  $("prefs-save").onclick = async () => {
+    for (const g of $("sheet-body").querySelectorAll(".pref-group")) {
+      const vals = [...g.querySelectorAll("button.on")].map((b) => b.dataset.v), key = g.dataset.k;
+      const had = ans(S.user.id, key);
+      if (vals.length) { if (JSON.stringify(vals) !== JSON.stringify(had)) await answerQuestion(key, vals); }
+      else if (had) await savePref(key, { answer: null, answered_at: null, skips: 0, next_ask_at: null });
+    }
+    const note = $("my-note").value.trim() || null;
+    await sb.from("profiles").update({ note }).eq("id", S.user.id);
+    if (me) me.note = note;
+    closeSheet(); renderPeople(); toast("Saved"); loadDeck();
+  };
+}
+function renderLearned() {
+  const r = S.room; if (!r || !$("learned")) return;
+  $("learned").textContent = r.learned_summary || "Swipe a bit and a summary of your room's taste appears here.";
+  $("learned-when").textContent = r.learned_at ? `Updated ${Math.max(0, Math.round(daysAgo(r.learned_at)))} day(s) ago · refreshes every ~20 swipes` : "";
+}
+let learning = false;
+async function maybeLearn(force) {
+  if (learning || !S.room) return;
+  const total = S.swipes.size + [...S.others.values()].reduce((a, x) => a + x.length, 0);
+  if (!force && (total < 10 || total - (S.room.learned_swipes || 0) < 20)) return;
+  learning = true; if (force) $("learned").textContent = "Thinking…";
+  try {
+    const r = await fn({ action: "learn", room_id: S.room.id });
+    if (r.summary) { S.room.learned_summary = r.summary; S.room.learned_at = r.learned_at; S.room.learned_swipes = total; }
+  } catch (e) { if (force) toast("Couldn't refresh: " + e.message); }
+  learning = false; renderLearned();
+}
+$("btn-learn").onclick = () => maybeLearn(true);

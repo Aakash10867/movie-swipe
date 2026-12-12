@@ -108,9 +108,19 @@
         <div id="search-results"></div>
       </div>
       <div class="card-box">
-        <h3>Our taste</h3>
-        <p class="muted small">The AI reads this plus your swipes. Edit freely.</p>
-        <textarea id="taste" class="input" rows="7" placeholder="Optional: what you both like or avoid, e.g. witty romance, no horror, mostly English and Hindi"></textarea>
+        <h3>✨ What we've learned</h3>
+        <div id="learned" class="learned muted small">Swipe a bit and a summary of your room's taste appears here.</div>
+        <div class="row"><span id="learned-when" class="muted small" style="flex:1"></span><button id="btn-learn" class="btn btn-dark sm">Refresh</button></div>
+      </div>
+      <div class="card-box">
+        <h3>👥 Each person</h3>
+        <p class="muted small">Answers from the question cards. Everyone edits their own.</p>
+        <div id="people-prefs"></div>
+      </div>
+      <div class="card-box">
+        <h3>📝 Room notes</h3>
+        <p class="muted small">Firm rules for this room — the AI follows these and never changes them.</p>
+        <textarea id="taste" class="input" rows="4" placeholder="Optional: e.g. witty romance, no horror, mostly English and Hindi"></textarea>
         <button id="btn-taste" class="btn btn-dark sm">Save</button>
         <button id="btn-refill" class="btn btn-dark sm">Get fresh picks now</button>
       </div>

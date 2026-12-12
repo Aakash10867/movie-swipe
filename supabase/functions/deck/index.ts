@@ -31,8 +31,31 @@ async function tmdb(path: string, params: Record<string, string | number | undef
 type Title = {
   id: string; tmdb_id: number; media_type: "movie" | "tv"; title: string; year: number | null;
   overview: string; poster_path: string | null; backdrop_path: string | null; rating: number | null;
-  genres: string[]; runtime: number | null; providers: unknown; updated_at: string;
+  genres: string[]; runtime: number | null; providers: unknown; updated_at: string; original_language: string | null;
 };
+
+// question-card answers → genres that count as a hard "no" for that person
+const NEVER_GENRES: Record<string, string[]> = {
+  horror: ["Horror"], anime: ["Animation"], reality: ["Reality"], war: ["War", "War & Politics"], musicals: ["Music"],
+};
+const LANG_NAMES: Record<string, string> = { en: "English", hi: "Hindi", ta: "Tamil", te: "Telugu", ml: "Malayalam", ko: "Korean", ja: "Japanese", es: "Spanish" };
+function describePrefs(name: string, prefs: Record<string, any>, note?: string | null) {
+  const parts: string[] = [];
+  if (prefs.never?.length) parts.push(`never wants: ${prefs.never.join(", ")}`);
+  if (prefs.langs?.length && !prefs.langs.includes("any")) parts.push(`languages OK: ${prefs.langs.map((l: string) => LANG_NAMES[l] ?? l).join(", ")}`);
+  if (prefs.genres?.length) parts.push(`loves: ${prefs.genres.join(", ")}`);
+  if (prefs.length?.[0] && prefs.length[0] !== "any") parts.push(`prefers films ${prefs.length[0] === "90" ? "under 1.5h" : "under 2h"}`);
+  if (prefs.era?.length && !prefs.era.includes("mix")) parts.push(`era: ${prefs.era.join(", ")}`);
+  if (prefs.series?.[0] && prefs.series[0] !== "either") parts.push(`series: ${prefs.series[0]}`);
+  if (note) parts.push(`own note: "${note}"`);
+  return parts.length ? `- ${name}: ${parts.join("; ")}` : "";
+}
+function vetoedBy(t: Title, prefs: Record<string, any>) {
+  for (const k of prefs.never ?? []) {
+    if (k === "anime" ? (t.genres.includes("Animation") && t.original_language === "ja") : (NEVER_GENRES[k] ?? []).some((g) => t.genres.includes(g))) return true;
+  }
+  return false;
+}
 
 async function details(media: "movie" | "tv", id: number): Promise<Title> {
   const d = await tmdb(`/${media}/${id}`, { append_to_response: "watch/providers" });
@@ -53,7 +76,7 @@ async function details(media: "movie" | "tv", id: number): Promise<Title> {
     rating: d.vote_average ? Math.round(d.vote_average * 10) / 10 : null,
     genres: (d.genres ?? []).map((g: any) => g.name),
     runtime: media === "movie" ? d.runtime ?? null : d.episode_run_time?.[0] ?? null,
-    providers, updated_at: new Date().toISOString(),
+    providers, updated_at: new Date().toISOString(), original_language: d.original_language ?? null,
   };
 }
 
@@ -84,6 +107,23 @@ async function gemini(prompt: string): Promise<any> {
   }
   throw new Error("Gemini failed: " + last.slice(0, 300));
 }
+
+async function roomContext(admin: any, roomId: string) {
+  const { data: room } = await admin.from("rooms").select("taste_notes, learned_summary").eq("id", roomId).single();
+  const { data: mrows } = await admin.from("room_members").select("user_id").eq("room_id", roomId);
+  const ids = (mrows ?? []).map((m: any) => m.user_id);
+  const { data: profs } = await admin.from("profiles").select("id,name,note").in("id", ids);
+  const { data: prefRows } = await admin.from("user_prefs").select("user_id,key,answer").in("user_id", ids).not("answer", "is", null);
+  const prefs: Record<string, Record<string, any>> = {};
+  for (const r of prefRows ?? []) (prefs[r.user_id] ||= {})[r.key] = r.answer;
+  const nameOf = (uid: string) => (profs ?? []).find((p: any) => p.id === uid)?.name ?? "someone";
+  const prefText = ids.map((id: string) => describePrefs(nameOf(id), prefs[id] ?? {}, (profs ?? []).find((p: any) => p.id === id)?.note)).filter(Boolean).join("\n");
+  const { data: swipes } = await admin.from("swipes")
+    .select("user_id,status,liked,titles(title,year,media_type,genres)").in("user_id", ids)
+    .order("updated_at", { ascending: false }).limit(400);
+  return { room, ids, prefs, nameOf, prefText, swipes: swipes ?? [] };
+}
+const label = (s: any) => s.status === "watched" ? (s.liked === false ? "watched, disliked" : s.liked ? "watched, LOVED" : "watched") : s.status === "no" ? "not interested" : s.status === "want" ? "wants to watch" : "maybe";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -126,18 +166,8 @@ Deno.serve(async (req) => {
       const { data: isMem } = await userClient.rpc("is_member", { r: roomId });
       if (!isMem) return json({ error: "not a member" }, 403);
 
-      const { data: room } = await admin.from("rooms").select("taste_notes").eq("id", roomId).single();
-      const { data: mrows } = await admin.from("room_members").select("user_id").eq("room_id", roomId);
-      const ids = (mrows ?? []).map((m: any) => m.user_id);
-      const { data: profs } = await admin.from("profiles").select("id,name").in("id", ids);
-      const members = ids.map((id: string) => ({ user_id: id, profiles: { name: (profs ?? []).find((p: any) => p.id === id)?.name } }));
-      const { data: swipes } = await admin.from("swipes")
-        .select("user_id,status,liked,titles(title,year,media_type)").in("user_id", ids)
-        .order("updated_at", { ascending: false }).limit(400);
+      const { room, prefs, nameOf, prefText, swipes } = await roomContext(admin, roomId);
       const { data: deck } = await admin.from("room_deck").select("titles(title,year)").eq("room_id", roomId);
-
-      const nameOf = (uid: string) => (members ?? []).find((m: any) => m.user_id === uid)?.profiles?.name ?? "someone";
-      const label = (s: any) => s.status === "watched" ? (s.liked === false ? "watched, disliked" : s.liked ? "watched, LOVED" : "watched") : s.status === "no" ? "not interested" : s.status === "want" ? "wants to watch" : "maybe";
       const history = (swipes ?? []).filter((s: any) => s.titles)
         .map((s: any) => `- ${s.titles.title} (${s.titles.year ?? "?"}, ${s.titles.media_type}) — ${nameOf(s.user_id)}: ${label(s)}`)
         .join("\n");
@@ -151,8 +181,14 @@ Deno.serve(async (req) => {
       const mood = moods[body.mood as string];
       const nFit = Math.round((count + 6) * 0.6), nDiff = Math.round((count + 6) * 0.25), nNew = count + 6 - nFit - nDiff;
       const prompt = `You recommend ${kind} for a small group in India (usually a couple) who pick what to watch together.
-Their taste notes:
-${room?.taste_notes ?? ""}
+Room notes (firm rules, written by them):
+${room?.taste_notes || "(none)"}
+
+Each person's stated preferences (strong — respect every "never wants"):
+${prefText || "(none yet)"}
+
+What we've learned about the room so far (soft hint):
+${room?.learned_summary || "(nothing yet)"}
 
 Their history so far (most recent first):
 ${history || "(nothing yet)"}
@@ -163,7 +199,7 @@ Suggest ${count + 6} ${kind} as a deliberate mix:
 - ${nFit} with kind "fit": likely to suit all of them.
 - ${nDiff} with kind "different": a genre or mood they haven't been watching lately, but still accessible and well-rated — a pleasant surprise, not a random one.
 - ${nNew} with kind "new": recent releases (2025-2026) that suit them.
-Mix well-known titles with lesser-known gems. Mostly English, some Hindi; other languages only if widely available with English subtitles.
+Mix well-known titles with lesser-known gems. Languages: follow their stated language preferences; if none are given, mostly English with some Hindi, and other languages only if widely available with English subtitles.
 Do NOT suggest anything already in their history or this list: ${[...seen].slice(0, 300).join("; ")}.
 Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "new", "reason": string}] where reason is one short, friendly line (max 15 words) on why it fits them.`;
 
@@ -195,7 +231,11 @@ Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "n
       }
 
       const uniq = new Map<string, { t: Title; reason: string | null; source: string }>();
-      for (const f of found) if (!seen.has(f.t.title.toLowerCase()) && f.t.poster_path) uniq.set(f.t.id, f);
+      for (const f of found) {
+        if (seen.has(f.t.title.toLowerCase()) || !f.t.poster_path) continue;
+        if (Object.values(prefs).some((p) => vetoedBy(f.t, p))) continue; // someone said "never" to this kind
+        uniq.set(f.t.id, f);
+      }
       const list = [...uniq.values()].slice(0, count);
       if (list.length) {
         await admin.from("titles").upsert(list.map((f) => f.t));
@@ -205,6 +245,63 @@ Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "n
         );
       }
       return json({ added: list.length, ai: picks.length });
+    }
+
+    // ---- calibration cards for a new room: well-known titles across genres ----
+    if (body.action === "calibrate") {
+      const roomId = body.room_id as string;
+      const { data: isMem } = await userClient.rpc("is_member", { r: roomId });
+      if (!isMem) return json({ error: "not a member" }, 403);
+      const out: Title[] = [];
+      const picks: [string, Record<string, string | number>][] = [
+        ["movie", { with_genres: 35 }], ["movie", { with_genres: 10749 }], ["movie", { with_genres: 53 }],
+        ["movie", { with_genres: 878 }], ["movie", { with_genres: 18 }], ["movie", { with_genres: 28 }],
+        ["movie", { with_genres: 16 }], ["movie", { with_genres: 9648 }], ["movie", { with_original_language: "hi" }],
+        ["movie", { with_original_language: "ko" }], ["movie", { with_genres: 27 }], ["movie", { with_genres: 14 }],
+        ["tv", { with_genres: 35 }], ["tv", { with_genres: 18 }], ["tv", { with_genres: 80 }], ["tv", { with_genres: 10765 }],
+        ["tv", { with_original_language: "hi" }], ["tv", { with_original_language: "ko" }], ["tv", { with_genres: 9648 }], ["tv", { with_genres: 16 }],
+      ];
+      await Promise.all(picks.map(async ([m, q]) => {
+        try {
+          const d = await tmdb(`/discover/${m}`, { ...q, sort_by: "vote_count.desc", page: 1 + Math.floor(Math.random() * 2) });
+          const hits = (d.results ?? []).filter((x: any) => x.poster_path);
+          const x = hits[Math.floor(Math.random() * Math.min(8, hits.length))];
+          if (x) out.push(await details(m as "movie" | "tv", x.id));
+        } catch { /* skip */ }
+      }));
+      const uniq = [...new Map(out.map((t) => [t.id, t])).values()];
+      if (uniq.length) {
+        await admin.from("titles").upsert(uniq);
+        await admin.from("room_deck").upsert(uniq.map((t) => ({ room_id: roomId, title_id: t.id, source: "calibration", reason: "Calibration card — swipe it to teach the app your taste" })),
+          { onConflict: "room_id,title_id", ignoreDuplicates: true });
+      }
+      return json({ added: uniq.length });
+    }
+
+    // ---- "What we've learned": short AI summary of the room's taste ----
+    if (body.action === "learn") {
+      const roomId = body.room_id as string;
+      const { data: isMem } = await userClient.rpc("is_member", { r: roomId });
+      if (!isMem) return json({ error: "not a member" }, 403);
+      const { room, nameOf, prefText, swipes, ids } = await roomContext(admin, roomId);
+      const { count } = await admin.from("swipes").select("*", { count: "exact", head: true }).in("user_id", ids);
+      if (!swipes.length) return json({ summary: null });
+      const history = swipes.filter((s: any) => s.titles).slice(0, 250)
+        .map((s: any) => `- ${s.titles.title} (${s.titles.year ?? "?"}, ${(s.titles.genres ?? []).slice(0, 3).join("/")}) — ${nameOf(s.user_id)}: ${label(s)}`).join("\n");
+      const prompt = `Summarise what this group likes to watch together, from their swipes and stated preferences.
+Room notes: ${room?.taste_notes || "(none)"}
+Stated preferences:
+${prefText || "(none)"}
+Swipes (most recent first):
+${history}
+
+Write 3-5 short plain-English bullet points (max 90 words total). Mention clear patterns per person where they differ, shared likes, and clear dislikes.
+Be careful: "maybe" is mildly positive, one swipe is not a pattern, and people like variety — don't over-generalise.
+Return JSON: {"summary": string} with bullets separated by newlines, each starting with "• ".`;
+      const g = await gemini(prompt);
+      const summary = String(g.summary ?? "").trim();
+      if (summary) await admin.from("rooms").update({ learned_summary: summary, learned_at: new Date().toISOString(), learned_swipes: count ?? swipes.length }).eq("id", roomId);
+      return json({ summary, learned_at: new Date().toISOString() });
     }
 
     return json({ error: "unknown action" }, 400);
