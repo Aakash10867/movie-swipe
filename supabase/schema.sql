@@ -239,3 +239,6 @@ create extension if not exists vector with schema extensions;
 alter table public.titles add column embedding extensions.vector(768);
 create index titles_embedding_hnsw on public.titles using hnsw (embedding extensions.vector_cosine_ops);
 -- similar_titles(tid, n) and taste_scores(ids): cosine distance with pgvector
+
+-- Usher (voice): usher_sessions + usher_begin/usher_end/usher_ping/usher_cancel (limits copied from Nishpaksh's live_talk);
+-- Movie Night: room_tonight (tonight's pick; realtime). See migrations usher_sessions and room_tonight.

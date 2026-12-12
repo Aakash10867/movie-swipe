@@ -19,6 +19,12 @@ const S = {
 // ---------- helpers ----------
 function show(id) { for (const s of ["login", "setup", "main"]) $(s).classList.toggle("hidden", s !== id); }
 let toastT; function toast(msg, ms = 2200) { const t = $("toast"); t.textContent = msg; t.classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add("hidden"), ms); }
+function toastUndo(msg, undo, ms = 6000) {
+  const t = $("toast"); t.textContent = msg + " ";
+  const b = document.createElement("button"); b.className = "undo"; b.textContent = "Undo";
+  b.onclick = () => { t.classList.add("hidden"); undo(); };
+  t.appendChild(b); t.classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add("hidden"), ms);
+}
 const poster = (p, size = "w500") => (p ? IMG + size + p : "");
 const nameOf = (uid) => S.members.find((m) => m.id === uid)?.name?.split(" ")[0] || "Partner";
 async function fn(body, name = "deck") {
@@ -132,10 +138,11 @@ async function openRoom(room) {
   renderLearned(); renderPeople();
   setTimeout(pendingRatings, 800);
   maybeLearn();
-  embedMissing(); initPush();
+  embedMissing(); initPush(); subscribeNight(); loadTonight();
   if (channel) sb.removeChannel(channel);
   channel = sb.channel("swipes-" + room.id)
     .on("postgres_changes", { event: "*", schema: "public", table: "swipes" }, onRemoteSwipe)
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "room_tonight", filter: `room_id=eq.${room.id}` }, (p) => p.new && showTonight(p.new))
     .subscribe();
 }
 
@@ -513,7 +520,7 @@ function fling(el, dir, t) {
   setTimeout(() => decide(t, DIR_ACT[dir]), 220);
 }
 
-document.querySelectorAll(".act").forEach((b) => b.onclick = () => {
+document.querySelectorAll(".act[data-act]").forEach((b) => b.onclick = () => {
   const top = S.deck[0]; if (!top) return;
   const el = $("deck").querySelector(".card:not(.back)"); fling(el, ACT_DIR[b.dataset.act], top);
 });
@@ -739,13 +746,24 @@ function addCustomMood() {
   setTimeout(() => $("cm-label").focus(), 50);
   $("cm-add").onclick = async () => {
     const label = $("cm-label").value.trim(); if (!label) return;
-    const { data, error } = await sb.from("room_moods").insert({ room_id: S.room.id, label }).select().single();
-    if (error) return toast(error.message);
-    S.customMoods.unshift(data);
-    if (S.customMoods.length > 5) { const old = S.customMoods.pop(); sb.from("room_moods").delete().eq("id", old.id).then(() => {}); }
-    closeSheet(); renderMoodChips(); selectMood("c:" + data.id);
-    toast(`Finding picks for "${label}"…`);
+    closeSheet();
+    const data = await createCategory(label);
+    if (data) toast(`Finding picks for "${label}"…`);
   };
+}
+async function createCategory(label, select = true) {
+  const { data, error } = await sb.from("room_moods").insert({ room_id: S.room.id, label: label.slice(0, 40) }).select().single();
+  if (error) { toast(error.message); return null; }
+  S.customMoods.unshift(data);
+  if (S.customMoods.length > 5) { const old = S.customMoods.pop(); sb.from("room_moods").delete().eq("id", old.id).then(() => {}); }
+  renderMoodChips(); if (select) selectMood("c:" + data.id);
+  return data;
+}
+async function deleteCategory(id) {
+  await sb.from("room_moods").delete().eq("id", id);
+  S.customMoods = S.customMoods.filter((x) => x.id !== id);
+  if (S.mood === "c:" + id) S.mood = "any";
+  renderMoodChips(); loadDeck();
 }
 function removeCustomMood(id) {
   const m = S.customMoods.find((x) => x.id === id); if (!m) return;
@@ -913,7 +931,7 @@ async function pendingRatings() {
   let guard = false, skipPop = false;
   const vis = (id) => !$(id).classList.contains("hidden");
   const isHome = () => {
-    if (vis("match-pop") || vis("sheet")) return false;
+    if (vis("match-pop") || vis("sheet") || vis("usher")) return false;
     if (vis("login")) return true;
     if (vis("setup")) return !S.room;
     return vis("main") && vis("tab-swipe");
@@ -921,6 +939,7 @@ async function pendingRatings() {
   function stepBack() {
     if (vis("match-pop")) return $("match-pop").classList.add("hidden");
     if (vis("sheet")) return $("sheet").classList.add("hidden");
+    if (vis("usher")) return closeUsher();
     if (vis("setup") && S.room) return show("main");
     if (vis("main") && !vis("tab-swipe")) return showTab("swipe");
   }
@@ -936,7 +955,7 @@ async function pendingRatings() {
   let queued = false;
   const schedule = () => { if (!queued) { queued = true; setTimeout(() => { queued = false; sync(); }, 0); } };
   const obs = new MutationObserver(schedule);
-  for (const id of ["sheet", "match-pop", "login", "setup", "main", "tab-swipe", "tab-matches", "tab-library", "tab-room"])
+  for (const id of ["sheet", "match-pop", "usher", "login", "setup", "main", "tab-swipe", "tab-matches", "tab-library", "tab-room"])
     obs.observe($(id), { attributes: true, attributeFilter: ["class"] });
 })();
 
@@ -1140,3 +1159,371 @@ navigator.serviceWorker?.addEventListener("message", (e) => {
   if (u.searchParams.get("tab")) showTab(u.searchParams.get("tab"));
   if (u.searchParams.get("night")) window.dispatchEvent(new CustomEvent("movienight-open", { detail: u.searchParams.get("night") }));
 });
+
+// =====================================================================================================================
+// ---------- Usher: the voice assistant (live conversation code copied from Nishpaksh: usher/talk.js) ----------
+// =====================================================================================================================
+const U = { talk: null, mode: null, lang: store.get("usherLang") || "en", lines: [], shown: [], short: new Set(), votes: new Map(),
+  joiners: new Map(), proposal: null, beat: null, joinedHost: null, startedAt: 0 };
+const shortId = (id) => (id.startsWith("tv:") ? "t" : "m") + id.split(":")[1];
+const fromShort = (s) => { const m = String(s || "").trim().replace(/^\[|\]$/g, "").match(/^([mt])(\d+)$/i); return m ? `${m[1].toLowerCase() === "t" ? "tv" : "movie"}:${m[2]}` : null; };
+const uShow = (id) => ["u-start", "u-live", "u-join"].forEach((x) => $(x).classList.toggle("hidden", x !== id));
+
+$("u-lang").querySelectorAll("button").forEach((b) => {
+  b.classList.toggle("on", b.dataset.l === U.lang);
+  b.onclick = () => { U.lang = b.dataset.l; store.set("usherLang", U.lang); $("u-lang").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); };
+});
+$("btn-usher").onclick = () => { if (U.talk) return $("usher").classList.remove("hidden"); uShow("u-start"); $("usher").classList.remove("hidden"); };
+$("u-close").onclick = () => closeUsher();
+document.querySelectorAll(".u-mode").forEach((b) => b.onclick = () => startUsher(b.dataset.mode));
+$("u-end").onclick = () => closeUsher();
+$("u-mute").onclick = () => { if (!U.talk) return; U.muted = !U.muted; U.talk.setMuted(U.muted); $("u-mute").textContent = U.muted ? "🎙 Unmute" : "🔇 Mute"; };
+
+const STATE_TEXT = { connecting: "Connecting…", intro: "Usher is saying hi…", listening: "Listening — go ahead", thinking: "Thinking…", speaking: "Usher is talking", ended: "Ended" };
+function setUState(s) {
+  $("u-state").textContent = STATE_TEXT[s] || s;
+  $("u-orb").className = "u-orb " + s;
+}
+
+async function startUsher(mode) {
+  U.mode = mode; U.lines = []; U.shown = []; U.short = new Set(); U.votes = new Map(); U.joiners = new Map(); U.proposal = null; U.muted = false;
+  $("u-mute").textContent = "🔇 Mute";
+  uShow("u-live"); setUState("connecting"); renderUCards(); renderShort(); renderPeople2();
+  $("u-lock").classList.toggle("hidden", mode !== "night");
+  try {
+    const { createTalk } = await import("./usher/talk.js?v=" + Date.now());
+    U.talk = createTalk({
+      tokenUrl: `${SUPABASE_URL}/functions/v1/usher-token`,
+      getHeaders: async () => ({ apikey: SUPABASE_KEY, Authorization: `Bearer ${(await sb.auth.getSession()).data.session?.access_token}` }),
+      introBase: "usher/",
+      grantBody: ({ lang, style }) => ({ room_id: S.room.id, mode, lang, hinglish: U.lang === "hinglish", style }),
+      onState: setUState,
+      onTranscript: (lines) => { U.lines = lines; },
+      onLevel: (l) => { $("u-orb").style.transform = `scale(${1 + Math.min(0.25, l * 4)})`; },
+      onCall: usherCall,
+      onEnd: ({ reason, resetsAt }) => usherEnded(reason, resetsAt),
+      onError: () => {},
+    });
+    U.startedAt = Date.now();
+    if (mode === "night") startNightHost();
+    await U.talk.start({ lang: U.lang === "hi" ? "hi" : "en", style: { voice: "Kore", accent: "indian", tone: "warm", pace: "natural" } });
+  } catch (e) { toast("Usher couldn't start: " + e.message, 4000); closeUsher(); }
+}
+
+function usherEnded(reason, resetsAt) {
+  const msg = {
+    limit: `You've used your Usher talks for now${resetsAt ? " — back at " + new Date(resetsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}.`,
+    busy: "Usher is busy with other people right now — try again in a minute.",
+    mic: "Usher needs the microphone — allow it in your browser settings.",
+    login: "Please sign in again.", idle: "Usher stopped after a quiet spell.", time: "That's the 8-minute limit for one talk.",
+    refused: "Couldn't connect to Usher.", unavailable: "Usher isn't available right now.", network: "No connection to Usher.",
+  }[reason];
+  if (msg) toast(msg, 4500);
+  U.talk = null;
+  endNightHost();
+  setUState("ended");
+  setTimeout(() => { if (!U.talk) $("usher").classList.add("hidden"); }, msg ? 1500 : 300);
+}
+function closeUsher() {
+  if (U.joinedHost) return leaveNight();
+  try { U.talk?.stop(); } catch {}
+  U.talk = null; endNightHost();
+  $("usher").classList.add("hidden");
+}
+
+// --- did the person really ask for this? (the AI must quote them; the quote is checked against what was heard) ---
+const norm = (x) => String(x || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter((w) => w.length > 1);
+function heard(said) {
+  const words = norm(said); if (!words.length) return false;
+  const recent = U.lines.filter((l) => l.role === "you").slice(-4).map((l) => l.text).join(" ");
+  const have = new Set(norm(recent));
+  const hit = words.filter((w) => have.has(w)).length;
+  return words.length <= 2 ? hit === words.length : hit / words.length >= 0.6;
+}
+function offerButton(label, run) { // the AI tried to change something without a clear request: the person can do it with one tap
+  toastUndo(label, () => {}, 7000);
+  const b = $("toast").querySelector(".undo"); b.textContent = "Yes"; b.onclick = () => { $("toast").classList.add("hidden"); run(); };
+}
+const NOT_HEARD = { error: "Their own words asking for this were not heard, so nothing was changed. A button to do it is on their screen; you may ask them." };
+
+// --- titles: from the short ids the AI uses, or found by name (TMDB) ---
+async function ensureTitle(id) {
+  if (!id) return null;
+  if (S.titles.get(id)) return S.titles.get(id);
+  const { data } = await sb.from("titles").select("*").eq("id", id).maybeSingle();
+  if (data) { S.titles.set(id, data); return data; }
+  const [media, tmdb] = id.split(":");
+  try { const { title } = await fn({ action: "add", tmdb_id: tmdb, media_type: media }); S.titles.set(title.id, title); return title; } catch { return null; }
+}
+async function findByName(n) {
+  const media = n.type === "series" ? "tv" : "movie";
+  const { results } = await fn({ action: "search", query: n.title, media_type: media });
+  if (!results?.length) return null;
+  const best = results.find((r) => n.year && String(r.year) === String(n.year)) || results[0];
+  return ensureTitle(`${media}:${best.tmdb_id}`);
+}
+const briefT = (t) => ({ id: shortId(t.id), title: t.title, year: t.year, stream: t.providers?.stream?.slice(0, 3) || [], rent: t.providers?.rent?.slice(0, 2) || [] });
+
+async function usherCall(name, a) {
+  try {
+    if (name === "show_titles") {
+      const ids = (a.ids || []).map(fromShort).filter(Boolean);
+      const ts = (await Promise.all([...ids.map(ensureTitle), ...(a.names || []).slice(0, 6).map(findByName)])).filter(Boolean).slice(0, 6);
+      if (!ts.length) return { error: "None of those could be found." };
+      showOnUsher(ts);
+      return { shown: ts.map(briefT) };
+    }
+    if (name === "more_like_this") {
+      const t = await ensureTitle(fromShort(a.id)); if (!t) return { error: "Unknown id." };
+      const { data } = await sb.rpc("similar_titles", { tid: t.id, n: 6 });
+      if (!data?.length) return { error: "No similar titles found in the app yet. Suggest some by name with show_titles instead." };
+      for (const x of data) S.titles.set(x.id, x);
+      showOnUsher(data);
+      return { shown: data.map(briefT) };
+    }
+    if (name === "add_to_list") {
+      const t = await ensureTitle(fromShort(a.id)); if (!t) return { error: "Unknown id." };
+      const map = { want: ["want", null, "Want"], maybe: ["maybe", null, "Maybe"], watched_liked: ["watched", true, "Watched 👍"], watched_disliked: ["watched", false, "Watched 👎"], not_interested: ["no", null, "Not for me"] };
+      const [status, liked, label] = map[a.list] || map.want;
+      const doIt = async () => {
+        const prev = S.swipes.get(t.id);
+        await saveSwipe(t, status, liked);
+        if (status === "want" || status === "maybe") { U.short.add(t.id); renderShort(); }
+        toastUndo(`${t.title} → ${label}`, async () => {
+          if (prev) await saveSwipe(t, prev.status, prev.liked);
+          else { S.swipes.delete(t.id); await sb.from("swipes").delete().eq("user_id", S.user.id).eq("title_id", t.id); }
+          U.short.delete(t.id); renderShort(); U.talk?.nudge(`(App: ${t.title} was taken off ${label} again — undone.)`);
+        });
+      };
+      if (!heard(a.user_said)) { offerButton(`Add ${t.title} to ${label}?`, doIt); return NOT_HEARD; }
+      await doIt(); return { ok: true, title: t.title, list: label };
+    }
+    if (name === "create_category") {
+      const label = String(a.label || "").trim().slice(0, 40); if (!label) return { error: "Empty label." };
+      const doIt = async () => { const c = await createCategory(label, false); if (c) toastUndo(`New category: ${label}`, () => deleteCategory(c.id)); return c; };
+      if (!heard(a.user_said)) { offerButton(`Add category "${label}"?`, doIt); return NOT_HEARD; }
+      const c = await doIt(); return c ? { ok: true, note: "The chip was added; tapping it fetches picks." } : { error: "Couldn't add it." };
+    }
+    if (name === "set_tonight") {
+      const ts = (await Promise.all((a.ids || []).map((x) => ensureTitle(fromShort(x))))).filter(Boolean).slice(0, 3);
+      if (!ts.length) return { error: "Unknown ids." };
+      if (!heard(a.user_said)) { offerButton(`Lock in ${ts.map((t) => t.title).join(" + ")} for tonight?`, () => proposeTonight(ts)); return NOT_HEARD; }
+      return proposeTonight(ts);
+    }
+    return { error: "Unknown function." };
+  } catch (e) { return { error: String(e.message || e) }; }
+}
+
+// --- what's on the Usher screen ---
+function showOnUsher(ts) {
+  U.shown = ts;
+  for (const t of ts) S.titles.set(t.id, t);
+  renderUCards();
+  nightSend("cards", { titles: ts.map((t) => ({ id: t.id, title: t.title, year: t.year, poster_path: t.poster_path, providers: t.providers })) });
+}
+function voteSummary(id) {
+  const v = U.votes.get(id); if (!v || !v.size) return "";
+  return [...v.entries()].map(([uid, x]) => `${x > 0 ? "👍" : "👎"} ${esc((U.joiners.get(uid) || "").split(" ")[0])}`).join(" ");
+}
+function renderUCards() {
+  $("u-cards-label").classList.toggle("hidden", !U.shown.length);
+  $("u-cards").innerHTML = U.shown.map((t) => `<div class="uc">${tile(t)}<div class="vs">${voteSummary(t.id)}</div></div>`).join("");
+  $("u-cards").querySelectorAll(".tile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id)));
+}
+function renderShort() {
+  // the shortlist: added to Want/Maybe during this talk, or 👍 from everyone who joined (and no 👎)
+  for (const [id, v] of U.votes) if (U.joiners.size && v.size === U.joiners.size && [...v.values()].every((x) => x > 0)) U.short.add(id);
+  const ts = [...U.short].map((id) => S.titles.get(id)).filter(Boolean);
+  $("u-short-label").classList.toggle("hidden", !ts.length);
+  $("u-short").innerHTML = ts.map((t) => tile(t)).join("");
+  $("u-short").querySelectorAll(".tile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id)));
+  nightSend("short", { ids: [...U.short] });
+}
+function renderPeople2() {
+  $("u-people").innerHTML = U.mode === "night"
+    ? `<span class="p">🍿 Movie Night</span>` + ([...U.joiners.values()].map((n) => `<span class="p">✅ ${esc(n.split(" ")[0])} joined</span>`).join("") || `<span class="p">Waiting for others to join…</span>`)
+    : `<span class="p">🎧 Just Me</span>`;
+}
+
+// =====================================================================================================================
+// ---------- Movie Night: the host talks to Usher, others join from their phones and vote (Supabase Realtime broadcast) ----------
+// =====================================================================================================================
+let nightChan = null, nightBannerTimer = null;
+function nightSend(event, payload) {
+  if (!nightChan || !(U.mode === "night" && U.talk) && !U.joinedHost) return;
+  nightChan.send({ type: "broadcast", event, payload: { ...payload, from: S.user.id } });
+}
+// every phone in the room listens, so a running Movie Night shows up as a banner to join
+function subscribeNight() {
+  if (nightChan) sb.removeChannel(nightChan);
+  nightChan = sb.channel(`night-${S.room.id}`, { config: { broadcast: { self: false } } });
+  const on = (ev, f) => nightChan.on("broadcast", { event: ev }, ({ payload }) => f(payload || {}));
+  // ---- heard by everyone ----
+  on("beat", (p) => {
+    if (U.joinedHost === p.from || (U.mode === "night" && U.talk)) return;
+    showNightBanner(p);
+  });
+  on("end", (p) => { hideNightBanner(); if (U.joinedHost === p.from) { toast("Movie Night ended"); exitJoin(); } });
+  // ---- heard by people who joined ----
+  on("cards", (p) => { if (U.joinedHost === p.from) { for (const t of p.titles || []) S.titles.set(t.id, { ...S.titles.get(t.id), ...t }); U.jCards = p.titles || []; renderJoinCards(); } });
+  on("short", (p) => { if (U.joinedHost === p.from) { U.jShort = p.ids || []; renderJoinShort(); } });
+  on("propose", (p) => { if (U.joinedHost === p.from) askConfirm(p); });
+  on("locked", (p) => { if (U.joinedHost === p.from) { exitJoin(); showTonight({ title_ids: p.ids }); } });
+  // ---- heard by the host ----
+  on("join", (p) => {
+    if (!(U.mode === "night" && U.talk)) return;
+    U.joiners.set(p.from, p.name || "Someone"); renderPeople2();
+    U.talk.nudge(`(App message: ${p.name} joined Movie Night on their own phone. They can see the titles you show and vote on them.)`);
+    if (U.shown.length) showOnUsher(U.shown); renderShort();
+  });
+  on("leave", (p) => { if (U.joiners.delete(p.from)) { renderPeople2(); U.talk?.nudge(`(App message: ${p.name} left Movie Night.)`); } });
+  on("vote", (p) => {
+    if (!(U.mode === "night" && U.talk) || !U.joiners.has(p.from)) return;
+    (U.votes.get(p.id) || U.votes.set(p.id, new Map()).get(p.id)).set(p.from, p.v);
+    renderUCards(); renderShort();
+    const t = S.titles.get(p.id);
+    U.talk.nudge(`(App message: ${p.name} voted ${p.v > 0 ? "thumbs up 👍" : "thumbs down 👎"} on ${t?.title || "a title"}. Take it into account; you don't have to answer this message.)`);
+  });
+  on("note", (p) => { if (U.mode === "night" && U.talk && U.joiners.has(p.from)) U.talk.nudge(`(App message: ${p.name} typed: "${String(p.text).slice(0, 80)}")`); });
+  on("confirm", (p) => onConfirm(p));
+  nightChan.subscribe();
+}
+
+// --- host side ---
+function startNightHost() {
+  const me = nameOf(S.user.id);
+  notify("movienight", `🍿 ${me} started Movie Night`, "Tap to help pick what to watch", `./?room=${S.room.id}&night=${S.user.id}`);
+  const beat = () => nightSend("beat", { name: S.members.find((m) => m.id === S.user.id)?.name || me, since: U.startedAt });
+  beat(); U.beat = setInterval(beat, 8000);
+}
+function endNightHost() {
+  clearInterval(U.beat); U.beat = null;
+  if (U.mode === "night") { nightChan?.send({ type: "broadcast", event: "end", payload: { from: S.user.id } }); }
+  if (U.proposal) { clearTimeout(U.proposal.timer); U.proposal = null; }
+}
+$("u-lock").onclick = () => {
+  const ids = [...new Set([...U.short, ...U.shown.map((t) => t.id)])].filter((id) => S.titles.get(id)).slice(0, 12);
+  if (!ids.length) return toast("Ask Usher for some ideas first");
+  openSheet(`<h3>🔒 Lock in tonight</h3><div class="muted small">Pick one, or two for a double feature.</div>
+    <div class="u-row big" id="lock-pick">${ids.map((id) => `<div class="uc"><label>${tile(S.titles.get(id))}<input type="checkbox" value="${esc(id)}" style="margin:6px auto;display:block"></label></div>`).join("")}</div>
+    <button class="btn btn-red" id="lock-go">Lock in</button>`);
+  $("lock-go").onclick = () => {
+    const pick = [...$("sheet-body").querySelectorAll("input:checked")].map((x) => S.titles.get(x.value)).slice(0, 3);
+    if (!pick.length) return toast("Tick at least one");
+    closeSheet(); proposeTonight(pick);
+  };
+};
+function proposeTonight(ts) {
+  const names = ts.map((t) => t.title).join(" + ");
+  if (!U.joiners.size) { lockTonight(ts); return { ok: true, locked: true, note: "Locked. Everyone in the room was notified." }; }
+  if (U.proposal) clearTimeout(U.proposal.timer);
+  U.proposal = { ids: ts.map((t) => t.id), names, answers: new Map(), timer: setTimeout(() => {
+    if (!U.proposal) return;
+    const missing = [...U.joiners.keys()].filter((id) => !U.proposal.answers.has(id)).map((id) => U.joiners.get(id).split(" ")[0]);
+    U.proposal = null; toast(`No answer from ${missing.join(", ")} — not locked`);
+    U.talk?.nudge(`(App message: ${missing.join(", ")} didn't confirm in time, so tonight's pick was not locked. Ask what they'd like.)`);
+  }, 90000) };
+  nightSend("propose", { ids: U.proposal.ids, titles: ts.map((t) => ({ id: t.id, title: t.title, year: t.year, poster_path: t.poster_path })), name: nameOf(S.user.id) });
+  toast(`Asked ${[...U.joiners.values()].map((n) => n.split(" ")[0]).join(", ")} to confirm ${names}…`, 4000);
+  return { status: "waiting", note: "The others were asked to confirm on their phones. You'll get an app message when they answer." };
+}
+function onConfirm(p) {
+  if (!U.proposal || !U.joiners.has(p.from)) return;
+  U.proposal.answers.set(p.from, !!p.ok);
+  const who = (p.name || "").split(" ")[0];
+  if (!p.ok) {
+    clearTimeout(U.proposal.timer); U.proposal = null;
+    toast(`${who} isn't sure — not locked`);
+    U.talk?.nudge(`(App message: ${who} said no to locking that in. Ask what they'd prefer.)`);
+    return;
+  }
+  if ([...U.joiners.keys()].every((id) => U.proposal.answers.get(id) === true)) {
+    const ts = U.proposal.ids.map((id) => S.titles.get(id)).filter(Boolean);
+    clearTimeout(U.proposal.timer); U.proposal = null;
+    lockTonight(ts);
+    U.talk?.nudge(`(App message: everyone confirmed. Tonight's pick is locked: ${ts.map((t) => t.title).join(" + ")}. Say a short happy goodbye.)`);
+  }
+}
+async function lockTonight(ts) {
+  const ids = ts.map((t) => t.id);
+  const { error } = await sb.from("room_tonight").insert({ room_id: S.room.id, title_ids: ids, picked_by: S.user.id });
+  if (error) return toast(error.message);
+  const where = ts[0]?.providers?.stream?.length ? ` · on ${ts[0].providers.stream[0]}` : "";
+  notify("tonight", `🍿 Tonight: ${ts.map((t) => t.title).join(" + ")}`, `Picked by ${nameOf(S.user.id)}${where}`, `./?room=${S.room.id}`);
+  nightSend("locked", { ids });
+  showTonight({ title_ids: ids });
+  if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
+}
+
+// --- joining someone else's Movie Night ---
+function showNightBanner(p) {
+  const b = $("night-banner");
+  b.innerHTML = `🍿 ${esc((p.name || "Someone").split(" ")[0])} is hosting Movie Night <button id="nb-join">Join</button><button class="bx" id="nb-x">✕</button>`;
+  b.classList.remove("hidden");
+  $("nb-join").onclick = () => joinNight(p.from, p.name);
+  $("nb-x").onclick = () => { b.classList.add("hidden"); U.bannerDismissed = p.from; };
+  if (U.bannerDismissed === p.from) b.classList.add("hidden");
+  clearTimeout(nightBannerTimer); nightBannerTimer = setTimeout(hideNightBanner, 25000); // no heartbeat for a while: it's over
+}
+function hideNightBanner() { $("night-banner").classList.add("hidden"); }
+function joinNight(host, name) {
+  hideNightBanner();
+  U.joinedHost = host; U.jCards = []; U.jShort = []; U.myVotes = new Map();
+  $("u-join-title").textContent = `🍿 Movie Night with ${(name || "your room").split(" ")[0]}`;
+  uShow("u-join"); $("usher").classList.remove("hidden");
+  renderJoinCards(); renderJoinShort();
+  nightSend("join", { name: S.members.find((m) => m.id === S.user.id)?.name || "Someone" });
+}
+function leaveNight() { nightSend("leave", { name: nameOf(S.user.id) }); exitJoin(); }
+function exitJoin() { U.joinedHost = null; $("usher").classList.add("hidden"); uShow("u-start"); }
+$("j-leave").onclick = leaveNight;
+$("j-send").onclick = () => {
+  const text = $("j-note").value.trim(); if (!text) return;
+  nightSend("note", { name: nameOf(S.user.id), text }); $("j-note").value = ""; toast("Sent to Usher");
+};
+function renderJoinCards() {
+  $("j-cards").innerHTML = (U.jCards || []).map((t) => {
+    const v = U.myVotes?.get(t.id) || 0;
+    return `<div class="uc">${tile(t)}<div class="vb"><button data-v="1" data-id="${esc(t.id)}" class="${v > 0 ? "on" : ""}">👍</button><button data-v="-1" data-id="${esc(t.id)}" class="${v < 0 ? "on" : ""}">👎</button></div></div>`;
+  }).join("") || `<div class="muted small">Waiting for Usher to suggest something…</div>`;
+  $("j-cards").querySelectorAll(".tile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id)));
+  $("j-cards").querySelectorAll("[data-v]").forEach((b) => b.onclick = () => {
+    const v = Number(b.dataset.v); U.myVotes.set(b.dataset.id, v); renderJoinCards();
+    nightSend("vote", { id: b.dataset.id, v, name: nameOf(S.user.id) });
+  });
+}
+function renderJoinShort() {
+  const ts = (U.jShort || []).map((id) => S.titles.get(id)).filter(Boolean);
+  $("j-short-label").classList.toggle("hidden", !ts.length);
+  $("j-short").innerHTML = ts.map((t) => tile(t)).join("");
+}
+function askConfirm(p) {
+  const names = (p.titles || []).map((t) => t.title).join(" + ");
+  for (const t of p.titles || []) S.titles.set(t.id, { ...S.titles.get(t.id), ...t });
+  openSheet(`<h3>🔒 Lock in tonight?</h3><div class="u-row big">${(p.titles || []).map((t) => tile(t)).join("")}</div>
+    <div class="ov">${esc((p.name || "The host").split(" ")[0])} wants to lock in <b>${esc(names)}</b>.</div>
+    <div class="opts"><button class="btn btn-red" id="cf-yes">✓ Yes</button><button class="btn btn-dark" id="cf-no">✕ Not this</button></div>`);
+  const answer = (ok) => { closeSheet(); nightSend("confirm", { ok, name: nameOf(S.user.id) }); toast(ok ? "Confirmed ✓" : "Sent"); };
+  $("cf-yes").onclick = () => answer(true); $("cf-no").onclick = () => answer(false);
+}
+// opened from the push notification
+window.addEventListener("movienight-open", (e) => { const host = e.detail; if (host && host !== S.user.id) joinNight(host, S.members.find((m) => m.id === host)?.name); });
+
+// --- tonight's pick: a banner for everyone in the room (kept for 12 hours) ---
+async function loadTonight() {
+  const { data } = await sb.from("room_tonight").select("*").eq("room_id", S.room.id).order("picked_at", { ascending: false }).limit(1);
+  const r = data?.[0];
+  if (r && Date.now() - new Date(r.picked_at).getTime() < 12 * 3600e3) showTonight(r); else $("tonight-banner").classList.add("hidden");
+}
+async function showTonight(r) {
+  const key = (r.id || "") + r.title_ids.join(",");
+  if (store.get("tonightSeen") === key) return;
+  const ts = (await Promise.all(r.title_ids.map(ensureTitle))).filter(Boolean);
+  if (!ts.length) return;
+  const where = ts[0].providers?.stream?.length ? ` · ${esc(ts[0].providers.stream[0])}` : "";
+  const b = $("tonight-banner");
+  b.innerHTML = `🍿 Tonight: <span style="cursor:pointer;text-decoration:underline" id="tb-open">${esc(ts.map((t) => t.title).join(" + "))}</span>${where}<button class="bx" id="tb-x" style="color:#000">✕</button>`;
+  b.classList.remove("hidden");
+  $("tb-open").onclick = () => titleSheet(ts[0]);
+  $("tb-x").onclick = () => { b.classList.add("hidden"); store.set("tonightSeen", key); };
+}
