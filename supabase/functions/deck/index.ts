@@ -147,7 +147,7 @@ Deno.serve(async (req) => {
       ].filter(Boolean));
 
       const kind = media === "movie" ? "films" : "TV series";
-      const moods: Record<string, string> = { light: "light & fun", thrill: "thrillers / suspense", emotional: "emotional / moving", mind: "mind-bending / sci-fi / twisty" };
+      const moods: Record<string, string> = { light: "light & fun", comedy: "comedy", romance: "romance", thrill: "thrillers / suspense / crime", action: "action & adventure", emotional: "emotional / moving drama", mind: "mind-bending / sci-fi / twisty", horror: "horror (fun-scary, not gory)", animated: "animated", family: "family-friendly", short: "short films under 2 hours" };
       const mood = moods[body.mood as string];
       const nFit = Math.round((count + 6) * 0.6), nDiff = Math.round((count + 6) * 0.25), nNew = count + 6 - nFit - nDiff;
       const prompt = `You recommend ${kind} for a small group in India (usually a couple) who pick what to watch together.

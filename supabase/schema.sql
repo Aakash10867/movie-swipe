@@ -168,3 +168,6 @@ create table public.room_watched (
 alter table public.room_watched enable row level security;
 create policy "members see watched" on public.room_watched for select using (public.is_member(room_id));
 create policy "members mark watched" on public.room_watched for insert with check (public.is_member(room_id) and marked_by = auth.uid());
+
+-- swipe ladder: how many times the same answer was given, and when the title comes back
+alter table public.swipes add column rounds int not null default 1, add column resurface_at timestamptz;

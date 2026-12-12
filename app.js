@@ -135,10 +135,17 @@ async function loadSwipes() {
 // ---------- taste, group scoring & variety ----------
 const MOODS = {
   light: ["Comedy", "Romance", "Family", "Animation", "Music"],
-  thrill: ["Thriller", "Crime", "Mystery", "Action", "Action & Adventure"],
-  emotional: ["Drama", "Romance", "History"],
+  comedy: ["Comedy"],
+  romance: ["Romance"],
+  thrill: ["Thriller", "Crime", "Mystery"],
+  action: ["Action", "Adventure", "Action & Adventure", "War", "War & Politics"],
+  emotional: ["Drama", "History"],
   mind: ["Science Fiction", "Sci-Fi & Fantasy", "Fantasy", "Mystery"],
+  horror: ["Horror"],
+  animated: ["Animation"],
+  family: ["Family", "Kids"],
 };
+const fitsMood = (t, mood) => mood === "short" ? (t.media_type === "tv" || (t.runtime && t.runtime <= 115)) : !MOODS[mood] || (t.genres || []).some((g) => MOODS[mood].includes(g));
 S.mood = store.get("mood") || "any";
 // "no"/👎 teach strongly, ♥/? only nudge; everything fades over ~2 months
 const W = { want: 0.5, maybe: 0.25, liked: 0.6, seen: 0.2, disliked: -1, no: -0.8 };
@@ -208,11 +215,10 @@ function deckScore(t, shown, recent) {
   }
   if (others.length) social /= others.length;
   const mine = predict(S.user.id, t);
-  const moodG = MOODS[S.mood];
-  const mood = moodG ? ((t.genres || []).some((g) => moodG.includes(g)) ? 1.5 : -1) : 0;
+  const mood = S.mood === "any" ? 0 : fitsMood(t, S.mood) ? 1.5 : -1;
   const variety = -0.25 * Math.min(3, (t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0));
   const explore = t.source === "different" || t.source === "new" ? 0.3 : 0;
-  const seenPenalty = shown[t.id] ? -4 : 0;
+  const seenPenalty = shown[t.id] && !t.back ? -4 : 0;
   return social + mine + mood + variety + explore + seenPenalty + Math.random() * 0.15;
 }
 
@@ -220,16 +226,25 @@ async function loadDeck() {
   const { data } = await sb.from("room_deck").select("reason, source, added_at, titles!inner(*)").eq("room_id", S.room.id)
     .eq("titles.media_type", S.media).order("added_at", { ascending: false }).limit(300);
   S.titles = S.titles || new Map();
-  const rows = (data || []).filter((d) => !S.swipes.has(d.titles.id));
+  const now = Date.now();
+  const due = (id) => { const s = S.swipes.get(id); return s && s.resurface_at && new Date(s.resurface_at).getTime() <= now; };
+  const shown0 = JSON.parse(store.get("shown-" + S.user.id) || "{}");
+  const rows = (data || []).filter((d) => (!S.swipes.has(d.titles.id) && !(shown0[d.titles.id] && now - shown0[d.titles.id] > 30 * 864e5 && now - new Date(d.added_at).getTime() > 30 * 864e5)) || due(d.titles.id));
   for (const d of rows) S.titles.set(d.titles.id, d.titles);
+  // titles you swiped that are due to come back but aren't in this room's deck (e.g. added via search)
+  const inDeck = new Set(rows.map((d) => d.titles.id));
+  for (const s of S.swipes.values()) if (due(s.title_id) && !inDeck.has(s.title_id) && s.titles?.media_type === S.media) rows.push({ titles: s.titles, reason: null, source: null });
   tasteCache.clear();
   const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"), recent = recentGenres();
-  S.deck = rows.map((d) => ({ ...d.titles, reason: d.reason, source: d.source }));
+  S.deck = rows.map((d) => {
+    const s = S.swipes.get(d.titles.id);
+    const back = s ? { status: s.status, liked: s.liked, days: Math.max(1, Math.round(daysAgo(s.updated_at))) } : null;
+    return { ...d.titles, reason: d.reason, source: d.source, back };
+  });
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
   S.deck.sort((a, b) => sc.get(b.id) - sc.get(a.id));
-  const moodG = MOODS[S.mood];
   const moodKey = S.mood + S.media;
-  if (moodG && !S.moodRefilled?.has(moodKey) && S.deck.filter((t) => (t.genres || []).some((g) => moodG.includes(g))).length < 4) {
+  if (S.mood !== "any" && !S.moodRefilled?.has(moodKey) && S.deck.filter((t) => fitsMood(t, S.mood)).length < 4) {
     (S.moodRefilled ||= new Set()).add(moodKey); renderDeck(); return refill();
   }
   renderDeck();
@@ -261,6 +276,7 @@ function cardHTML(t) {
     <div class="info">
       <div class="t">${esc(t.title)}</div>
       <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}<span>${esc((t.genres || []).slice(0, 3).join(" · "))}</span></div>
+      ${t.back ? `<div class="kind">↺ ${{ no: "You passed on this", maybe: "You said Maybe", want: "Still want this?", watched: "Rewatch? You saw this" }[t.back.status]} ${t.back.days} day${t.back.days > 1 ? "s" : ""} ago</div>` : ""}
       ${t.source === "different" ? `<div class="kind">🎲 Something different</div>` : t.source === "new" ? `<div class="kind">🆕 New release</div>` : ""}
       ${t.reason ? `<div class="reason">✨ ${esc(t.reason)}</div>` : ""}
       <div class="ov">${esc(t.overview)}</div>
@@ -330,8 +346,19 @@ async function decide(t, status) {
   if (status === "watched") askLiked(t);
 }
 
+// how long until a swiped title comes back, by answer and how many times it's been given (days; null = never)
+const LADDER = { no: [7, 30, 180, null], maybe: [10, 30, null], want: [60, 90, null], seen: [365, null], disliked: [null] };
+function resurfaceAt(status, liked, rounds) {
+  const key = status === "watched" ? (liked === false ? "disliked" : "seen") : status;
+  const steps = LADDER[key]; const d = steps[Math.min(rounds, steps.length) - 1];
+  return d == null ? null : new Date(Date.now() + d * 864e5).toISOString();
+}
 async function saveSwipe(t, status, liked) {
-  const row = { user_id: S.user.id, title_id: t.id, status, liked, updated_at: new Date().toISOString() };
+  const prev = S.swipes.get(t.id);
+  // adding a 👍/👎 right after "seen it" is the same decision, not a new round
+  const ratingOnly = prev && prev.status === "watched" && status === "watched" && prev.liked == null && liked != null && daysAgo(prev.updated_at) < 1;
+  const rounds = ratingOnly ? (prev.rounds || 1) : prev && prev.status === status ? (prev.rounds || 1) + 1 : 1;
+  const row = { user_id: S.user.id, title_id: t.id, status, liked, rounds, resurface_at: resurfaceAt(status, liked, rounds), updated_at: new Date().toISOString() };
   S.swipes.set(t.id, { ...row, titles: t }); S.titles.set(t.id, t);
   const { error } = await sb.from("swipes").upsert(row);
   if (error) toast("Save failed: " + error.message);
@@ -521,15 +548,31 @@ function tonightPool() {
 function openSheet(html) { $("sheet-body").innerHTML = html; $("sheet").classList.remove("hidden"); }
 const closeSheet = () => $("sheet").classList.add("hidden");
 
+const MOOD_CHIPS = document.getElementById("mood-chips").innerHTML;
+S.tonightMood = "any";
 $("btn-tonight").onclick = () => {
-  const pool = tonightPool();
-  if (!pool.length) return toast("No matches yet — keep swiping!");
-  openSheet(`<h3>Pick for tonight</h3><div class="muted small">${pool.length} ${S.media === "movie" ? "film" : "series"}${pool.length > 1 ? "s" : ""} you agree on</div>
+  const all = tonightPool();
+  if (!all.length) return toast("No matches yet — keep swiping!");
+  const pool = all.filter((m) => fitsMood(m.t, S.tonightMood));
+  const counts = (mood) => all.filter((m) => fitsMood(m.t, mood)).length;
+  openSheet(`<h3>Pick for tonight</h3>
+    <div class="chips mood" id="tonight-chips">${MOOD_CHIPS}</div>
+    <div class="muted small">${pool.length} ${S.media === "movie" ? "film" : "series"}${pool.length === 1 ? "" : "s"} you agree on${S.tonightMood !== "any" ? " in this mood" : ""}</div>
+    ${pool.length ? "" : `<div class="muted small">Nothing agreed here yet. <button class="btn btn-dark sm" id="pk-swipe-mood">Swipe this mood</button></div>`}
     <div class="pick-modes">
       <button class="btn btn-dark" data-m="best">⭐ Best fit<small>Top of your shared list — tap Next if you're not feeling it</small></button>
       <button class="btn btn-dark" data-m="random">🎲 Random spin<small>Let fate decide</small></button>
       <button class="btn btn-dark" data-m="duel" ${pool.length < 2 ? "disabled" : ""}>⚔️ Showdown<small>Two at a time — tap the one you'd rather watch, till one is left</small></button>
     </div>`);
+  $("tonight-chips").querySelectorAll("button").forEach((c) => {
+    const n = counts(c.dataset.mood);
+    c.classList.toggle("on", c.dataset.mood === S.tonightMood);
+    if (!n && c.dataset.mood !== "any") c.style.opacity = 0.4;
+    c.onclick = () => { S.tonightMood = c.dataset.mood; $("btn-tonight").onclick(); };
+  });
+  const sm = $("pk-swipe-mood");
+  if (sm) sm.onclick = () => { closeSheet(); S.mood = S.tonightMood; store.set("mood", S.mood); $("mood-chips").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x.dataset.mood === S.mood)); showTab("swipe"); loadDeck(); };
+  if (!pool.length) $("sheet-body").querySelectorAll("[data-m]").forEach((b) => (b.disabled = true));
   $("sheet-body").querySelectorAll("[data-m]").forEach((b) => b.onclick = () => {
     const m = b.dataset.m;
     if (m === "best") bestFit(pool.sort((a, b) => b.s - a.s), 0);
@@ -568,7 +611,7 @@ function spin(pool) {
 }
 
 function duel(contenders, round = 1) {
-  if (contenders.length === 1) { const t = contenders[0].t; openSheet(pickResult(t, `<button class="btn btn-dark" id="pk-again">New showdown</button>`)); bindWatched(t); $("pk-again").onclick = () => duel(tonightPool().sort(() => Math.random() - 0.5).slice(0, 8)); return; }
+  if (contenders.length === 1) { const t = contenders[0].t; openSheet(pickResult(t, `<button class="btn btn-dark" id="pk-again">New showdown</button>`)); bindWatched(t); $("pk-again").onclick = () => duel(tonightPool().filter((m) => fitsMood(m.t, S.tonightMood)).sort(() => Math.random() - 0.5).slice(0, 8)); return; }
   const winners = []; let i = 0;
   const next = () => {
     if (i >= contenders.length) return duel(winners, round + 1);
