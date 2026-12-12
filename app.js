@@ -88,6 +88,7 @@ async function openRoom(room) {
   renderMembers(); renderRoomList();
   await loadSwipes();
   await loadDeck();
+  setTimeout(pendingRatings, 800);
   if (channel) sb.removeChannel(channel);
   channel = sb.channel("swipes-" + room.id)
     .on("postgres_changes", { event: "*", schema: "public", table: "swipes" }, onRemoteSwipe)
@@ -506,3 +507,101 @@ if (!session) show("login");
   const tryShow = () => $("sheet").classList.contains("hidden") ? sheet(html, () => store.set("installDismissed", "1")) : setTimeout(tryShow, 3000);
   setTimeout(tryShow, 1200);
 })();
+
+// ---------- Tonight picker ----------
+function tonightPool() {
+  const x = tiers(), only = (a) => a.filter((m) => m.t.media_type === S.media);
+  let pool = [...only(x.perfect), ...only(x.good)];
+  if (!pool.length) pool = only(x.vote);
+  const recent = recentGenres();
+  // variety: lightly push down genres watched this week
+  return pool.map((m) => ({ ...m, s: m.score - 0.3 * (m.t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0) }));
+}
+function openSheet(html) { $("sheet-body").innerHTML = html; $("sheet").classList.remove("hidden"); }
+const closeSheet = () => $("sheet").classList.add("hidden");
+
+$("btn-tonight").onclick = () => {
+  const pool = tonightPool();
+  if (!pool.length) return toast("No matches yet — keep swiping!");
+  openSheet(`<h3>Pick for tonight</h3><div class="muted small">${pool.length} ${S.media === "movie" ? "film" : "series"}${pool.length > 1 ? "s" : ""} you agree on</div>
+    <div class="pick-modes">
+      <button class="btn btn-dark" data-m="best">⭐ Best fit<small>Top of your shared list — tap Next if you're not feeling it</small></button>
+      <button class="btn btn-dark" data-m="random">🎲 Random spin<small>Let fate decide</small></button>
+      <button class="btn btn-dark" data-m="duel" ${pool.length < 2 ? "disabled" : ""}>⚔️ Showdown<small>Two at a time — tap the one you'd rather watch, till one is left</small></button>
+    </div>`);
+  $("sheet-body").querySelectorAll("[data-m]").forEach((b) => b.onclick = () => {
+    const m = b.dataset.m;
+    if (m === "best") bestFit(pool.sort((a, b) => b.s - a.s), 0);
+    if (m === "random") spin(pool);
+    if (m === "duel") duel(pool.sort(() => Math.random() - 0.5).slice(0, 8));
+  });
+};
+
+function pickResult(t, extra = "") {
+  const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
+  const sig = S.members.map((m) => { const s = swipeOf(m.id, t.id); return `${esc(nameOf(m.id))} ${s ? { want: "♥", maybe: "?", watched: "👁", no: "✕" }[s.status] : "–"}`; }).join(" · ");
+  return `<div class="pick-hero"><div class="muted small">Tonight's pick</div><img src="${poster(t.poster_path, "w342")}"><h3>${esc(t.title)} <span class="muted">${t.year || ""}</span></h3>
+    <div class="why">${t.rating ? "★ " + t.rating + " · " : ""}${esc((t.genres || []).slice(0, 3).join(", "))}</div><div class="why">${sig}</div>
+    ${prov ? `<div class="why">${esc(prov)}</div>` : ""}</div>${extra}
+    <button class="btn btn-red" id="pk-watched">✅ We watched it</button>`;
+}
+function bindWatched(t) { $("pk-watched").onclick = () => markWatchedTogether(t); }
+
+function bestFit(list, i) {
+  const t = list[i].t;
+  openSheet(pickResult(t, `<div class="opts"><button class="btn btn-dark" id="pk-next" ${i + 1 >= list.length ? "disabled" : ""}>Next ›</button><button class="btn btn-dark" id="pk-back">Back</button></div>`));
+  bindWatched(t);
+  $("pk-next").onclick = () => bestFit(list, i + 1);
+  $("pk-back").onclick = () => $("btn-tonight").onclick();
+}
+
+function spin(pool) {
+  openSheet(`<div class="pick-hero"><div class="muted small">Spinning…</div><img id="spin-img"><h3 id="spin-name"></h3></div>`);
+  let n = 0, delay = 60; const total = 18 + Math.floor(Math.random() * pool.length);
+  const step = () => {
+    const t = pool[n % pool.length].t; $("spin-img").src = poster(t.poster_path, "w342"); $("spin-name").textContent = t.title;
+    if (++n >= total) { setTimeout(() => { openSheet(pickResult(t, `<button class="btn btn-dark" id="pk-again">Spin again</button>`)); bindWatched(t); $("pk-again").onclick = () => spin(pool); if (navigator.vibrate) navigator.vibrate(80); }, 400); return; }
+    delay *= 1.12; setTimeout(step, delay);
+  };
+  step();
+}
+
+function duel(contenders, round = 1) {
+  if (contenders.length === 1) { const t = contenders[0].t; openSheet(pickResult(t, `<button class="btn btn-dark" id="pk-again">New showdown</button>`)); bindWatched(t); $("pk-again").onclick = () => duel(tonightPool().sort(() => Math.random() - 0.5).slice(0, 8)); return; }
+  const winners = []; let i = 0;
+  const next = () => {
+    if (i >= contenders.length) return duel(winners, round + 1);
+    if (i + 1 >= contenders.length) { winners.push(contenders[i]); i++; return next(); } // bye
+    const a = contenders[i], b = contenders[i + 1];
+    openSheet(`<div class="duel-round">Round ${round} · which would you rather watch?</div><div class="duel">
+      <button data-w="0"><img src="${poster(a.t.poster_path, "w342")}">${esc(a.t.title)}</button>
+      <button data-w="1"><img src="${poster(b.t.poster_path, "w342")}">${esc(b.t.title)}</button></div>`);
+    $("sheet-body").querySelectorAll("[data-w]").forEach((btn) => btn.onclick = () => { winners.push(btn.dataset.w === "0" ? a : b); i += 2; next(); });
+  };
+  next();
+}
+
+async function markWatchedTogether(t) {
+  const { error } = await sb.from("room_watched").upsert({ room_id: S.room.id, title_id: t.id, marked_by: S.user.id }, { onConflict: "room_id,title_id", ignoreDuplicates: true });
+  if (error) return toast(error.message);
+  closeSheet();
+  await saveSwipe(t, "watched", null);
+  askLiked(t);
+  renderMatches();
+}
+
+// after a room watch, everyone else gets asked to rate it next time they open the app
+async function pendingRatings() {
+  const { data } = await sb.from("room_watched").select("title_id, marked_by, titles(*)").eq("room_id", S.room.id).order("watched_at", { ascending: false }).limit(20);
+  const asked = JSON.parse(store.get("rated-" + S.user.id) || "{}");
+  for (const r of data || []) {
+    const mine = S.swipes.get(r.title_id);
+    if (asked[r.title_id] || (mine?.status === "watched" && mine.liked !== null && mine.liked !== undefined)) continue;
+    asked[r.title_id] = 1; store.set("rated-" + S.user.id, JSON.stringify(asked));
+    S.titles.set(r.title_id, r.titles);
+    await saveSwipe(r.titles, "watched", null);
+    return sheet(`<div class="sh-head"><img src="${poster(r.titles.poster_path, "w185")}"><div><h3>${esc(r.titles.title)}</h3><div class="muted">${esc(nameOf(r.marked_by))} marked this as watched together. Did you like it?</div></div></div>
+      <div class="opts"><button class="btn btn-dark" data-l="1">👍 Liked it</button><button class="btn btn-dark" data-l="0">👎 Didn't</button></div>
+      <button class="btn btn-ghost" data-l="">Skip</button>`, (v) => { if (v !== "") saveSwipe(r.titles, "watched", v === "1"); });
+  }
+}

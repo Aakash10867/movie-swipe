@@ -156,3 +156,15 @@ alter publication supabase_realtime add table public.swipes;
 revoke execute on function public.create_room(text), public.join_room(text), public.is_member(uuid), public.shares_room(uuid), public.handle_new_user() from public, anon;
 revoke execute on function public.handle_new_user() from authenticated;
 grant execute on function public.create_room(text), public.join_room(text), public.is_member(uuid), public.shares_room(uuid) to authenticated;
+
+-- titles the room watched together (lets everyone rate it afterwards)
+create table public.room_watched (
+  room_id uuid references public.rooms on delete cascade,
+  title_id text references public.titles on delete cascade,
+  marked_by uuid references auth.users on delete set null default auth.uid(),
+  watched_at timestamptz default now(),
+  primary key (room_id, title_id)
+);
+alter table public.room_watched enable row level security;
+create policy "members see watched" on public.room_watched for select using (public.is_member(room_id));
+create policy "members mark watched" on public.room_watched for insert with check (public.is_member(room_id) and marked_by = auth.uid());

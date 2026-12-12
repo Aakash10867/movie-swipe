@@ -116,3 +116,15 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .card .kind { display: inline-block; background: rgba(63,169,245,.18); border: 1px solid rgba(63,169,245,.5); color: #cfe9ff; padding: 4px 9px; border-radius: 10px; font-size: 12px; margin: 2px 6px 2px 0; }
 .sec { grid-column: 1/-1; margin: 6px 2px 0; }
 #matches .tile .tag { left: 5px; right: 5px; top: auto; bottom: 26px; font-size: 10px; text-align: center; }
+
+.tonight { width: 100%; margin: 0 0 14px; }
+.pick-modes { display: flex; flex-direction: column; gap: 8px; }
+.pick-modes .btn { text-align: left; display: flex; flex-direction: column; gap: 2px; }
+.pick-modes .btn small { font-weight: 400; color: var(--muted); font-size: 12px; }
+.pick-hero { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.pick-hero img { width: 180px; aspect-ratio: 2/3; object-fit: cover; border-radius: 14px; box-shadow: 0 10px 30px rgba(253,41,123,.3); }
+.pick-hero .why { font-size: 13px; color: var(--muted); }
+.duel { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.duel button { background: var(--panel2); border: 0; border-radius: 12px; padding: 6px; color: var(--text); font-weight: 600; font-size: 13px; }
+.duel button img { width: 100%; aspect-ratio: 2/3; object-fit: cover; border-radius: 8px; display: block; margin-bottom: 6px; }
+.duel-round { text-align: center; color: var(--muted); font-size: 13px; }
