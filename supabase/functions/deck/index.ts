@@ -15,8 +15,6 @@ const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
 const TMDB = Deno.env.get("TMDB_TOKEN") ?? "";
 const GEMINI = Deno.env.get("GEMINI_API_KEY") ?? "";
-// tried in order; "-latest" aliases follow Google's current models, the lite ones have bigger free quotas
-const MODELS = [Deno.env.get("GEMINI_MODEL"), "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"].filter(Boolean) as string[];
 
 async function tmdb(path: string, params: Record<string, string | number | undefined> = {}) {
   const u = new URL("https://api.themoviedb.org/3" + path);
@@ -80,21 +78,74 @@ async function findTitle(media: "movie" | "tv", name: string, year?: number) {
   return hit ? details(media, hit.id) : null;
 }
 
-async function gemini(prompt: string): Promise<any> {
+// ---------- Gemini model hierarchy (free tier) ----------
+// Picks (frequent): biggest daily quotas first. Summaries (rare): best quality first.
+// Each entry matches the model's API id; exact ids are discovered from Google's model list at runtime.
+const PICK_ORDER = [/^gemini-3\.5-flash-lite/, /^gemini-3\.1-flash-lite/, /^gemini-3\.6-flash/, /^gemini-3-flash/, /^gemini-4-hydrogen/,
+  /^gemini-2\.5-flash-lite/, /^gemma-4-31b/, /^gemma-4-26b/, /^gemini-3\.8-flash/];
+const SUMMARY_ORDER = [/^gemini-3\.8-flash/, /^gemini-3\.6-flash/, /^gemini-3-flash/, /^gemini-4-hydrogen/, /^gemini-3\.5-flash-lite/,
+  /^gemini-3\.1-flash-lite/, /^gemini-2\.5-flash-lite/, /^gemma-4-31b/, /^gemma-4-26b/];
+const STATIC_IDS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3-flash", "gemini-2.5-flash-lite", "gemma-4-31b-it", "gemma-4-26b-it", "gemini-3.8-flash"];
+const NOT_TEXT = /tts|image|live|audio|transcribe|embedding|robotics|computer|translate|native/i;
+let modelIds: string[] | null = null;
+const cooldown = new Map<string, number>(); // model -> time it can be tried again
+async function availableModels(): Promise<string[]> {
+  if (modelIds) return modelIds;
+  try {
+    const ids: string[] = [];
+    let page = "";
+    do {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
+      const d = await r.json();
+      for (const m of d.models ?? []) if ((m.supportedGenerationMethods ?? []).includes("generateContent")) ids.push(String(m.name).replace("models/", ""));
+      page = d.nextPageToken ?? "";
+    } while (page);
+    modelIds = ids.filter((i) => !NOT_TEXT.test(i));
+  } catch { modelIds = STATIC_IDS; }
+  if (!modelIds.length) modelIds = STATIC_IDS;
+  return modelIds;
+}
+function pickIds(all: string[], order: RegExp[]) {
+  const out: string[] = [];
+  for (const re of order) {
+    const hits = all.filter((i) => re.test(i) && !out.includes(i))
+      .filter((i) => !(re.source.includes("flash") && !re.source.includes("lite") && i.includes("lite"))) // "flash" shouldn't grab "flash-lite"
+      .sort((a, b) => Number(/preview|exp/.test(a)) - Number(/preview|exp/.test(b)) || a.length - b.length);
+    if (hits[0]) out.push(hits[0]);
+  }
+  return out;
+}
+function parseJson(text: string) {
+  try { return JSON.parse(text); } catch { /* fall through */ }
+  const m = text.match(/[\[{][\s\S]*[\]}]/); // models without JSON mode may wrap it in prose/markdown
+  if (m) return JSON.parse(m[0]);
+  throw new Error("bad json");
+}
+async function gemini(prompt: string, task: "picks" | "summary" = "picks"): Promise<any> {
+  const custom = Deno.env.get("GEMINI_MODEL");
+  const order = pickIds(await availableModels(), task === "picks" ? PICK_ORDER : SUMMARY_ORDER);
+  const models = [...new Set([custom, ...order].filter(Boolean) as string[])];
   const errors: string[] = [];
-  for (const m of MODELS) {
+  for (const m of models) {
+    if ((cooldown.get(m) ?? 0) > Date.now()) { errors.push(`${m}: cooling down`); continue; }
+    const gemma = m.startsWith("gemma");
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0.9 },
+        contents: [{ parts: [{ text: prompt + (gemma ? "\nReply with the JSON only." : "") }] }],
+        generationConfig: gemma ? { temperature: 0.9 } : { responseMimeType: "application/json", temperature: 0.9 },
       }),
     });
-    if (!r.ok) { errors.push(`${m}: ${r.status} ${(await r.text()).slice(0, 160)}`); continue; }
+    if (!r.ok) {
+      const body = (await r.text()).slice(0, 200);
+      if (r.status === 429) cooldown.set(m, Date.now() + (/day|daily|PerDay/i.test(body) ? 3600_000 : 60_000));
+      if (r.status === 404) cooldown.set(m, Date.now() + 24 * 3600_000);
+      errors.push(`${m}: ${r.status} ${body}`); continue;
+    }
     const d = await r.json();
-    const text = d.candidates?.[0]?.content?.parts?.map((p: any) => p.text).join("") ?? "";
-    try { return JSON.parse(text); } catch { errors.push(`${m}: bad json`); }
+    const text = d.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("") ?? "";
+    try { const out = parseJson(text); console.log(`gemini ok: ${m} (${task})`); return out; } catch { errors.push(`${m}: bad json`); }
   }
   throw new Error("Gemini failed: " + errors.join(" | "));
 }
@@ -295,7 +346,7 @@ ${history}
 Write 3-5 short plain-English bullet points (max 90 words total). Mention clear patterns per person where they differ, shared likes, and clear dislikes.
 Be careful: "maybe" is mildly positive, one swipe is not a pattern, and people like variety — don't over-generalise.
 Return JSON: {"summary": string} with bullets separated by newlines, each starting with "• ".`;
-      const g = await gemini(prompt);
+      const g = await gemini(prompt, "summary");
       const summary = String(g.summary ?? "").trim();
       if (summary) await admin.from("rooms").update({ learned_summary: summary, learned_at: new Date().toISOString(), learned_swipes: count ?? swipes.length }).eq("id", roomId);
       return json({ summary, learned_at: new Date().toISOString() });
