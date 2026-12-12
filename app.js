@@ -502,8 +502,8 @@ function cardHTML(t) {
 // tapping "More like this" on a card opens its detail sheet, which lists the closest titles by fingerprint
 // ⓘ expands the card in place (Tinder-style): full story, why, where to watch, More like this. Swipe buttons keep working.
 $("deck").addEventListener("click", (e) => {
-  const tile = e.target.closest(".more .tile");
-  if (tile) { e.stopPropagation(); return titleSheet(S.titles.get(tile.dataset.id)); }
+  const simTile = e.target.closest(".more .tile");
+  if (simTile) { e.stopPropagation(); return titleSheet(S.titles.get(simTile.dataset.id)); }
   const b = e.target.closest("[data-exp]"); if (!b) return;
   e.stopPropagation();
   const card = b.closest(".card"), t = S.deck[0]; if (!card || !t) return;
@@ -522,7 +522,7 @@ $("deck").addEventListener("click", (e) => {
       if (!data?.length) { row.innerHTML = `<div class="muted small">Nothing similar yet.</div>`; return; }
       for (const x of data) S.titles.set(x.id, x);
       row.innerHTML = data.map((x) => tile(x)).join("");
-    });
+    }).catch((err) => { console.error(err); const row = more.querySelector(".morelike"); if (row) row.innerHTML = `<div class="muted small">Couldn't load — tap ✕ and ⓘ to retry.</div>`; more.dataset.done = ""; });
   }
   if (b.dataset.exp === "sim") setTimeout(() => more.querySelector(".morelike")?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 50);
 });
