@@ -11,7 +11,9 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css">
+<!-- always load the newest styles/code (GitHub Pages lets phones cache files for 10 min) -->
+<script>document.write('<link rel="stylesheet" href="style.css?v=' + Date.now() + '">');</script>
+<noscript><link rel="stylesheet" href="style.css"></noscript>
 </head>
 <body>
 <div id="app">
@@ -159,6 +161,6 @@
 </div>
 
 <script src="supabase.js"></script>
-<script type="module" src="app.js"></script>
+<script type="module">import("./app.js?v=" + Date.now());</script>
 </body>
 </html>
