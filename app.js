@@ -21,8 +21,8 @@ function show(id) { for (const s of ["login", "setup", "main"]) $(s).classList.t
 let toastT; function toast(msg, ms = 2200) { const t = $("toast"); t.textContent = msg; t.classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add("hidden"), ms); }
 const poster = (p, size = "w500") => (p ? IMG + size + p : "");
 const nameOf = (uid) => S.members.find((m) => m.id === uid)?.name?.split(" ")[0] || "Partner";
-async function fn(body) {
-  const { data, error } = await sb.functions.invoke("deck", { body });
+async function fn(body, name = "deck") {
+  const { data, error } = await sb.functions.invoke(name, { body });
   if (error) { let msg = error.message; try { msg = (await error.context.json()).error || msg; } catch {} throw new Error(msg); }
   return data;
 }
@@ -82,8 +82,11 @@ async function boot() {
   }
   await loadRooms();
   if (!S.rooms.length) return show("setup");
-  const want = store.get("room");
+  const want = params.get("room") || store.get("room");
   await openRoom(S.rooms.find((r) => r.id === want) || S.rooms[0]);
+  // opened from a notification: go straight to the right place
+  if (params.get("tab")) showTab(params.get("tab"));
+  if (params.get("night")) window.dispatchEvent(new CustomEvent("movienight-open", { detail: params.get("night") }));
 }
 
 async function loadRooms() {
@@ -129,6 +132,7 @@ async function openRoom(room) {
   renderLearned(); renderPeople();
   setTimeout(pendingRatings, 800);
   maybeLearn();
+  embedMissing(); initPush();
   if (channel) sb.removeChannel(channel);
   channel = sb.channel("swipes-" + room.id)
     .on("postgres_changes", { event: "*", schema: "public", table: "swipes" }, onRemoteSwipe)
@@ -326,7 +330,21 @@ function deckScore(t, shown, recent) {
   const calib = t.source === "calibration" ? (S.swipes.size < 10 ? 3 : 0) : 0;
   const myNever = neverVeto(S.user.id, t) ? -1.2 : 0;
   const seenPenalty = shown[t.id] && !t.back ? -2 : 0;
-  return social + mine + mood + variety + explore + calib + myNever + seenPenalty + Math.random() * 1.0;
+  const fingerprint = Math.max(-0.3, Math.min(0.3, (S.tasteScores?.get(t.id) || 0) * 1.5)); // closeness to what you liked (More like this fingerprints)
+  return social + mine + mood + variety + explore + calib + myNever + seenPenalty + fingerprint + Math.random() * 1.0;
+}
+
+async function loadTasteScores(ids) {
+  if (!ids.length) return;
+  const { data } = await sb.rpc("taste_scores", { ids });
+  S.tasteScores = new Map((data || []).map((r) => [r.title_id, r.score]));
+}
+// give new titles their "More like this" fingerprints in the background
+let embedding = false;
+async function embedMissing() {
+  if (embedding || !S.room) return; embedding = true;
+  try { await fn({ action: "embed", room_id: S.room.id }, "extras"); } catch (e) { console.warn("embed", e.message); }
+  embedding = false;
 }
 
 async function loadDeck() {
@@ -343,6 +361,7 @@ async function loadDeck() {
   const inDeck = new Set(rows.map((d) => d.titles.id));
   for (const s of S.swipes.values()) if (due(s.title_id) && !inDeck.has(s.title_id) && s.titles?.media_type === S.media) rows.push({ titles: s.titles, reason: null, source: null });
   tasteCache.clear();
+  await loadTasteScores(rows.map((d) => d.titles.id));
   const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"), recent = recentGenres();
   S.deck = rows.map((d) => {
     const s = S.swipes.get(d.titles.id);
@@ -383,7 +402,7 @@ async function refill(force, urgent) {
   try {
     const r = await fn({ action: "refill", room_id: S.room.id, media_type: media, count: 12, mood: S.mood, custom_mood: S.mood.startsWith("c:") ? { id: S.mood.slice(2) } : undefined });
     if (media === S.media) {
-      const before = S.deck.length; S.refilling = false; await loadDeck();
+      const before = S.deck.length; S.refilling = false; await loadDeck(); embedMissing();
       if (force && S.deck.length === before) toast("No new picks right now");
     }
   } catch (e) { failed = e; }
@@ -531,10 +550,10 @@ async function saveSwipe(t, status, liked) {
   updateBadge();
 }
 
-function checkPop(t) {
+function checkPop(t, fromRemote = false) {
   const g = groupTier(t);
-  if (g?.tier === "perfect") matchPop(t, "perfect");
-  else if (g?.tier === "good") matchPop(t, "good");
+  if (g?.tier === "perfect") matchPop(t, "perfect", fromRemote);
+  else if (g?.tier === "good") matchPop(t, "good", fromRemote);
 }
 function askLiked(t) {
   sheet(`<div class="sh-head"><img src="${poster(t.poster_path, "w185")}"><div><h3>${esc(t.title)}</h3><div class="muted">Did you like it?</div></div></div>
@@ -548,9 +567,10 @@ function sheet(html, onPick) {
 }
 $("sheet").onclick = (e) => { if (e.target.id === "sheet") $("sheet").classList.add("hidden"); };
 
-function matchPop(t, kind = "perfect") {
+function matchPop(t, kind = "perfect", fromRemote = false) {
   const popped = JSON.parse(store.get("popped") || "{}"); if (popped[t.id] === kind) return;
   popped[t.id] = kind; store.set("popped", JSON.stringify(popped));
+  if (!fromRemote) notify("match", kind === "perfect" ? "💞 New match" : "👍 You're all up for this", `${t.title} — open Movie Swipe to see your matches`);
   document.querySelector(".mp-title").textContent = kind === "perfect" ? "It's a match! 💞" : "You're all up for this 👍";
   $("mp-img").src = poster(t.poster_path, "w342"); $("mp-name").textContent = t.title; $("match-pop").classList.remove("hidden");
   if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
@@ -562,10 +582,10 @@ async function onRemoteSwipe(p) {
   tasteCache.clear();
   let t = S.titles.get(s.title_id);
   if (!t) { const { data } = await sb.from("titles").select("*").eq("id", s.title_id).single(); t = data; if (t) S.titles.set(t.id, t); }
-  if (t && s.status === "watched" && s.liked == null) { setTimeout(() => { tasteCache.clear(); checkPop(t); updateBadge(); }, 20000); return updateBadge(); }
+  if (t && s.status === "watched" && s.liked == null) { setTimeout(() => { tasteCache.clear(); checkPop(t, true); updateBadge(); }, 20000); return updateBadge(); }
   const g = t && groupTier(t);
-  if (g?.tier === "perfect") matchPop(t, "perfect");
-  else if (g?.tier === "good") matchPop(t, "good");
+  if (g?.tier === "perfect") matchPop(t, "perfect", true);
+  else if (g?.tier === "good") matchPop(t, "good", true);
   updateBadge();
 }
 
@@ -611,8 +631,17 @@ $("lib-chips").querySelectorAll("button").forEach((b) => b.onclick = () => {
 });
 function bindTiles(root) { root.querySelectorAll(".tile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id))); }
 
+async function loadMoreLike(t) {
+  const { data } = await sb.rpc("similar_titles", { tid: t.id, n: 12 });
+  if (!data?.length || !$("morelike")) return;
+  for (const x of data) S.titles.set(x.id, x);
+  $("morelike").innerHTML = data.map((x) => tile(x)).join("");
+  $("morelike-wrap").classList.remove("hidden");
+  $("morelike").querySelectorAll(".tile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id)));
+}
 function titleSheet(t) {
   if (!t) return;
+  setTimeout(() => loadMoreLike(t), 0);
   const mine = S.swipes.get(t.id);
   const others = (S.others.get(t.id) || []).map((o) => `${esc(nameOf(o.user_id))}: ${o.status === "watched" ? (o.liked === false ? "watched 👎" : "watched 👍") : o.status}`).join(" · ");
   const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
@@ -621,6 +650,7 @@ function titleSheet(t) {
       ${others ? `<div class="small" style="margin-top:6px">${others}</div>` : ""}
       ${prov ? `<div class="small muted" style="margin-top:6px">${esc(prov)}</div>` : ""}</div></div>
     <div class="ov">${esc(t.overview)}</div>
+    <div id="morelike-wrap" class="hidden"><div class="muted small" style="margin-bottom:6px">🔗 More like this</div><div class="morelike" id="morelike"></div></div>
     <div class="muted small">Move to:</div>
     <div class="opts">
       <button class="btn btn-dark" data-l="want">♥ Want</button><button class="btn btn-dark" data-l="maybe">? Maybe</button>
@@ -854,6 +884,7 @@ async function markWatchedTogether(t) {
   const { error } = await sb.from("room_watched").upsert({ room_id: S.room.id, title_id: t.id, marked_by: S.user.id }, { onConflict: "room_id,title_id", ignoreDuplicates: true });
   if (error) return toast(error.message);
   closeSheet();
+  notify("rate", "🍿 Watched together", `${nameOf(S.user.id)} marked ${t.title} as watched — rate it`);
   await saveSwipe(t, "watched", null);
   askLiked(t);
   renderMatches();
@@ -1036,3 +1067,76 @@ async function maybeLearn(force) {
   learning = false; renderLearned();
 }
 $("btn-learn").onclick = () => maybeLearn(true);
+
+// ---------- push notifications (service worker + web push) ----------
+function b64ToBytes(b64) { // standard VAPID key conversion (base64url → Uint8Array)
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+let swReg = null;
+async function initPush() {
+  renderPushState();
+  if (!pushSupported()) return;
+  try { swReg = await navigator.serviceWorker.register("sw.js"); } catch (e) { console.warn("sw", e); return; }
+  // already allowed → make sure this phone's subscription is saved (it can change over time)
+  if (Notification.permission === "granted") subscribePush(false);
+  else if (Notification.permission === "default" && S.members.length > 1 && !store.get("pushAsked")) {
+    setTimeout(() => {
+      if (!$("sheet").classList.contains("hidden")) return;
+      store.set("pushAsked", "1");
+      openSheet(`<h3>🔔 Get a ping?</h3><div class="ov">So you know when ${esc(S.members.filter((m) => m.id !== S.user.id).map((m) => m.name.split(" ")[0]).join(" or ") || "someone")} starts a Movie Night or picks tonight's film.</div>
+        <button class="btn btn-red" id="push-yes">Turn on notifications</button><button class="btn btn-ghost" id="push-no">Not now</button>`);
+      $("push-yes").onclick = () => { closeSheet(); subscribePush(true); };
+      $("push-no").onclick = closeSheet;
+    }, 4000);
+  }
+}
+async function subscribePush(ask) {
+  if (!pushSupported()) return toast(/iPhone|iPad/.test(navigator.userAgent) ? "On iPhone, add Movie Swipe to your Home Screen first" : "Notifications aren't supported here");
+  try {
+    if (ask && Notification.permission !== "granted") {
+      const p = await Notification.requestPermission();
+      if (p !== "granted") { renderPushState(); return toast("Notifications are blocked — allow them in your browser settings"); }
+    }
+    swReg = swReg || await navigator.serviceWorker.register("sw.js");
+    await navigator.serviceWorker.ready;
+    const { publicKey } = await fn({ action: "vapid" }, "extras");
+    let sub = await swReg.pushManager.getSubscription();
+    if (!sub) sub = await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+    const j = sub.toJSON();
+    const { error } = await sb.from("push_subs").upsert({ endpoint: j.endpoint, user_id: S.user.id, keys: j.keys });
+    if (error) throw error;
+    if (ask) toast("🔔 Notifications on");
+  } catch (e) { console.warn("push", e); if (ask) toast("Couldn't turn on notifications: " + (e.message || e)); }
+  renderPushState();
+}
+async function renderPushState() {
+  if (!$("btn-push")) return;
+  const on = pushSupported() && Notification.permission === "granted";
+  $("btn-push").classList.toggle("hidden", on);
+  $("push-state").textContent = on ? "🔔 On for this phone. You'll always get Movie Night and tonight's pick." : !pushSupported() ? (/iPhone|iPad/.test(navigator.userAgent) ? "On iPhone: add Movie Swipe to your Home Screen, then turn them on here." : "This browser doesn't support notifications.") : Notification.permission === "denied" ? "Blocked — allow notifications for this site in your browser settings." : "Get a ping when someone starts Movie Night or locks tonight's pick.";
+  const { data } = await sb.from("profiles").select("notify").eq("id", S.user.id).maybeSingle();
+  const n = data?.notify || {};
+  $("nt-match").checked = !!n.match; $("nt-rate").checked = !!n.rate;
+}
+$("btn-push").onclick = () => subscribePush(true);
+for (const k of ["match", "rate"]) $("nt-" + k).onchange = async () => {
+  const notify = { match: $("nt-match").checked, rate: $("nt-rate").checked };
+  const { error } = await sb.from("profiles").update({ notify }).eq("id", S.user.id);
+  if (error) toast(error.message);
+  if ($("nt-" + k).checked && Notification.permission !== "granted") subscribePush(true);
+};
+// send a push to the rest of the room (the server checks who wants which kind)
+function notify(type, title, body, url = "./") {
+  if (!S.room || S.members.length < 2) return;
+  fn({ action: "notify", room_id: S.room.id, type, title, body, url }, "extras").catch((e) => console.warn("notify", e.message));
+}
+// a tapped notification focuses the open app and goes to the right place
+navigator.serviceWorker?.addEventListener("message", (e) => {
+  if (e.data?.type !== "open") return;
+  const u = new URL(e.data.url);
+  if (u.searchParams.get("tab")) showTab(u.searchParams.get("tab"));
+  if (u.searchParams.get("night")) window.dispatchEvent(new CustomEvent("movienight-open", { detail: u.searchParams.get("night") }));
+});

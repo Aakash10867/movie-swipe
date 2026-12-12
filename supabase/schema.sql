@@ -226,3 +226,16 @@ begin
 end $$;
 revoke execute on function public.kick_member(uuid, uuid) from public, anon;
 grant execute on function public.kick_member(uuid, uuid) to authenticated;
+
+-- push notifications + "More like this" (see migration push_and_embeddings for the functions)
+create table public.push_subs (endpoint text primary key, user_id uuid not null references auth.users on delete cascade default auth.uid(), keys jsonb not null, created_at timestamptz default now());
+alter table public.push_subs enable row level security;
+create policy "own subs" on public.push_subs for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+alter table public.profiles add column notify jsonb not null default '{"match": false, "rate": false}';
+create table public.server_keys (name text primary key, value jsonb not null, created_at timestamptz default now());
+alter table public.server_keys enable row level security;
+revoke all on public.server_keys from anon, authenticated;
+create extension if not exists vector with schema extensions;
+alter table public.titles add column embedding extensions.vector(768);
+create index titles_embedding_hnsw on public.titles using hnsw (embedding extensions.vector_cosine_ops);
+-- similar_titles(tid, n) and taste_scores(ids): cosine distance with pgvector
