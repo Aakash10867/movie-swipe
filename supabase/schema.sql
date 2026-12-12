@@ -250,3 +250,8 @@ create index titles_embedding_hnsw on public.titles using hnsw (embedding extens
 alter table public.titles add column if not exists votes integer;
 
 -- similar_titles returns every title column except the embedding (keeps responses small). See migration similar_titles_no_embedding.
+
+-- Usher's intro recordings (migration usher_intro_bucket): made once by the usher-intro function, public read
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('usher', 'usher', true, 2097152, array['audio/wav', 'audio/mp4', 'audio/mpeg'])
+on conflict (id) do nothing;

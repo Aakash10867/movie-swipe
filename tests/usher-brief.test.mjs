@@ -1,22 +1,20 @@
+// node tests/usher-brief.test.mjs — Usher's memory: notes, limits, stable shortlist, question counting
 import * as B from "../usher/brief.js";
-let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-const G = ["Comedy","Romance","Drama","Thriller","Action","Adventure","Crime","Mystery","Science Fiction","Fantasy","Animation","Family","Horror","History","Music"];
-const pool = Array.from({ length: 200 }, (_, i) => ({ id: "movie:" + i, media_type: "movie", title: "T" + i, year: 1975 + Math.floor(rnd() * 50),
-  genres: [G[Math.floor(rnd() * G.length)], G[Math.floor(rnd() * G.length)]].filter((x, j, a) => a.indexOf(x) === j),
-  original_language: rnd() < 0.6 ? "en" : rnd() < 0.5 ? "hi" : "ko", votes: Math.floor(rnd() * 20000), rating: 5 + rnd() * 4 }));
+import assert from "node:assert/strict";
+const c = (n, extra = {}) => ({ id: "movie:" + n, media_type: "movie", title: "T" + n, year: 2015, genres: ["Drama"], original_language: "en", ...extra });
 const b = B.newBrief();
-B.applyPatch(b, { want: ["mood:light"] });
-let r = B.recommend(b, pool, new Set(), { rand: rnd }); r.forEach((c) => b.shown.push(c.id));
-console.log("turn1", B.describe(b), r.map((c) => c.genres.join("/") + (c.wildcard ? " [W]" : "")));
-B.applyPatch(b, { want: ["era:recent"] });
-r = B.recommend(b, pool, new Set(), { rand: rnd }); r.forEach((c) => b.shown.push(c.id));
-console.log("turn2", B.describe(b), r.map((c) => c.genres.join("/") + " " + c.year));
-B.applyPatch(b, { never_genres: ["Horror"] }); B.applyPatch(b, {}); B.applyPatch(b, {});
-console.log("after 3 quiet turns:", B.describe(b));
-B.applyPatch(b, { fresh_start: true }); console.log("fresh:", B.describe(b));
-// interview
-const b2 = B.newBrief(); const iv = B.startInterview(b2, pool, new Set(), { budget: 5 });
-const ans = { feel: "mood:thrill", era: "era:recent", fame: "any", lang: "lang:en", acclaim: "acclaimed", romance: "!mood:romance", laugh: "!mood:comedy" };
-let q; while ((q = B.nextQuestion(iv))) { const o = ans[q.id] || q.options[0][0]; B.answer(iv, o); console.log("Q", q.id, "→", o, "alive", B.alive(iv), q.options.length + " opts"); }
-const rv = B.reveal(iv, b2, rnd); console.log("reveal", rv.map((c) => `${c.genres.join("/")} ${c.year} ${c.original_language} ★${c.rating.toFixed(1)}${c.wildcard ? " [W]" : ""}`));
-B.interviewToBrief(b2, iv); console.log("brief after interview:", B.describe(b2));
+B.applyPatch(b, { note: "something slow-burn and twisty, like Prisoners" });
+B.applyPatch(b, { note: "nothing too gory", never_genres: ["Horror"] });
+assert.equal(B.notesForPicker(b).length, 2);
+assert.match(B.limitsText(b), /no Horror/);
+let out = B.choose(b, [c(1), c(2), c(3, { genres: ["Horror"] }), c(4), c(5, { wildcard: true })], new Set(["movie:2"]));
+assert.deepEqual(out.map((x) => x.id), ["movie:1", "movie:4", "movie:5"]);   // horror and watched filtered, wildcard last
+assert.ok(out.at(-1).wildcard);
+// refine: kept titles stay first, new ones fill in, nothing already shown comes back
+out = B.choose(b, [c(1, { keep: true }), c(4), c(6), c(7), c(8, { wildcard: true })]);
+assert.deepEqual(out.map((x) => x.id), ["movie:1", "movie:6", "movie:7", "movie:8"]);
+B.applyPatch(b, { reject_ids: ["movie:1"] }); assert.ok(!b.shortlist.includes("movie:1"));
+B.applyPatch(b, { fresh_start: true }); assert.equal(b.notes.length, 0); assert.equal(b.shortlist.length, 0); assert.match(B.limitsText(b), /Horror/);
+const qs = B.startQuestions(3); B.asked(qs, "Q1?", ["a", "b"]); B.answered(qs); B.answered(qs);   // double answer counts once
+assert.equal(B.questionsLeft(qs), 2);
+console.log("usher brief: all good");

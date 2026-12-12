@@ -131,9 +131,11 @@ Deno.serve(async (req) => {
     const user = await me(req);
     if (!user) return reply({ error: "login" }, 401);
     const style = cleanStyle(b.style);
-    const { data, error } = await admin.rpc("usher_begin", {
-      p_reader: user.id, p_room: roomId, p_mode: mode, p_lang: lang, p_hourly: HOURLY, p_daily: DAILY, p_concurrent: CONCURRENT, p_seconds: MAX_SECONDS,
-    });
+    // the limits check and the room's data at the same time (a faster start; the data is thrown away if the check says no)
+    const [{ data, error }, ctx] = await Promise.all([
+      admin.rpc("usher_begin", { p_reader: user.id, p_room: roomId, p_mode: mode, p_lang: lang, p_hourly: HOURLY, p_daily: DAILY, p_concurrent: CONCURRENT, p_seconds: MAX_SECONDS }),
+      roomData(roomId, user.id).catch(() => null),
+    ]);
     if (error) return reply({ error: error.message }, 500);
     const st = String(data?.status || "");
     if (st === "limit") return reply({ error: "limit", hourly: HOURLY, scope: data.scope, resets_at: data.resets_at, retry_minutes: data.retry_minutes }, 429);
@@ -141,7 +143,7 @@ Deno.serve(async (req) => {
     if (st === "gone") return reply({ error: "gone" }, 404);
     if (st !== "ok") return reply({ error: st || "bad request" }, 400);
 
-    const ctx = await roomData(roomId, user.id);
+    if (!ctx) { await admin.rpc("usher_cancel", { p_id: data.id }); return reply({ error: "unavailable", detail: "room data" }, 503); }
     const brief = buildBrief({ mode, lang, hinglish, style, me: user.id, ...ctx });
     const tools = toolsFor(mode);
     const lc = Deno.env.get("LIVE_LANGUAGE_CODE") === "1" ? languageCode(lang, style.accent) : null;
