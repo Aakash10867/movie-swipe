@@ -54,6 +54,14 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .sk-info { position: absolute; left: 22px; right: 22px; bottom: 26px; display: flex; flex-direction: column; gap: 10px; }
 .sk-info i { display: block; height: 16px; border-radius: 8px; background: rgba(255,255,255,.07); } .sk-info i:first-child { height: 30px; width: 70%; } .sk-info i.short { width: 45%; }
 @keyframes shimmer { to { background-position: -200% 0; } }
+.card.expanded .shade { background: linear-gradient(to bottom, rgba(14,14,16,.25) 0%, rgba(14,14,16,.92) 30%, #0e0e10 55%); }
+.card.expanded .info { top: 0; overflow-y: auto; padding-top: 38%; touch-action: pan-y; }
+.card.expanded .ov { -webkit-line-clamp: unset; display: block; }
+.card .more { display: none; } .card.expanded .more { display: block; } .card.expanded .pill { visibility: hidden; }
+.card .more .why { margin-top: 10px; color: #ffd1e2; font-size: 14px; }
+.card .more .prov { margin-top: 8px; color: #ddd; font-size: 13px; }
+.card .more .morelike .tile { width: 96px; }
+.card.expanded .card-acts { position: sticky; bottom: 0; padding-top: 8px; }
 .card .card-acts { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
 .card .pill { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.28); color: #fff; border-radius: 999px; padding: 6px 12px; font-size: 13px; font-weight: 600; }
 .card .ov { -webkit-line-clamp: 3; cursor: pointer; }

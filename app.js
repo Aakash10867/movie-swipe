@@ -492,14 +492,37 @@ function cardHTML(t) {
       ${tag ? `<div class="kind ${tag[0]}">${tag[1]}</div>` : ""}
       <div class="t">${esc(t.title)}</div>
       <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}${t.genres?.length ? `<span>${esc(t.genres.slice(0, 2).join(" · "))}</span>` : ""}</div>
-      ${t.overview ? `<div class="ov" data-ml="${esc(t.id)}">${esc(t.overview)}</div>` : ""}
-      <div class="card-acts"><button class="pill" data-ml="${esc(t.id)}" data-sim="1">🔗 More like this</button><button class="info-btn" data-ml="${esc(t.id)}" aria-label="Details">ⓘ</button></div>
+      ${t.overview ? `<div class="ov">${esc(t.overview)}</div>` : ""}
+      <div class="more"></div>
+      <div class="card-acts"><button class="pill" data-exp="sim">🔗 More like this</button><button class="info-btn" data-exp="info" aria-label="Details">ⓘ</button></div>
     </div>`;
 }
 // tapping "More like this" on a card opens its detail sheet, which lists the closest titles by fingerprint
+// ⓘ expands the card in place (Tinder-style): full story, why, where to watch, More like this. Swipe buttons keep working.
 $("deck").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-ml]"); if (!b) return;
-  e.stopPropagation(); titleSheet(S.deck.find((x) => x.id === b.dataset.ml) || S.titles.get(b.dataset.ml), { similar: !!b.dataset.sim });
+  const tile = e.target.closest(".more .tile");
+  if (tile) { e.stopPropagation(); return titleSheet(S.titles.get(tile.dataset.id)); }
+  const b = e.target.closest("[data-exp]"); if (!b) return;
+  e.stopPropagation();
+  const card = b.closest(".card"), t = S.deck[0]; if (!card || !t) return;
+  const open = card.classList.contains("expanded");
+  if (open && b.dataset.exp === "info") { card.classList.remove("expanded"); b.textContent = "ⓘ"; return; }
+  card.classList.add("expanded"); card.querySelector(".info-btn").textContent = "✕";
+  const more = card.querySelector(".more");
+  if (!more.dataset.done) {
+    more.dataset.done = 1;
+    const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
+    more.innerHTML = `${t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="why">✨ ${esc(t.reason)}</div>` : ""}
+      ${prov ? `<div class="prov">📺 ${esc(prov)}</div>` : ""}
+      <div class="muted small" style="margin:12px 0 6px">🔗 More like this</div><div class="morelike"><div class="muted small">Loading…</div></div>`;
+    sb.rpc("similar_titles", { tid: t.id, n: 12 }).then(({ data }) => {
+      const row = more.querySelector(".morelike");
+      if (!data?.length) { row.innerHTML = `<div class="muted small">Nothing similar yet.</div>`; return; }
+      for (const x of data) S.titles.set(x.id, x);
+      row.innerHTML = data.map((x) => tile(x)).join("");
+    });
+  }
+  if (b.dataset.exp === "sim") setTimeout(() => more.querySelector(".morelike")?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 50);
 });
 
 function renderDeck() {
@@ -541,7 +564,7 @@ function renderDeckCards() {
 function drag(el, t) {
   let sx = 0, sy = 0, dx = 0, dy = 0, down = false, moved = false;
   const stamps = { right: el.querySelector(".stamp.want"), left: el.querySelector(".stamp.no"), up: el.querySelector(".stamp.seen"), down: el.querySelector(".stamp.maybe") };
-  el.addEventListener("pointerdown", (e) => { if (e.target.closest("button")) return; down = true; moved = false; sx = e.clientX; sy = e.clientY; el.setPointerCapture(e.pointerId); el.style.transition = "none"; });
+  el.addEventListener("pointerdown", (e) => { if (e.target.closest("button") || el.classList.contains("expanded")) return; down = true; moved = false; sx = e.clientX; sy = e.clientY; el.setPointerCapture(e.pointerId); el.style.transition = "none"; });
   el.addEventListener("pointermove", (e) => {
     if (!down) return; dx = e.clientX - sx; dy = e.clientY - sy;
     if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
