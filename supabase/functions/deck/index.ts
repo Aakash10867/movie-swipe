@@ -78,14 +78,13 @@ async function findTitle(media: "movie" | "tv", name: string, year?: number) {
   return hit ? details(media, hit.id) : null;
 }
 
-// ---------- Gemini model hierarchy (free tier) ----------
-// Picks (frequent): biggest daily quotas first. Summaries (rare): best quality first.
-// Each entry matches the model's API id; exact ids are discovered from Google's model list at runtime.
-const PICK_ORDER = [/^gemini-3\.5-flash-lite/, /^gemini-3\.1-flash-lite/, /^gemini-3\.6-flash/, /^gemini-3-flash/, /^gemini-4-hydrogen/,
-  /^gemini-2\.5-flash-lite/, /^gemma-4-31b/, /^gemma-4-26b/, /^gemini-3\.8-flash/];
-const SUMMARY_ORDER = [/^gemini-3\.8-flash/, /^gemini-3\.6-flash/, /^gemini-3-flash/, /^gemini-4-hydrogen/, /^gemini-3\.5-flash-lite/,
-  /^gemini-3\.1-flash-lite/, /^gemini-2\.5-flash-lite/, /^gemma-4-31b/, /^gemma-4-26b/];
-const STATIC_IDS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3-flash", "gemini-2.5-flash-lite", "gemma-4-31b-it", "gemma-4-26b-it", "gemini-3.8-flash"];
+// ---------- Gemini model hierarchy (free tier): most powerful first ----------
+// A model that hits its limit is skipped (1 min, or 1 h once its daily quota is used up) and the next one is tried.
+// Exact API ids are discovered from Google's model list at runtime.
+const POWER_ORDER = [/^gemini-4-hydrogen/, /^gemini-3\.8-flash/, /^gemini-3\.6-flash/, /^gemini-3-flash/,
+  /^gemini-3\.5-flash-lite/, /^gemini-3\.1-flash-lite/, /^gemini-2\.5-flash-lite/, /^gemma-4-31b/, /^gemma-4-26b/];
+const PICK_ORDER = POWER_ORDER, SUMMARY_ORDER = POWER_ORDER;
+const STATIC_IDS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemma-4-31b-it", "gemma-4-26b-it"];
 const NOT_TEXT = /tts|image|live|audio|transcribe|embedding|robotics|computer|translate|native/i;
 let modelIds: string[] | null = null;
 const cooldown = new Map<string, number>(); // model -> time it can be tried again
