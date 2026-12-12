@@ -491,14 +491,15 @@ function cardHTML(t) {
     <div class="info">
       ${tag ? `<div class="kind ${tag[0]}">${tag[1]}</div>` : ""}
       <div class="t">${esc(t.title)}</div>
-      <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}${t.genres?.[0] ? `<span>${esc(t.genres[0])}</span>` : ""}</div>
-      <button class="info-btn" data-ml="${esc(t.id)}" aria-label="Details">ⓘ</button>
+      <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}${t.genres?.length ? `<span>${esc(t.genres.slice(0, 2).join(" · "))}</span>` : ""}</div>
+      ${t.overview ? `<div class="ov" data-ml="${esc(t.id)}">${esc(t.overview)}</div>` : ""}
+      <div class="card-acts"><button class="pill" data-ml="${esc(t.id)}" data-sim="1">🔗 More like this</button><button class="info-btn" data-ml="${esc(t.id)}" aria-label="Details">ⓘ</button></div>
     </div>`;
 }
 // tapping "More like this" on a card opens its detail sheet, which lists the closest titles by fingerprint
 $("deck").addEventListener("click", (e) => {
   const b = e.target.closest("[data-ml]"); if (!b) return;
-  e.stopPropagation(); titleSheet(S.deck.find((x) => x.id === b.dataset.ml) || S.titles.get(b.dataset.ml));
+  e.stopPropagation(); titleSheet(S.deck.find((x) => x.id === b.dataset.ml) || S.titles.get(b.dataset.ml), { similar: !!b.dataset.sim });
 });
 
 function renderDeck() {
@@ -742,9 +743,9 @@ async function loadMoreLike(t) {
   $("morelike-wrap").classList.remove("hidden");
   $("morelike").querySelectorAll(".tile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id)));
 }
-function titleSheet(t) {
+function titleSheet(t, opt = {}) {
   if (!t) return;
-  setTimeout(() => loadMoreLike(t), 0);
+  setTimeout(async () => { await loadMoreLike(t); if (opt.similar) $("morelike-wrap")?.scrollIntoView({ behavior: "smooth", block: "center" }); }, 0);
   const mine = S.swipes.get(t.id);
   const blind = !mine || (mine.status === "watched" && mine.liked == null);
   const others = blind ? "" : (S.others.get(t.id) || []).map((o) => `${esc(nameOf(o.user_id))}: ${o.status === "watched" ? (o.liked === false ? "watched 👎" : "watched 👍") : o.status}`).join(" · ");

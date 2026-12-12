@@ -54,8 +54,11 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .sk-info { position: absolute; left: 22px; right: 22px; bottom: 26px; display: flex; flex-direction: column; gap: 10px; }
 .sk-info i { display: block; height: 16px; border-radius: 8px; background: rgba(255,255,255,.07); } .sk-info i:first-child { height: 30px; width: 70%; } .sk-info i.short { width: 45%; }
 @keyframes shimmer { to { background-position: -200% 0; } }
-.card .info-btn { position: absolute; right: 16px; bottom: 18px; width: 34px; height: 34px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); background: rgba(0,0,0,.35); color: #fff; font-size: 17px; line-height: 1; }
-.card .info { padding-right: 60px; }
+.card .card-acts { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
+.card .pill { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.28); color: #fff; border-radius: 999px; padding: 6px 12px; font-size: 13px; font-weight: 600; }
+.card .ov { -webkit-line-clamp: 3; cursor: pointer; }
+.card .info-btn { width: 34px; height: 34px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); background: rgba(0,0,0,.35); color: #fff; font-size: 17px; line-height: 1; }
+
 .card .kind.wait { background: rgba(59,130,246,.22); border-color: rgba(59,130,246,.6); color: #dbeafe; }
 .music-btn { margin-left: auto; margin-right: 8px; background: var(--panel); border: 0; border-radius: 999px; width: 36px; height: 36px; font-size: 17px; color: var(--text); flex: none; }
 .music-btn.on { background: var(--red); }
