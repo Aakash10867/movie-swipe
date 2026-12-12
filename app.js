@@ -1551,8 +1551,10 @@ function setUState(s) {
 async function startUsher(mode) {
   if (S.music) { S.music = false; S.musicPaused = true; sound().then((m) => m.stopMusic()); } // pause mood music while Usher is on
   U.mode = mode; U.lines = []; U.shown = []; U.short = new Set(); U.votes = new Map(); U.joiners = new Map(); U.proposal = null; U.muted = false;
+  B = B || await import("./usher/brief.js?v=" + Date.now());
+  U.brief = loadBrief(); U.pool = null; U.poolKey = null; U.iv = null;
   $("u-mute").textContent = "🔇 Mute";
-  uShow("u-live"); setUState("connecting"); renderUCards(); renderShort(); renderPeople2();
+  uShow("u-live"); setUState("connecting"); renderUCards(); renderShort(); renderPeople2(); renderBrief(); renderQ();
   $("u-lock").classList.toggle("hidden", mode !== "night");
   try {
     const { createTalk } = await import("./usher/talk.js?v=" + Date.now());
@@ -1584,7 +1586,7 @@ function usherEnded(reason, resetsAt) {
     refused: "Couldn't connect to Usher.", unavailable: "Usher isn't available right now.", network: "No connection to Usher.",
   }[reason];
   if (msg) toast(msg, 4500);
-  U.talk = null;
+  saveBrief(); U.talk = null; U.iv = null; renderQ();
   endNightHost();
   setUState("ended");
   setTimeout(() => { if (!U.talk) $("usher").classList.add("hidden"); }, msg ? 1500 : 300);
@@ -1604,7 +1606,7 @@ function closeUsher() {
   if (S.musicPaused) { S.musicPaused = false; $("btn-music").onclick(); } // resume after Usher
   if (U.joinedHost) return leaveNight();
   try { U.talk?.stop(); } catch {}
-  U.talk = null; endNightHost();
+  saveBrief(); U.talk = null; U.iv = null; if (B) renderQ(); endNightHost();
   $("usher").classList.add("hidden");
 }
 
@@ -1643,6 +1645,10 @@ const briefT = (t) => ({ id: shortId(t.id), title: t.title, year: t.year, stream
 
 async function usherCall(name, a) {
   try {
+    if (name === "update_brief") return await uUpdateBrief(a);
+    if (name === "recommend") return await uRecommend(a);
+    if (name === "start_interview") return await uStartInterview(a.questions);
+    if (name === "interview_answer") return await uInterviewAnswer(a);
     if (name === "show_titles") {
       const ids = (a.ids || []).map(fromShort).filter(Boolean);
       const ts = (await Promise.all([...ids.map(ensureTitle), ...(a.names || []).slice(0, 6).map(findByName)])).filter(Boolean).slice(0, 6);
@@ -1689,6 +1695,139 @@ async function usherCall(name, a) {
     }
     return { error: "Unknown function." };
   } catch (e) { return { error: String(e.message || e) }; }
+}
+
+// --- the brief and question mode (usher/brief.js: the app keeps the memory and picks; the voice model understands and talks) ---
+let B = null; // the engine module, loaded with Usher
+const briefKey = () => `usherBrief:${S.room?.id}:${U.mode}`;
+function loadBrief() {
+  const b = B.newBrief(S.media === "tv" ? "tv" : "movie");
+  try { // last conversation's leanings come back faded (twice), so there is a line between talks too; limits don't carry over
+    const old = JSON.parse(store.get(briefKey()) || "null");
+    if (old && Date.now() - old.at < 3 * 864e5) {
+      for (const [k, w] of Object.entries(old.soft || {})) if (w * B.DECAY * B.DECAY >= B.FLOOR) b.soft[k] = w * B.DECAY * B.DECAY;
+      b.avoid = old.avoid || {}; b.rejected = (old.rejected || []).slice(-40);
+    }
+  } catch {}
+  return b;
+}
+function saveBrief() { if (U.brief && S.room) store.set(briefKey(), JSON.stringify({ at: Date.now(), soft: U.brief.soft, avoid: U.brief.avoid, rejected: U.brief.rejected })); }
+const seenIds = () => new Set([...S.swipes.values()].filter((x) => x.status === "no" || x.status === "watched").map((x) => x.title_id));
+function markLists(pool) { // already on my Want/Maybe, or (Movie Night) someone else in the room wants it
+  for (const c of pool) {
+    const mine = S.swipes.get(c.id), theirs = S.others.get(c.id) || [];
+    c.onList = mine?.status === "want" || mine?.status === "maybe" || (U.mode === "night" && theirs.some((o) => o.status === "want"));
+  }
+  return pool;
+}
+async function uPool() {
+  const b = U.brief, key = B.poolKey(b), seen = seenIds();
+  const left = (U.pool || []).filter((c) => B.passesHard(b, c) && !b.shown.includes(c.id) && !b.rejected.includes(c.id) && !seen.has(c.id)).length;
+  if (U.poolKey === key && left >= 25) return U.pool;
+  const { pool, similar } = await fn({ media_type: b.media, hard: b.hard, anchor_tmdb_id: b.anchor ? Number(b.anchor.id.split(":")[1]) : null }, "usher-pool");
+  if (b.anchor && similar?.length) b.anchor.similar = similar;
+  U.pool = markLists(pool || []); U.poolKey = key;
+  // the person's own Want/Maybe titles of this type join the pool too (they're already loaded)
+  for (const x of S.swipes.values()) if ((x.status === "want" || x.status === "maybe") && x.titles?.media_type === b.media && !U.pool.some((c) => c.id === x.title_id)) U.pool.push({ ...x.titles, onList: true });
+  return U.pool;
+}
+async function showPicks(picks) {
+  const full = (await Promise.all(picks.map(async (c) => { const t = await ensureTitle(c.id); return t ? { t, c } : null; }))).filter(Boolean);
+  for (const { t } of full) U.brief.shown.push(t.id);
+  showOnUsher(full.map((x) => x.t));
+  return full.map(({ t, c }) => ({ ...briefT(t), why: c.why || "", ...(c.wildcard ? { wildcard: true } : {}) }));
+}
+async function uUpdateBrief(a) {
+  const p = { ...a };
+  if (Array.isArray(a.reject_ids)) p.reject_ids = a.reject_ids.map(fromShort).filter(Boolean);
+  B.applyPatch(U.brief, p);
+  if (a.like_title && (a.like_title.id || a.like_title.title)) {
+    const t = a.like_title.id ? await ensureTitle(fromShort(a.like_title.id)) : await findByName({ title: a.like_title.title, year: a.like_title.year, type: U.brief.media === "tv" ? "series" : "film" });
+    if (t) B.setAnchor(U.brief, t);
+  }
+  saveBrief(); renderBrief();
+  if (U.iv && !U.iv.done) return { ok: true, brief: B.describe(U.brief), note: "Question mode is on: carry on with the current question." };
+  return { ok: true, brief: B.describe(U.brief), next: "Call recommend when you want to suggest titles." };
+}
+async function uRecommend(a = {}) {
+  const pool = await uPool();
+  let picks = B.recommend(U.brief, pool, seenIds(), { wildcard: a.wildcard !== false });
+  if (!picks.length) { U.poolKey = null; picks = B.recommend(U.brief, await uPool(), seenIds(), { wildcard: a.wildcard !== false }); }
+  if (!picks.length) return { error: "Nothing left that fits the limits. Ask if they'd loosen one (language, years, genres).", brief: B.describe(U.brief) };
+  return { shown: await showPicks(picks), brief: B.describe(U.brief), note: "Say in a few words why each fits; the one marked wildcard is a surprise outside the brief." };
+}
+async function uStartInterview(n) {
+  const pool = await uPool();
+  U.iv = B.startInterview(U.brief, pool, seenIds(), { budget: Number(n) || 5 });
+  return uAsk();
+}
+// what the voice model hears after every step of question mode (also used when someone taps an answer)
+async function uAsk() {
+  const iv = U.iv, q = B.nextQuestion(iv);
+  renderQ();
+  if (q) return { ask: q.text, options: q.options.map(([, l]) => l).concat("Doesn't matter"), question: `${iv.asked.length + 1} of up to ${iv.budget}`, still_in_running: B.alive(iv),
+    say: "Ask exactly this question with its options, in one short sentence. Don't suggest any titles yet." };
+  iv.done = true;
+  B.interviewToBrief(U.brief, iv); saveBrief(); renderBrief();
+  const picks = B.reveal(iv, U.brief);
+  if (!picks.length) { U.iv = null; renderQ(); return { error: "Nothing fits all of that. Ask which answer they'd relax." }; }
+  const shown = await showPicks(picks);
+  renderQ();
+  return { reveal: shown, say: `Reveal: the first one is THE pick (say why it fits their answers: ${iv.answers.filter(([, o]) => o !== "any").map(([, o]) => o.replace(/^!?\w+:/, (x) => (x.startsWith("!") ? "not " : ""))).join(", ") || "open to anything"}), then mention the backup and the wildcard briefly. If they don't like it, call interview_answer with not_this.` };
+}
+async function uInterviewAnswer(a = {}) {
+  const iv = U.iv;
+  if (!iv) return { error: "Question mode isn't on. Call start_interview first." };
+  if (a.more_questions) iv.budget = Math.max(iv.asked.length + 1, Math.min(10, Number(a.more_questions)));
+  if (a.not_this) { // a critique: drop the pick, ask one more question, reveal again
+    const top = U.shown[0]; if (top) { U.brief.rejected.push(top.id); const i = iv.cands.findIndex((c) => c.id === top.id); if (i >= 0) iv.w[i] = 0; }
+    iv.done = false; iv.budget = iv.asked.length + 1;
+    return uAsk();
+  }
+  if (iv.done) return { error: "The reveal already happened. Use not_this if they want another, or recommend." };
+  if (!iv.q) return uAsk();
+  const got = B.answer(iv, a.option ?? "any");
+  if (!got) return { error: `"${a.option}" doesn't match an option. Pass the closest option label exactly, or "any".`, options: iv.q.options.map(([, l]) => l) };
+  nightSend("asked", { id: iv.q?.id });
+  return { understood: got ? got.replace(/^!?\w+:/, "") : "doesn't matter", ...(await uAsk()) };
+}
+// a tap on a question card: same as a spoken answer, then the voice model is told the next step
+async function tapAnswer(opt) {
+  if (!U.iv?.q || !U.talk) return;
+  const label = opt === "any" ? "Doesn't matter" : U.iv.q.options.find(([o]) => o === opt)?.[1];
+  B.answer(U.iv, opt); nightSend("asked", { id: U.iv.q?.id });
+  const r = await uAsk();
+  U.talk.nudge(r.ask ? `(App: they tapped "${label}". Next, ask exactly: ${r.ask} Options: ${r.options.join(", ")}.)`
+    : r.reveal ? `(App: they tapped "${label}". Reveal time. The pick: ${r.reveal[0].title}; backup: ${r.reveal[1]?.title || "none"}; wildcard: ${r.reveal.find((x) => x.wildcard)?.title || "none"}. Say why the pick fits.)`
+    : `(App: they tapped "${label}". ${r.error || ""})`);
+}
+function renderQ() {
+  const q = U.iv && !U.iv.done ? U.iv.q : null, box = $("u-q");
+  box.classList.toggle("hidden", !q);
+  $("u-ask").classList.toggle("hidden", !!q);
+  if (q) {
+    box.innerHTML = `<div class="q-meta">Question ${U.iv.asked.length + 1} · ${B.alive(U.iv)} of ${U.iv.start} still in the running</div><div class="q-text">${esc(q.text)}</div>
+      <div class="q-opts">${q.options.map(([o, l]) => `<button data-o="${esc(o)}">${esc(l)}</button>`).join("")}<button data-o="any" class="any">Doesn't matter</button></div>`;
+    box.querySelectorAll("[data-o]").forEach((b) => b.onclick = () => tapAnswer(b.dataset.o));
+  }
+  nightSend("ask", q ? { id: q.id, text: q.text, options: q.options } : { id: null });
+}
+function renderBrief() {
+  const d = U.brief ? B.describe(U.brief) : "";
+  $("u-brief").textContent = d && d !== "films" && d !== "series" ? "🧭 " + d : "";
+}
+$("u-ask").onclick = async () => {
+  if (!U.talk || !B) return;
+  const r = await uStartInterview(5);
+  U.talk.nudge(r.ask ? `(App: they tapped "Ask me questions". Question mode is on. Ask exactly: ${r.ask} Options: ${r.options.join(", ")}.)` : `(App: ${r.error || "nothing to ask"})`);
+};
+// Movie Night: people who joined answer the same card on their phones; their answers count a bit less than the host's
+function renderJoinQ() {
+  const q = U.jQ, box = $("j-q");
+  box.classList.toggle("hidden", !q);
+  if (!q) return;
+  box.innerHTML = `<div class="q-text">${esc(q.text)}</div><div class="q-opts">${q.options.map(([o, l]) => `<button data-o="${esc(o)}" class="${U.jA === o ? "on" : ""}">${esc(l)}</button>`).join("")}<button data-o="any" class="any ${U.jA === "any" ? "on" : ""}">Doesn't matter</button></div>`;
+  box.querySelectorAll("[data-o]").forEach((b) => b.onclick = () => { U.jA = b.dataset.o; renderJoinQ(); nightSend("answer", { qid: q.id, o: b.dataset.o, name: nameOf(S.user.id) }); });
 }
 
 // --- what's on the Usher screen ---
@@ -1745,13 +1884,15 @@ function subscribeNight() {
   on("cards", (p) => { if (U.joinedHost === p.from) { for (const t of p.titles || []) S.titles.set(t.id, { ...S.titles.get(t.id), ...t }); U.jCards = p.titles || []; renderJoinCards(); } });
   on("short", (p) => { if (U.joinedHost === p.from) { U.jShort = p.ids || []; renderJoinShort(); } });
   on("propose", (p) => { if (U.joinedHost === p.from) askConfirm(p); });
+  on("ask", (p) => { if (U.joinedHost === p.from) { if (U.jQ?.id !== p.id) U.jA = null; U.jQ = p.id ? p : null; renderJoinQ(); } });
+  on("asked", (p) => { if (U.joinedHost === p.from) { U.jQ = null; U.jA = null; renderJoinQ(); } });
   on("locked", (p) => { if (U.joinedHost === p.from) { exitJoin(); showTonight({ title_ids: p.ids }); } });
   // ---- heard by the host ----
   on("join", (p) => {
     if (!(U.mode === "night" && U.talk)) return;
     U.joiners.set(p.from, p.name || "Someone"); renderPeople2();
     U.talk.nudge(`(App message: ${p.name} joined Movie Night on their own phone. They can see the titles you show and vote on them.)`);
-    if (U.shown.length) showOnUsher(U.shown); renderShort();
+    if (U.shown.length) showOnUsher(U.shown); renderShort(); if (B) renderQ();
   });
   on("leave", (p) => { if (U.joiners.delete(p.from)) { renderPeople2(); U.talk?.nudge(`(App message: ${p.name} left Movie Night.)`); } });
   on("vote", (p) => {
@@ -1760,6 +1901,12 @@ function subscribeNight() {
     renderUCards(); renderShort();
     const t = S.titles.get(p.id);
     U.talk.nudge(`(App message: ${p.name} voted ${p.v > 0 ? "thumbs up 👍" : "thumbs down 👎"} on ${t?.title || "a title"}. Take it into account; you don't have to answer this message.)`);
+  });
+  on("answer", (p) => {
+    if (!(U.mode === "night" && U.talk) || !U.joiners.has(p.from) || !U.iv?.q || U.iv.q.id !== p.qid) return;
+    B.answer(U.iv, p.o, 0.6); renderQ();
+    const label = p.o === "any" ? "doesn't mind" : U.iv.q.options.find(([o]) => o === p.o)?.[1] || p.o;
+    U.talk.nudge(`(App message: ${(p.name || "").split(" ")[0]} answered "${label}" on their phone. It's counted; carry on.)`);
   });
   on("note", (p) => { if (U.mode === "night" && U.talk && U.joiners.has(p.from)) U.talk.nudge(`(App message: ${p.name} typed: "${String(p.text).slice(0, 80)}")`); });
   on("confirm", (p) => onConfirm(p));
@@ -1845,7 +1992,7 @@ function showNightBanner(p) {
 function hideNightBanner() { $("night-banner").classList.add("hidden"); }
 function joinNight(host, name) {
   hideNightBanner();
-  U.joinedHost = host; U.jCards = []; U.jShort = []; U.myVotes = new Map();
+  U.joinedHost = host; U.jCards = []; U.jShort = []; U.myVotes = new Map(); U.jQ = null; U.jA = null; renderJoinQ();
   $("u-join-title").textContent = `🍿 Movie Night with ${(name || "your room").split(" ")[0]}`;
   uShow("u-join"); $("usher").classList.remove("hidden");
   renderJoinCards(); renderJoinShort();

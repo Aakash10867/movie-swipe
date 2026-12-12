@@ -245,3 +245,15 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .trailer-box { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000; display: flex; align-items: center; justify-content: center; }
 .trailer-box iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 .sheet-body a.btn { text-align: center; text-decoration: none; }
+
+/* Usher: the running brief and question cards (Akinator-style: one question, big tappable answers, progress shown) */
+.u-brief { text-align: center; min-height: 0; line-height: 1.35; padding: 0 8px; }
+.u-brief:empty { display: none; }
+.u-q { background: var(--panel); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.u-q .q-meta { color: var(--muted); font-size: 12px; font-weight: 600; }
+.u-q .q-text { font-size: 18px; font-weight: 800; }
+.u-q .q-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.u-q .q-opts button { background: var(--panel2); color: var(--text); border: 0; border-radius: 999px; padding: 10px 14px; font-weight: 700; font-size: 14px; }
+.u-q .q-opts button:active, .u-q .q-opts button.on { background: linear-gradient(135deg, var(--pink), var(--red)); color: #fff; }
+.u-q .q-opts button.any { background: transparent; color: var(--muted); border: 1px dashed #555; }
+.u-controls { flex-wrap: wrap; }
