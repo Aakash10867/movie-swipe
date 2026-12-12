@@ -548,9 +548,9 @@ function startDeckSwitch(dir, label) {
 function showDeckSkeleton(sw) {
   const d = $("deck");
   d.innerHTML = `<div class="card skeleton back"></div><div class="card skeleton"><div class="sk-info"><i></i><i></i><i class="short"></i></div></div>`;
-  S.deckView = "other"; dealIn(d, sw.dir, sw.label); sw.labelShown = true;
+  S.deckView = "other"; dealIn(d, sw.dir);
 }
-function dealIn(d, dir, label) {
+function dealIn(d, dir) {
   [...d.children].forEach((el, i) => {
     const b = cardBase(el);
     const from = RM.matches ? { opacity: 0 } : dir ? { transform: `translateX(${dir * 55}%)${b} rotate(${dir * 5}deg)`, opacity: 0 }
@@ -579,7 +579,7 @@ function renderDeck() {
   renderDeckNow();
   const d = $("deck");
   S.deckView = d.querySelector(".card:not(.skeleton)") ? "cards" : "other";
-  if (sw) { S.sw = null; clearTimeout(sw.skel); clearTimeout(sw.safety); dealIn(d, sw.dir, sw.labelShown ? null : sw.label); }
+  if (sw) { S.sw = null; clearTimeout(sw.skel); clearTimeout(sw.safety); dealIn(d, sw.dir); }
   else if (S.deckView === "cards" && before === "other") dealIn(d, 0); // posters arrived after a loading/empty state
 }
 function renderDeckNow() {
