@@ -207,16 +207,16 @@ function neverVeto(uid, t) {
 function prefAdjust(uid, t) {
   let a = 0; const gs = t.genres || [];
   const love = ans(uid, "genres") || [];
-  a += 0.3 * Math.min(2, love.filter((g) => gs.includes(g) || (GENRE_ALIAS[g] || []).some((x) => gs.includes(x))).length);
+  a += 0.15 * Math.min(2, love.filter((g) => gs.includes(g) || (GENRE_ALIAS[g] || []).some((x) => gs.includes(x))).length);
   const langs = ans(uid, "langs");
-  if (langs?.length && !langs.includes("any") && t.original_language && !langs.includes(t.original_language)) a -= 0.8;
+  if (langs?.length && !langs.includes("any") && t.original_language && !langs.includes(t.original_language)) a -= 0.4;
   const len = ans(uid, "length")?.[0];
-  if (t.media_type === "movie" && t.runtime && len && len !== "any" && t.runtime > Number(len) + 10) a -= 0.5;
+  if (t.media_type === "movie" && t.runtime && len && len !== "any" && t.runtime > Number(len) + 10) a -= 0.25;
   const era = ans(uid, "era");
   if (era?.length && !era.includes("mix") && t.year) {
     const now = new Date().getFullYear();
     const bucket = t.year < 2000 ? "classic" : t.year >= now - 5 ? "recent" : "2000s";
-    if (!era.includes(bucket)) a -= 0.3;
+    if (!era.includes(bucket)) a -= 0.15;
   }
   return a;
 }
@@ -261,13 +261,13 @@ function tasteOf(uid) {
 function predict(uid, t) {
   const taste = tasteOf(uid), gs = t.genres || [];
   const g = gs.length ? gs.reduce((a, x) => a + (taste[x] || 0), 0) / gs.length : 0;
-  const r = t.rating ? (t.rating - 6.5) / 6 : 0;
-  return Math.max(-1, Math.min(1, g * 1.5 + r + prefAdjust(uid, t)));
+  const r = t.rating ? (t.rating - 6.5) / 10 : 0;
+  return Math.max(-0.6, Math.min(0.6, g + r + prefAdjust(uid, t)));
 }
 // one person's signal on a title
 function signal(uid, t) {
   const s = swipeOf(uid, t.id);
-  if (!s) return neverVeto(uid, t) ? { veto: true, voted: false } : { v: predict(uid, t), voted: false };
+  if (!s) return { v: neverVeto(uid, t) ? -1 : predict(uid, t), voted: false };
   if (s.status === "no") return { veto: true, voted: true };
   if (s.status === "want") return { v: daysAgo(s.updated_at) > 45 ? 1 : 2, want: true, voted: true };
   if (s.status === "maybe") return { v: 1, voted: true };
@@ -300,17 +300,17 @@ function deckScore(t, shown, recent) {
   let social = 0;
   for (const m of others) {
     const s = swipeOf(m.id, t.id);
-    social += !s ? predict(m.id, t) * 0.3 : s.status === "want" ? 2 : s.status === "maybe" ? 1 : s.status === "no" ? -0.7 : 0;
+    social += !s ? predict(m.id, t) * 0.2 : s.status === "want" ? 0.8 : s.status === "maybe" ? 0.5 : s.status === "no" ? -0.4 : 0;
   }
   if (others.length) social /= others.length;
   const mine = predict(S.user.id, t);
-  const mood = S.mood === "any" ? 0 : fitsMood(t, S.mood) ? 1.5 : -1;
-  const variety = -0.25 * Math.min(3, (t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0));
+  const mood = S.mood === "any" ? 0 : fitsMood(t, S.mood) ? 0.8 : -0.4;
+  const variety = -0.15 * Math.min(3, (t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0));
   const explore = t.source === "different" || t.source === "new" ? 0.3 : 0;
-  const calib = t.source === "calibration" ? (S.swipes.size < 10 ? 6 : -0.5) : 0;
-  const myNever = neverVeto(S.user.id, t) ? -5 : 0;
-  const seenPenalty = shown[t.id] && !t.back ? -4 : 0;
-  return social + mine + mood + variety + explore + calib + myNever + seenPenalty + Math.random() * 0.15;
+  const calib = t.source === "calibration" ? (S.swipes.size < 10 ? 3 : 0) : 0;
+  const myNever = neverVeto(S.user.id, t) ? -1.2 : 0;
+  const seenPenalty = shown[t.id] && !t.back ? -2 : 0;
+  return social + mine + mood + variety + explore + calib + myNever + seenPenalty + Math.random() * 1.0;
 }
 
 async function loadDeck() {
@@ -334,6 +334,10 @@ async function loadDeck() {
   });
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
   S.deck.sort((a, b) => sc.get(b.id) - sc.get(a.id));
+  for (let i = 5; i < S.deck.length - 1; i += 6) {
+    const j = i + 1 + Math.floor(Math.random() * (S.deck.length - i - 1));
+    const [w] = S.deck.splice(j, 1); S.deck.splice(i, 0, { ...w, wildcard: true });
+  }
   if (S.qTop) S.deck.unshift(S.qTop);
   const moodKey = S.mood + S.media;
   if (S.mood !== "any" && !S.moodRefilled?.has(moodKey) && S.deck.filter((t) => fitsMood(t, S.mood)).length < 4) {
@@ -370,6 +374,7 @@ function cardHTML(t) {
       <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}<span>${esc((t.genres || []).slice(0, 3).join(" · "))}</span></div>
       ${t.back ? `<div class="kind">↺ ${{ no: "You passed on this", maybe: "Still keen? You said Maybe", want: "Still want this?", watched: "Rewatch? You saw this" }[t.back.status]} ${t.back.days} day${t.back.days > 1 ? "s" : ""} ago</div>` : ""}
       ${t.source === "calibration" ? `<div class="kind">🎯 Calibration</div>` : ""}
+      ${t.wildcard ? `<div class="kind">🃏 Wildcard</div>` : ""}
       ${t.source === "different" ? `<div class="kind">🎲 Something different</div>` : t.source === "new" ? `<div class="kind">🆕 New release</div>` : ""}
       ${t.reason ? `<div class="reason">✨ ${esc(t.reason)}</div>` : ""}
       <div class="ov">${esc(t.overview)}</div>
@@ -643,7 +648,7 @@ function tonightPool() {
   if (!pool.length) pool = only(x.vote);
   const recent = recentGenres();
   // variety: lightly push down genres watched this week
-  return pool.map((m) => ({ ...m, s: m.score - 0.3 * (m.t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0) }));
+  return pool.map((m) => ({ ...m, s: m.score - 0.15 * (m.t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0) }));
 }
 function openSheet(html) { $("sheet-body").innerHTML = html; $("sheet").classList.remove("hidden"); }
 const closeSheet = () => $("sheet").classList.add("hidden");

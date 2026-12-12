@@ -34,10 +34,6 @@ type Title = {
   genres: string[]; runtime: number | null; providers: unknown; updated_at: string; original_language: string | null;
 };
 
-// question-card answers → genres that count as a hard "no" for that person
-const NEVER_GENRES: Record<string, string[]> = {
-  horror: ["Horror"], anime: ["Animation"], reality: ["Reality"], war: ["War", "War & Politics"], musicals: ["Music"],
-};
 const LANG_NAMES: Record<string, string> = { en: "English", hi: "Hindi", ta: "Tamil", te: "Telugu", ml: "Malayalam", ko: "Korean", ja: "Japanese", es: "Spanish" };
 function describePrefs(name: string, prefs: Record<string, any>, note?: string | null) {
   const parts: string[] = [];
@@ -49,12 +45,6 @@ function describePrefs(name: string, prefs: Record<string, any>, note?: string |
   if (prefs.series?.[0] && prefs.series[0] !== "either") parts.push(`series: ${prefs.series[0]}`);
   if (note) parts.push(`own note: "${note}"`);
   return parts.length ? `- ${name}: ${parts.join("; ")}` : "";
-}
-function vetoedBy(t: Title, prefs: Record<string, any>) {
-  for (const k of prefs.never ?? []) {
-    if (k === "anime" ? (t.genres.includes("Animation") && t.original_language === "ja") : (NEVER_GENRES[k] ?? []).some((g) => t.genres.includes(g))) return true;
-  }
-  return false;
 }
 
 async function details(media: "movie" | "tv", id: number): Promise<Title> {
@@ -166,7 +156,7 @@ Deno.serve(async (req) => {
       const { data: isMem } = await userClient.rpc("is_member", { r: roomId });
       if (!isMem) return json({ error: "not a member" }, 403);
 
-      const { room, prefs, nameOf, prefText, swipes } = await roomContext(admin, roomId);
+      const { room, nameOf, prefText, swipes } = await roomContext(admin, roomId);
       const { data: deck } = await admin.from("room_deck").select("titles(title,year)").eq("room_id", roomId);
       const history = (swipes ?? []).filter((s: any) => s.titles)
         .map((s: any) => `- ${s.titles.title} (${s.titles.year ?? "?"}, ${s.titles.media_type}) — ${nameOf(s.user_id)}: ${label(s)}`)
@@ -179,12 +169,12 @@ Deno.serve(async (req) => {
       const kind = media === "movie" ? "films" : "TV series";
       const moods: Record<string, string> = { light: "light & fun", comedy: "comedy", romance: "romance", thrill: "thrillers / suspense / crime", action: "action & adventure", emotional: "emotional / moving drama", mind: "mind-bending / sci-fi / twisty", horror: "horror (fun-scary, not gory)", animated: "animated", family: "family-friendly", short: "short films under 2 hours" };
       const mood = moods[body.mood as string];
-      const nFit = Math.round((count + 6) * 0.6), nDiff = Math.round((count + 6) * 0.25), nNew = count + 6 - nFit - nDiff;
+      const nFit = Math.round((count + 6) * 0.5), nDiff = Math.round((count + 6) * 0.35), nNew = count + 6 - nFit - nDiff;
       const prompt = `You recommend ${kind} for a small group in India (usually a couple) who pick what to watch together.
-Room notes (firm rules, written by them):
+Room notes (written by them — follow them):
 ${room?.taste_notes || "(none)"}
 
-Each person's stated preferences (strong — respect every "never wants"):
+Each person's stated preferences (take into account; mostly avoid what someone "never wants", but these are not absolute):
 ${prefText || "(none yet)"}
 
 What we've learned about the room so far (soft hint):
@@ -193,11 +183,11 @@ ${room?.learned_summary || "(nothing yet)"}
 Their history so far (most recent first):
 ${history || "(nothing yet)"}
 
-How to read the history: "not interested" and "watched, disliked" are STRONG signals — avoid that kind of thing. "wants to watch", "maybe" and "loved" are only LIGHT hints — people don't want the same kind of entertainment every day, so don't narrow down to one genre.
+How to read the history: everything here is a light hint, not a rule. "Not interested" and "disliked" lean away from that kind of thing; "wants", "maybe" and "loved" lean towards it. People don't want the same kind of entertainment every day — keep plenty of variety and room for happy surprises.
 ${mood ? `Tonight's mood: ${mood}. Make most picks fit this mood.\n` : ""}
 Suggest ${count + 6} ${kind} as a deliberate mix:
 - ${nFit} with kind "fit": likely to suit all of them.
-- ${nDiff} with kind "different": a genre or mood they haven't been watching lately, but still accessible and well-rated — a pleasant surprise, not a random one.
+- ${nDiff} with kind "different": serendipity — a genre, country or mood they haven't been watching lately, well-rated and accessible; something they wouldn't have thought of.
 - ${nNew} with kind "new": recent releases (2025-2026) that suit them.
 Mix well-known titles with lesser-known gems. Languages: follow their stated language preferences; if none are given, mostly English with some Hindi, and other languages only if widely available with English subtitles.
 Do NOT suggest anything already in their history or this list: ${[...seen].slice(0, 300).join("; ")}.
@@ -233,7 +223,6 @@ Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "n
       const uniq = new Map<string, { t: Title; reason: string | null; source: string }>();
       for (const f of found) {
         if (seen.has(f.t.title.toLowerCase()) || !f.t.poster_path) continue;
-        if (Object.values(prefs).some((p) => vetoedBy(f.t, p))) continue; // someone said "never" to this kind
         uniq.set(f.t.id, f);
       }
       const list = [...uniq.values()].slice(0, count);
