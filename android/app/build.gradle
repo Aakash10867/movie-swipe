@@ -4,11 +4,11 @@ def runNo = Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
 
 android {
     namespace 'io.github.aakash10867.movieswipe'
-    compileSdk 34
+    compileSdk 36
     defaultConfig {
         applicationId 'io.github.aakash10867.movieswipe'
-        minSdk 21
-        targetSdk 34
+        minSdk 24
+        targetSdk 35
         versionCode = runNo
         versionName = "1.0.${runNo}"
     }
@@ -27,5 +27,5 @@ android {
 }
 
 dependencies {
-    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+    implementation project(':androidbrowserhelper')
 }
