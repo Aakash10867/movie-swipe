@@ -248,3 +248,5 @@ create index titles_embedding_hnsw on public.titles using hnsw (embedding extens
 
 -- titles.votes (TMDB vote count) for the fame buckets used by the balanced mix. See migration titles_votes.
 alter table public.titles add column if not exists votes integer;
+
+-- similar_titles returns every title column except the embedding (keeps responses small). See migration similar_titles_no_embedding.

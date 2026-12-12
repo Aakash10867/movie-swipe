@@ -5,6 +5,8 @@ const Mix = await import("./mix.js?v=" + Date.now());
 const SUPABASE_URL = "https://ahqnlsefgledacliljxa.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFocW5sc2VmZ2xlZGFjbGlsanhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwNzY0MTYsImV4cCI6MjExMjY1MjQxNn0.EmxVbK_VHBy_PK-_KAIBdwOSchAlSGobbYfCQdOI7f0";
 const IMG = "https://image.tmdb.org/t/p/";
+// every title column except the 768-number fingerprint (embedding), which only the server needs
+const TCOLS = "id,tmdb_id,media_type,title,year,overview,poster_path,backdrop_path,rating,genres,runtime,providers,updated_at,original_language,votes";
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const $ = (id) => document.getElementById(id);
@@ -202,7 +204,7 @@ $("btn-refill").onclick = () => { refill(true); toast("Asking for fresh picks…
 // ---------- data ----------
 async function loadSwipes() {
   const ids = S.members.map((m) => m.id);
-  const { data, error } = await sb.from("swipes").select("*, titles(*)").in("user_id", ids);
+  const { data, error } = await sb.from("swipes").select(`*, titles(${TCOLS})`).in("user_id", ids);
   if (error) toast("Couldn't load your swipes: " + error.message, 4000);
   S.swipes.clear(); S.others.clear(); S.titles = S.titles || new Map();
   for (const s of data || []) {
@@ -396,7 +398,7 @@ async function embedMissing() {
 
 async function loadDeck() {
   if (S.loading && S.deck[0] && !S.deck[0].qcard) S.pinTop = S.deck[0].id;
-  const { data } = await sb.from("room_deck").select("reason, source, added_at, mood_tag, titles!inner(*)").eq("room_id", S.room.id)
+  const { data } = await sb.from("room_deck").select(`reason, source, added_at, mood_tag, titles!inner(${TCOLS})`).eq("room_id", S.room.id)
     .eq("titles.media_type", S.media).order("added_at", { ascending: false }).limit(300);
   S.titles = S.titles || new Map();
   S.deckTags = new Map((data || []).filter((d) => d.mood_tag).map((d) => [d.titles.id, d.mood_tag]));
@@ -685,7 +687,7 @@ function matchPop(t, kind = "perfect", fromRemote = false) {
 async function onRemoteSwipe(p) {
   const s = p.new; if (!s?.user_id || s.user_id === S.user.id || !S.members.some((m) => m.id === s.user_id)) return;
   let t = S.titles.get(s.title_id);
-  if (!t) { const { data } = await sb.from("titles").select("*").eq("id", s.title_id).single(); t = data; if (t) S.titles.set(t.id, t); }
+  if (!t) { const { data } = await sb.from("titles").select(TCOLS).eq("id", s.title_id).single(); t = data; if (t) S.titles.set(t.id, t); }
   tasteCache.clear();
   const before = t && groupTier(t)?.tier;
   const a = (S.others.get(s.title_id) || []).filter((o) => o.user_id !== s.user_id); a.push(s); S.others.set(s.title_id, a);
@@ -1076,7 +1078,7 @@ async function markWatchedTogether(t) {
 // ---------- reviews: someone marked a match as watched → everyone else is asked, gently, on the Matches tab ----------
 // Yes, together → 👍/👎.  Not yet → nothing changes (normal rules).  Later → asked once more the next day, then dropped.
 async function pendingRatings() {
-  const { data } = await sb.from("room_watched").select("title_id, marked_by, watched_at, titles(*)").eq("room_id", S.room.id).neq("marked_by", S.user.id).order("watched_at", { ascending: false }).limit(20);
+  const { data } = await sb.from("room_watched").select(`title_id, marked_by, watched_at, titles(${TCOLS})`).eq("room_id", S.room.id).neq("marked_by", S.user.id).order("watched_at", { ascending: false }).limit(20);
   const st = JSON.parse(store.get("rev-" + S.user.id) || "{}");
   S.reviews = (data || []).filter((r) => {
     const mine = S.swipes.get(r.title_id), s = st[r.title_id];
@@ -1452,7 +1454,7 @@ const NOT_HEARD = { error: "Their own words asking for this were not heard, so n
 async function ensureTitle(id) {
   if (!id) return null;
   if (S.titles.get(id)) return S.titles.get(id);
-  const { data } = await sb.from("titles").select("*").eq("id", id).maybeSingle();
+  const { data } = await sb.from("titles").select(TCOLS).eq("id", id).maybeSingle();
   if (data) { S.titles.set(id, data); return data; }
   const [media, tmdb] = id.split(":");
   try { const { title } = await fn({ action: "add", tmdb_id: tmdb, media_type: media }); S.titles.set(title.id, title); return title; } catch { return null; }
