@@ -10,6 +10,7 @@
         <activity
             android:name="com.google.androidbrowserhelper.trusted.LauncherActivity"
             android:exported="true"
+            android:alwaysRetainTaskState="true"
             android:label="Movie Swipe">
             <meta-data android:name="android.support.customtabs.trusted.DEFAULT_URL"
                 android:value="https://aakash10867.github.io/movie-swipe/" />
@@ -27,5 +28,17 @@
                 <data android:scheme="https" android:host="aakash10867.github.io" android:pathPrefix="/movie-swipe" />
             </intent-filter>
         </activity>
+        <!-- brings an already-open app window back to the front when the icon is tapped again -->
+        <activity android:name="com.google.androidbrowserhelper.trusted.FocusActivity" />
+        <!-- fallback if Chrome isn't available -->
+        <activity android:name="com.google.androidbrowserhelper.trusted.WebViewFallbackActivity"
+            android:configChanges="orientation|screenSize" />
+        <service android:name="com.google.androidbrowserhelper.trusted.DelegationService"
+            android:enabled="true" android:exported="true">
+            <intent-filter>
+                <action android:name="android.support.customtabs.trusted.TRUSTED_WEB_ACTIVITY_SERVICE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
