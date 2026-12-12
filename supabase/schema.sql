@@ -1,0 +1,158 @@
+-- Movie Swipe schema (Supabase / Postgres)
+
+create table public.profiles (
+  id uuid primary key references auth.users on delete cascade,
+  name text,
+  avatar_url text,
+  created_at timestamptz default now()
+);
+
+create table public.rooms (
+  id uuid primary key default gen_random_uuid(),
+  code text unique not null,
+  name text not null default 'Movie night',
+  taste_notes text not null default
+'We like: romance with witty dialogue and a real plot that keeps moving; light, charming, magical "what if" premises; easy English (avoid heavy British humour/slang); feel-good endings.
+We dislike: tearjerkers, teen/high-school or childish films, slow talky films with little plot, loud slapstick or crude comedy.
+Loved: Persuasion (2022), Midnight in Paris (2011), Just Like Heaven (2005).
+Did not like: Clueless (1995) - too childish. You''ve Got Mail felt too emotional.',
+  created_by uuid references auth.users on delete set null,
+  created_at timestamptz default now()
+);
+
+create table public.room_members (
+  room_id uuid references public.rooms on delete cascade,
+  user_id uuid references auth.users on delete cascade,
+  joined_at timestamptz default now(),
+  primary key (room_id, user_id)
+);
+
+-- cached TMDB titles; id = 'movie:123' or 'tv:456'
+create table public.titles (
+  id text primary key,
+  tmdb_id int not null,
+  media_type text not null check (media_type in ('movie','tv')),
+  title text not null,
+  year int,
+  overview text,
+  poster_path text,
+  backdrop_path text,
+  rating numeric,
+  genres text[],
+  runtime int,
+  providers jsonb,
+  updated_at timestamptz default now()
+);
+
+-- what each room's deck contains
+create table public.room_deck (
+  room_id uuid references public.rooms on delete cascade,
+  title_id text references public.titles on delete cascade,
+  source text default 'ai',
+  reason text,
+  added_at timestamptz default now(),
+  primary key (room_id, title_id)
+);
+
+-- each person's verdict on a title (global per person)
+create table public.swipes (
+  user_id uuid references auth.users on delete cascade default auth.uid(),
+  title_id text references public.titles on delete cascade,
+  status text not null check (status in ('want','maybe','no','watched')),
+  liked boolean,
+  updated_at timestamptz default now(),
+  primary key (user_id, title_id)
+);
+
+create index on public.room_deck (room_id, added_at desc);
+create index on public.swipes (title_id);
+
+-- helpers ---------------------------------------------------------------
+create or replace function public.is_member(r uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists(select 1 from room_members where room_id = r and user_id = auth.uid());
+$$;
+
+create or replace function public.shares_room(other uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists(
+    select 1 from room_members a join room_members b on a.room_id = b.room_id
+    where a.user_id = auth.uid() and b.user_id = other);
+$$;
+
+create or replace function public.create_room(room_name text default 'Movie night')
+returns public.rooms language plpgsql security definer set search_path = public as $$
+declare r rooms; c text;
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  loop
+    c := upper(substr(md5(random()::text), 1, 6));
+    exit when not exists(select 1 from rooms where code = c);
+  end loop;
+  insert into rooms(code, name, created_by) values (c, coalesce(nullif(room_name,''),'Movie night'), auth.uid()) returning * into r;
+  insert into room_members(room_id, user_id) values (r.id, auth.uid());
+  return r;
+end $$;
+
+create or replace function public.join_room(room_code text)
+returns public.rooms language plpgsql security definer set search_path = public as $$
+declare r rooms;
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  select * into r from rooms where code = upper(trim(room_code));
+  if r.id is null then raise exception 'Room not found'; end if;
+  insert into room_members(room_id, user_id) values (r.id, auth.uid()) on conflict do nothing;
+  return r;
+end $$;
+
+-- auto profile on sign-up
+create or replace function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into profiles(id, name, avatar_url)
+  values (new.id,
+          coalesce(new.raw_user_meta_data->>'full_name', new.raw_user_meta_data->>'name', split_part(new.email,'@',1)),
+          new.raw_user_meta_data->>'avatar_url')
+  on conflict (id) do nothing;
+  return new;
+end $$;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- RLS -------------------------------------------------------------------
+alter table public.profiles enable row level security;
+alter table public.rooms enable row level security;
+alter table public.room_members enable row level security;
+alter table public.titles enable row level security;
+alter table public.room_deck enable row level security;
+alter table public.swipes enable row level security;
+
+create policy "own or roommate profiles" on public.profiles for select
+  using (id = auth.uid() or public.shares_room(id));
+create policy "update own profile" on public.profiles for update using (id = auth.uid());
+
+create policy "members see room" on public.rooms for select using (public.is_member(id));
+create policy "members edit room" on public.rooms for update using (public.is_member(id));
+
+create policy "members see members" on public.room_members for select using (public.is_member(room_id));
+create policy "leave room" on public.room_members for delete using (user_id = auth.uid());
+
+create policy "signed-in read titles" on public.titles for select to authenticated using (true);
+
+create policy "members see deck" on public.room_deck for select using (public.is_member(room_id));
+
+create policy "see own and roommates swipes" on public.swipes for select
+  using (user_id = auth.uid() or public.shares_room(user_id));
+create policy "insert own swipes" on public.swipes for insert with check (user_id = auth.uid());
+create policy "update own swipes" on public.swipes for update using (user_id = auth.uid());
+create policy "delete own swipes" on public.swipes for delete using (user_id = auth.uid());
+
+
+
+-- live updates for matches
+alter publication supabase_realtime add table public.swipes;
+
+-- tighten grants
+revoke execute on function public.create_room(text), public.join_room(text), public.is_member(uuid), public.shares_room(uuid), public.handle_new_user() from public, anon;
+revoke execute on function public.handle_new_user() from authenticated;
+grant execute on function public.create_room(text), public.join_room(text), public.is_member(uuid), public.shares_room(uuid) to authenticated;

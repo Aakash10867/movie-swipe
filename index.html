@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Movie Swipe</title>
+<meta name="theme-color" content="#0e0e10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Movie Swipe">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <!-- Login -->
+  <section id="login" class="screen hidden">
+    <div class="login-box">
+      <div class="logo">🍿</div>
+      <h1>Movie Swipe</h1>
+      <p class="muted">Swipe together. Watch what you both want.</p>
+      <button id="btn-google" class="btn btn-light"><img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt=""> Continue with Google</button>
+    </div>
+  </section>
+
+  <!-- Room setup -->
+  <section id="setup" class="screen hidden">
+    <div class="login-box">
+      <div class="logo">🎬</div>
+      <h1>Start a room</h1>
+      <p class="muted">A room is your shared space. Create one and send the link to your partner.</p>
+      <input id="new-room-name" class="input" placeholder="Room name (e.g. Aakash & Preety)">
+      <button id="btn-create" class="btn btn-red">Create room</button>
+      <div class="or">or join with a code</div>
+      <input id="join-code" class="input" placeholder="6-letter code" maxlength="6" style="text-transform:uppercase">
+      <button id="btn-join" class="btn btn-dark">Join room</button>
+    </div>
+  </section>
+
+  <!-- Main -->
+  <section id="main" class="screen hidden">
+    <header class="top">
+      <div class="room-name" id="room-title">Movie night</div>
+      <div class="seg" id="media-seg">
+        <button data-media="movie" class="on">Films</button>
+        <button data-media="tv">Series</button>
+      </div>
+    </header>
+
+    <div class="tab" id="tab-swipe">
+      <div class="deck" id="deck"></div>
+      <div class="actions">
+        <button class="act no" data-act="no" title="Not interested">✕</button>
+        <button class="act maybe" data-act="maybe" title="Maybe">?</button>
+        <button class="act seen" data-act="watched" title="Already watched">👁</button>
+        <button class="act want" data-act="want" title="Want to watch">♥</button>
+      </div>
+      <div class="hint">← nope · ↓ maybe · ↑ seen it · want →</div>
+    </div>
+
+    <div class="tab hidden" id="tab-matches">
+      <h2>Matches <span class="muted small">you both want to watch</span></h2>
+      <div id="matches" class="grid"></div>
+    </div>
+
+    <div class="tab hidden" id="tab-library">
+      <div class="chips" id="lib-chips">
+        <button data-lib="want" class="on">Want</button>
+        <button data-lib="maybe">Maybe</button>
+        <button data-lib="liked">Watched 👍</button>
+        <button data-lib="disliked">Watched 👎</button>
+        <button data-lib="no">Not for me</button>
+      </div>
+      <div id="library" class="grid"></div>
+    </div>
+
+    <div class="tab hidden" id="tab-room">
+      <div class="card-box">
+        <h3 id="room-name2"></h3>
+        <div class="code-row">Code <b id="room-code"></b> <button id="btn-invite" class="btn btn-red sm">Invite</button></div>
+        <div id="members" class="members"></div>
+      </div>
+      <div class="card-box">
+        <h3>Add a title</h3>
+        <p class="muted small">Search any film or series — add it to the deck, or mark it watched so recommendations learn.</p>
+        <div class="row"><input id="search-q" class="input" placeholder="Search…"><button id="btn-search" class="btn btn-dark sm">Search</button></div>
+        <div id="search-results"></div>
+      </div>
+      <div class="card-box">
+        <h3>Our taste</h3>
+        <p class="muted small">The AI reads this plus your swipes. Edit freely.</p>
+        <textarea id="taste" class="input" rows="7"></textarea>
+        <button id="btn-taste" class="btn btn-dark sm">Save</button>
+        <button id="btn-refill" class="btn btn-dark sm">Get fresh picks now</button>
+      </div>
+      <div class="card-box">
+        <h3>Rooms</h3>
+        <div id="room-list"></div>
+        <button id="btn-new-room" class="btn btn-dark sm">New / join another room</button>
+      </div>
+      <button id="btn-logout" class="btn btn-ghost">Sign out</button>
+    </div>
+
+    <nav class="bottom">
+      <button data-tab="swipe" class="on"><span>🔥</span>Swipe</button>
+      <button data-tab="matches"><span>💞</span>Matches<i id="match-badge" class="badge hidden"></i></button>
+      <button data-tab="library"><span>📚</span>Library</button>
+      <button data-tab="room"><span>👥</span>Room</button>
+    </nav>
+  </section>
+</div>
+
+<!-- sheets / overlays -->
+<div id="sheet" class="sheet hidden"><div class="sheet-body" id="sheet-body"></div></div>
+<div id="toast" class="toast hidden"></div>
+<div id="match-pop" class="match-pop hidden">
+  <div class="mp-inner">
+    <div class="mp-title">It's a match! 💞</div>
+    <img id="mp-img" alt="">
+    <div id="mp-name"></div>
+    <button class="btn btn-red" onclick="document.getElementById('match-pop').classList.add('hidden')">Yay</button>
+  </div>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
