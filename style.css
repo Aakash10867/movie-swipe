@@ -110,3 +110,9 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .mp-title { font-size: 34px; font-weight: 900; background: linear-gradient(135deg, var(--pink), #ff8a00); -webkit-background-clip: text; color: transparent; }
 .mp-inner img { width: 200px; border-radius: 14px; box-shadow: 0 10px 40px rgba(253,41,123,.4); }
 #mp-name { font-size: 18px; font-weight: 700; }
+
+.chips.mood { padding: 0 2px 8px; flex: none; }
+.chips.mood button { padding: 6px 11px; font-size: 12px; }
+.card .kind { display: inline-block; background: rgba(63,169,245,.18); border: 1px solid rgba(63,169,245,.5); color: #cfe9ff; padding: 4px 9px; border-radius: 10px; font-size: 12px; margin: 2px 6px 2px 0; }
+.sec { grid-column: 1/-1; margin: 6px 2px 0; }
+#matches .tile .tag { left: 5px; right: 5px; top: auto; bottom: 26px; font-size: 10px; text-align: center; }

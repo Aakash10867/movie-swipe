@@ -147,19 +147,27 @@ Deno.serve(async (req) => {
       ].filter(Boolean));
 
       const kind = media === "movie" ? "films" : "TV series";
-      const prompt = `You recommend ${kind} for a couple in India who pick what to watch together.
+      const moods: Record<string, string> = { light: "light & fun", thrill: "thrillers / suspense", emotional: "emotional / moving", mind: "mind-bending / sci-fi / twisty" };
+      const mood = moods[body.mood as string];
+      const nFit = Math.round((count + 6) * 0.6), nDiff = Math.round((count + 6) * 0.25), nNew = count + 6 - nFit - nDiff;
+      const prompt = `You recommend ${kind} for a small group in India (usually a couple) who pick what to watch together.
 Their taste notes:
 ${room?.taste_notes ?? ""}
 
 Their history so far (most recent first):
 ${history || "(nothing yet)"}
 
-Suggest ${count + 6} ${kind} they are likely to enjoy together. Learn from what they loved and disliked; avoid things like what they disliked.
-Mix well-known classics with lesser-known gems and some recent releases (up to 2026). Any language is fine if widely available with English subtitles, but mostly English and some Hindi.
+How to read the history: "not interested" and "watched, disliked" are STRONG signals — avoid that kind of thing. "wants to watch", "maybe" and "loved" are only LIGHT hints — people don't want the same kind of entertainment every day, so don't narrow down to one genre.
+${mood ? `Tonight's mood: ${mood}. Make most picks fit this mood.\n` : ""}
+Suggest ${count + 6} ${kind} as a deliberate mix:
+- ${nFit} with kind "fit": likely to suit all of them.
+- ${nDiff} with kind "different": a genre or mood they haven't been watching lately, but still accessible and well-rated — a pleasant surprise, not a random one.
+- ${nNew} with kind "new": recent releases (2025-2026) that suit them.
+Mix well-known titles with lesser-known gems. Mostly English, some Hindi; other languages only if widely available with English subtitles.
 Do NOT suggest anything already in their history or this list: ${[...seen].slice(0, 300).join("; ")}.
-Return JSON: [{"title": string, "year": number, "reason": string}] where reason is one short, friendly line (max 15 words) on why it fits them.`;
+Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "new", "reason": string}] where reason is one short, friendly line (max 15 words) on why it fits them.`;
 
-      let picks: { title: string; year?: number; reason?: string }[] = [];
+      let picks: { title: string; year?: number; reason?: string; kind?: string }[] = [];
       try {
         const g = await gemini(prompt);
         picks = Array.isArray(g) ? g : g.items ?? g.recommendations ?? [];
@@ -168,7 +176,7 @@ Return JSON: [{"title": string, "year": number, "reason": string}] where reason 
       }
 
       const found = (await Promise.all(picks.map(async (p) => {
-        try { const t = await findTitle(media, p.title, p.year); return t ? { t, reason: p.reason ?? null, source: "ai" } : null; }
+        try { const t = await findTitle(media, p.title, p.year); return t ? { t, reason: p.reason ?? null, source: ["different", "new"].includes(p.kind ?? "") ? p.kind! : "ai" } : null; }
         catch { return null; }
       }))).filter(Boolean) as { t: Title; reason: string | null; source: string }[];
 

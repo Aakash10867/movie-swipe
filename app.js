@@ -131,17 +131,105 @@ async function loadSwipes() {
   updateBadge();
 }
 
+// ---------- taste, group scoring & variety ----------
+const MOODS = {
+  light: ["Comedy", "Romance", "Family", "Animation", "Music"],
+  thrill: ["Thriller", "Crime", "Mystery", "Action", "Action & Adventure"],
+  emotional: ["Drama", "Romance", "History"],
+  mind: ["Science Fiction", "Sci-Fi & Fantasy", "Fantasy", "Mystery"],
+};
+S.mood = store.get("mood") || "any";
+// "no"/👎 teach strongly, ♥/? only nudge; everything fades over ~2 months
+const W = { want: 0.5, maybe: 0.25, liked: 0.6, seen: 0.2, disliked: -1, no: -0.8 };
+const daysAgo = (ts) => (Date.now() - new Date(ts).getTime()) / 864e5;
+function swipesOf(uid) {
+  return uid === S.user.id ? [...S.swipes.values()] : [...S.others.values()].flat().filter((o) => o.user_id === uid);
+}
+function swipeOf(uid, id) {
+  return uid === S.user.id ? S.swipes.get(id) : (S.others.get(id) || []).find((o) => o.user_id === uid);
+}
+const tasteCache = new Map();
+function tasteOf(uid) {
+  if (tasteCache.has(uid)) return tasteCache.get(uid);
+  const acc = {}, n = {};
+  for (const s of swipesOf(uid)) {
+    const t = S.titles.get(s.title_id); if (!t) continue;
+    const w = s.status === "watched" ? (s.liked === false ? W.disliked : s.liked ? W.liked : W.seen) : W[s.status];
+    const d = Math.exp(-daysAgo(s.updated_at) / 60);
+    for (const g of t.genres || []) { acc[g] = (acc[g] || 0) + w * d; n[g] = (n[g] || 0) + d; }
+  }
+  const out = {}; for (const g in acc) out[g] = acc[g] / (n[g] + 2);
+  tasteCache.set(uid, out); return out;
+}
+function predict(uid, t) {
+  const taste = tasteOf(uid), gs = t.genres || [];
+  const g = gs.length ? gs.reduce((a, x) => a + (taste[x] || 0), 0) / gs.length : 0;
+  const r = t.rating ? (t.rating - 6.5) / 6 : 0;
+  return Math.max(-1, Math.min(1, g * 1.5 + r));
+}
+// one person's signal on a title
+function signal(uid, t) {
+  const s = swipeOf(uid, t.id);
+  if (!s) return { v: predict(uid, t), voted: false };
+  if (s.status === "no") return { veto: true, voted: true };
+  if (s.status === "want") return { v: daysAgo(s.updated_at) > 45 ? 1 : 2, want: true, voted: true };
+  if (s.status === "maybe") return { v: 1, voted: true };
+  return { v: s.liked === false ? -1 : s.liked ? 0.5 : 0.3, watched: true, voted: true };
+}
+// group verdict: tier + score (average blended with the least-happy person)
+function groupTier(t) {
+  if (S.members.length < 2) return null;
+  const sig = S.members.map((m) => signal(m.id, t));
+  if (sig.some((x) => x.veto)) return null;
+  const vals = sig.map((x) => x.v), mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const score = 0.7 * mean + 0.3 * Math.min(...vals);
+  const wants = sig.filter((x) => x.want).length, unvoted = sig.filter((x) => !x.voted);
+  if (sig.every((x) => x.watched)) return null;
+  if (wants === sig.length) return { tier: "perfect", score: score + 10 };
+  if (!unvoted.length && wants >= 1 && sig.every((x) => x.v >= 0.5) && score >= 0.9) return { tier: "good", score: score + 5 };
+  if (wants >= 1 && unvoted.length && unvoted.every((x) => x.v >= -0.1)) return { tier: "vote", score, waiting: S.members.filter((m, i) => !sig[i].voted).map((m) => m.id) };
+  return null;
+}
+// genres watched in the last week get pushed down (variety guard)
+function recentGenres() {
+  const c = {};
+  for (const s of S.swipes.values()) if (s.status === "watched" && daysAgo(s.updated_at) < 7)
+    for (const g of S.titles.get(s.title_id)?.genres || []) c[g] = (c[g] || 0) + 1;
+  return c;
+}
+function deckScore(t, shown, recent) {
+  const others = S.members.filter((m) => m.id !== S.user.id);
+  let social = 0;
+  for (const m of others) {
+    const s = swipeOf(m.id, t.id);
+    social += !s ? predict(m.id, t) * 0.3 : s.status === "want" ? 2 : s.status === "maybe" ? 1 : s.status === "no" ? -0.7 : 0;
+  }
+  if (others.length) social /= others.length;
+  const mine = predict(S.user.id, t);
+  const moodG = MOODS[S.mood];
+  const mood = moodG ? ((t.genres || []).some((g) => moodG.includes(g)) ? 1.5 : -1) : 0;
+  const variety = -0.25 * Math.min(3, (t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0));
+  const explore = t.source === "different" || t.source === "new" ? 0.3 : 0;
+  const seenPenalty = shown[t.id] ? -4 : 0;
+  return social + mine + mood + variety + explore + seenPenalty + Math.random() * 0.15;
+}
+
 async function loadDeck() {
-  const { data } = await sb.from("room_deck").select("reason, added_at, titles!inner(*)").eq("room_id", S.room.id)
+  const { data } = await sb.from("room_deck").select("reason, source, added_at, titles!inner(*)").eq("room_id", S.room.id)
     .eq("titles.media_type", S.media).order("added_at", { ascending: false }).limit(300);
   S.titles = S.titles || new Map();
   const rows = (data || []).filter((d) => !S.swipes.has(d.titles.id));
   for (const d of rows) S.titles.set(d.titles.id, d.titles);
-  // partner already wants it → show first
-  const pWant = (id) => (S.others.get(id) || []).some((o) => o.status === "want") ? 1 : 0;
-  const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}");
-  rows.sort((a, b) => pWant(b.titles.id) - pWant(a.titles.id) || (shown[a.titles.id] || 0) - (shown[b.titles.id] || 0));
-  S.deck = rows.map((d) => ({ ...d.titles, reason: d.reason }));
+  tasteCache.clear();
+  const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"), recent = recentGenres();
+  S.deck = rows.map((d) => ({ ...d.titles, reason: d.reason, source: d.source }));
+  const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
+  S.deck.sort((a, b) => sc.get(b.id) - sc.get(a.id));
+  const moodG = MOODS[S.mood];
+  const moodKey = S.mood + S.media;
+  if (moodG && !S.moodRefilled?.has(moodKey) && S.deck.filter((t) => (t.genres || []).some((g) => moodG.includes(g))).length < 4) {
+    (S.moodRefilled ||= new Set()).add(moodKey); renderDeck(); return refill();
+  }
   renderDeck();
   if (S.deck.length < 6) refill();
 }
@@ -151,7 +239,7 @@ async function refill(force) {
   S.refilling = true; if (!S.deck.length) renderDeck();
   const media = S.media;
   try {
-    const r = await fn({ action: "refill", room_id: S.room.id, media_type: media, count: 12 });
+    const r = await fn({ action: "refill", room_id: S.room.id, media_type: media, count: 12, mood: S.mood });
     if (media === S.media) {
       const before = S.deck.length; S.refilling = false; await loadDeck();
       if (force && S.deck.length === before) toast("No new picks right now");
@@ -171,6 +259,7 @@ function cardHTML(t) {
     <div class="info">
       <div class="t">${esc(t.title)}</div>
       <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}<span>${esc((t.genres || []).slice(0, 3).join(" · "))}</span></div>
+      ${t.source === "different" ? `<div class="kind">🎲 Something different</div>` : t.source === "new" ? `<div class="kind">🆕 New release</div>` : ""}
       ${t.reason ? `<div class="reason">✨ ${esc(t.reason)}</div>` : ""}
       <div class="ov">${esc(t.overview)}</div>
       ${prov ? `<div class="prov">${esc(prov)}</div>` : ""}
@@ -244,7 +333,12 @@ async function saveSwipe(t, status, liked) {
   S.swipes.set(t.id, { ...row, titles: t }); S.titles.set(t.id, t);
   const { error } = await sb.from("swipes").upsert(row);
   if (error) toast("Save failed: " + error.message);
-  if (status === "want" && (S.others.get(t.id) || []).some((o) => o.status === "want")) matchPop(t);
+  tasteCache.clear();
+  if (status === "want" || status === "maybe") {
+    const g = groupTier(t);
+    if (g?.tier === "perfect") matchPop(t, "perfect");
+    else if (g?.tier === "good") matchPop(t, "good");
+  }
   updateBadge();
 }
 
@@ -260,7 +354,10 @@ function sheet(html, onPick) {
 }
 $("sheet").onclick = (e) => { if (e.target.id === "sheet") $("sheet").classList.add("hidden"); };
 
-function matchPop(t) {
+function matchPop(t, kind = "perfect") {
+  const popped = JSON.parse(store.get("popped") || "{}"); if (popped[t.id] === kind) return;
+  popped[t.id] = kind; store.set("popped", JSON.stringify(popped));
+  document.querySelector(".mp-title").textContent = kind === "perfect" ? "It's a match! 💞" : "You'd all enjoy this 👍";
   $("mp-img").src = poster(t.poster_path, "w342"); $("mp-name").textContent = t.title; $("match-pop").classList.remove("hidden");
   if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
 }
@@ -268,18 +365,28 @@ function matchPop(t) {
 async function onRemoteSwipe(p) {
   const s = p.new; if (!s?.user_id || s.user_id === S.user.id || !S.members.some((m) => m.id === s.user_id)) return;
   const a = (S.others.get(s.title_id) || []).filter((o) => o.user_id !== s.user_id); a.push(s); S.others.set(s.title_id, a);
-  if (s.status === "want" && S.swipes.get(s.title_id)?.status === "want") {
-    let t = S.titles.get(s.title_id);
-    if (!t) { const { data } = await sb.from("titles").select("*").eq("id", s.title_id).single(); t = data; if (t) S.titles.set(t.id, t); }
-    if (t) { toast(`💞 New match: ${t.title}`, 3500); }
-  }
+  tasteCache.clear();
+  let t = S.titles.get(s.title_id);
+  if (!t) { const { data } = await sb.from("titles").select("*").eq("id", s.title_id).single(); t = data; if (t) S.titles.set(t.id, t); }
+  const g = t && groupTier(t);
+  if (g?.tier === "perfect") toast(`💞 New match: ${t.title}`, 3500);
+  else if (g?.tier === "good") toast(`👍 Good match: ${t.title}`, 3500);
   updateBadge();
 }
 
 // ---------- matches & library ----------
-function matchIds() {
-  return [...S.swipes.values()].filter((s) => s.status === "want" && (S.others.get(s.title_id) || []).some((o) => o.status === "want")).map((s) => s.title_id);
+function tiers() {
+  tasteCache.clear();
+  const ids = new Set([...S.swipes.keys(), ...S.others.keys()]);
+  const out = { perfect: [], good: [], vote: [] };
+  for (const id of ids) {
+    const t = S.titles.get(id); if (!t) continue;
+    const g = groupTier(t); if (g) out[g.tier].push({ t, ...g });
+  }
+  for (const k in out) out[k].sort((a, b) => b.score - a.score);
+  return out;
 }
+function matchIds() { const x = tiers(); return [...x.perfect, ...x.good].map((m) => m.t.id); }
 function updateBadge() {
   const n = matchIds().filter((id) => !S.seenMatches.has(id)).length;
   $("match-badge").textContent = n; $("match-badge").classList.toggle("hidden", !n);
@@ -289,8 +396,12 @@ function tile(t, tag) {
 }
 function renderMatches() {
   const ids = matchIds(); ids.forEach((id) => S.seenMatches.add(id)); store.set("seenMatches", JSON.stringify([...S.seenMatches])); updateBadge();
-  const list = ids.map((id) => S.titles.get(id)).filter((t) => t && t.media_type === S.media);
-  $("matches").innerHTML = list.length ? list.map((t) => tile(t)).join("") : `<div class="none">No matches yet.<br>When you both swipe ♥ on the same ${S.media === "movie" ? "film" : "series"}, it shows up here.</div>`;
+  const x = tiers(), only = (a) => a.filter((m) => m.t.media_type === S.media);
+  const sec = (title, sub, arr, tag) => arr.length ? `<div class="sec"><b>${title}</b> <span class="muted small">${sub}</span></div>${arr.map((m) => tile(m.t, tag(m))).join("")}` : "";
+  const html = sec("💞 Perfect", "everyone wants it", only(x.perfect), () => "")
+    + sec("👍 Good", "wants + maybes, no vetoes", only(x.good), () => "")
+    + sec("❓ Needs a vote", "someone wants it, waiting on others", only(x.vote), (m) => "waiting: " + m.waiting.map((u) => esc(nameOf(u))).join(", "));
+  $("matches").innerHTML = html || `<div class="none">No matches yet.<br>When the room agrees on a ${S.media === "movie" ? "film" : "series"}, it shows up here.</div>`;
   bindTiles($("matches"));
 }
 function renderLibrary() {
@@ -356,6 +467,14 @@ function showTab(name) {
   if (name === "library") renderLibrary();
 }
 document.querySelectorAll(".bottom button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+$("mood-chips").querySelectorAll("button").forEach((b) => {
+  b.classList.toggle("on", b.dataset.mood === S.mood);
+  b.onclick = () => {
+    S.mood = b.dataset.mood; store.set("mood", S.mood);
+    $("mood-chips").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    loadDeck();
+  };
+});
 $("media-seg").querySelectorAll("button").forEach((b) => b.onclick = () => {
   if (S.media === b.dataset.media) return;
   $("media-seg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
