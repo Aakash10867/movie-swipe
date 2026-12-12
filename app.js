@@ -187,7 +187,8 @@ function groupTier(t) {
   const wants = sig.filter((x) => x.want).length, unvoted = sig.filter((x) => !x.voted);
   if (sig.every((x) => x.watched)) return null;
   if (wants === sig.length) return { tier: "perfect", score: score + 10 };
-  if (!unvoted.length && wants >= 1 && sig.every((x) => x.v >= 0.5) && score >= 0.9) return { tier: "good", score: score + 5 };
+  // everyone has voted and nobody is negative (♥, ?, watched 👍 or watched unrated all count) → full match
+  if (!unvoted.length && sig.every((x) => x.v >= 0) && sig.some((x) => !x.watched)) return { tier: "good", score: score + 5 };
   if (wants >= 1 && unvoted.length && unvoted.every((x) => x.v >= -0.1)) return { tier: "vote", score, waiting: S.members.filter((m, i) => !sig[i].voted).map((m) => m.id) };
   return null;
 }
@@ -358,7 +359,7 @@ $("sheet").onclick = (e) => { if (e.target.id === "sheet") $("sheet").classList.
 function matchPop(t, kind = "perfect") {
   const popped = JSON.parse(store.get("popped") || "{}"); if (popped[t.id] === kind) return;
   popped[t.id] = kind; store.set("popped", JSON.stringify(popped));
-  document.querySelector(".mp-title").textContent = kind === "perfect" ? "It's a match! 💞" : "You'd all enjoy this 👍";
+  document.querySelector(".mp-title").textContent = kind === "perfect" ? "It's a match! 💞" : "You're all up for this 👍";
   $("mp-img").src = poster(t.poster_path, "w342"); $("mp-name").textContent = t.title; $("match-pop").classList.remove("hidden");
   if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
 }
@@ -370,8 +371,8 @@ async function onRemoteSwipe(p) {
   let t = S.titles.get(s.title_id);
   if (!t) { const { data } = await sb.from("titles").select("*").eq("id", s.title_id).single(); t = data; if (t) S.titles.set(t.id, t); }
   const g = t && groupTier(t);
-  if (g?.tier === "perfect") toast(`💞 New match: ${t.title}`, 3500);
-  else if (g?.tier === "good") toast(`👍 Good match: ${t.title}`, 3500);
+  if (g?.tier === "perfect") matchPop(t, "perfect");
+  else if (g?.tier === "good") matchPop(t, "good");
   updateBadge();
 }
 
@@ -400,7 +401,7 @@ function renderMatches() {
   const x = tiers(), only = (a) => a.filter((m) => m.t.media_type === S.media);
   const sec = (title, sub, arr, tag) => arr.length ? `<div class="sec"><b>${title}</b> <span class="muted small">${sub}</span></div>${arr.map((m) => tile(m.t, tag(m))).join("")}` : "";
   const html = sec("💞 Perfect", "everyone wants it", only(x.perfect), () => "")
-    + sec("👍 Good", "wants + maybes, no vetoes", only(x.good), () => "")
+    + sec("👍 Good", "everyone's in — ♥ or ?, nobody against", only(x.good), () => "")
     + sec("❓ Needs a vote", "someone wants it, waiting on others", only(x.vote), (m) => "waiting: " + m.waiting.map((u) => esc(nameOf(u))).join(", "));
   $("matches").innerHTML = html || `<div class="none">No matches yet.<br>When the room agrees on a ${S.media === "movie" ? "film" : "series"}, it shows up here.</div>`;
   bindTiles($("matches"));
