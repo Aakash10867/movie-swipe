@@ -34,6 +34,37 @@ if (params.get("join")) store.set("pendingJoin", params.get("join").toUpperCase(
 $("btn-google").onclick = () => sb.auth.signInWithOAuth({ provider: "google", options: { redirectTo: location.origin + location.pathname } });
 $("btn-logout").onclick = async () => { await sb.auth.signOut(); location.reload(); };
 
+// username-only sign in (account is created the first time a username is used)
+async function usernameLogin() {
+  const u = $("username").value.trim().toLowerCase();
+  if (!/^[a-z0-9_.]{3,20}$/.test(u)) return toast("Use 3–20 letters, numbers, dots or underscores");
+  $("btn-username").disabled = true; $("btn-username").textContent = "Signing in…";
+  try {
+    const { data, error } = await sb.functions.invoke("account", { body: { action: "login", username: u } });
+    if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
+    await sb.auth.setSession({ access_token: data.session.access_token, refresh_token: data.session.refresh_token });
+    toast(data.created ? `Welcome, ${u}! Account created.` : `Welcome back, ${u}`);
+  } catch (e) { toast(e.message, 4000); }
+  $("btn-username").disabled = false; $("btn-username").textContent = "Continue";
+}
+$("btn-username").onclick = usernameLogin;
+$("username").onkeydown = (e) => { if (e.key === "Enter") usernameLogin(); };
+
+$("btn-delete").onclick = () => {
+  openSheet(`<h3>Delete your account?</h3>
+    <div class="ov">This permanently deletes your profile, all your swipes and ratings, and removes you from every room. Rooms left with nobody in them are deleted too. This can't be undone.</div>
+    <button class="btn btn-red" id="del-yes">Yes, delete everything</button>
+    <button class="btn btn-ghost" id="del-no">Cancel</button>`);
+  $("del-no").onclick = closeSheet;
+  $("del-yes").onclick = async () => {
+    $("del-yes").disabled = true; $("del-yes").textContent = "Deleting…";
+    const { error } = await sb.functions.invoke("account", { body: { action: "delete" } });
+    if (error) { $("del-yes").disabled = false; $("del-yes").textContent = "Yes, delete everything"; return toast("Couldn't delete: " + error.message, 4000); }
+    try { localStorage.clear(); } catch {}
+    await sb.auth.signOut(); location.reload();
+  };
+};
+
 sb.auth.onAuthStateChange((_e, session) => {
   const u = session?.user || null;
   if (u?.id === S.user?.id) return;
@@ -86,6 +117,8 @@ async function openRoom(room) {
   const { data: profs } = await sb.from("profiles").select("id, name, avatar_url").in("id", ids);
   S.members = ids.map((id) => { const p = (profs || []).find((x) => x.id === id); return { id, name: p?.name || "Someone", avatar: p?.avatar_url }; });
   renderMembers(); renderRoomList();
+  const me = S.members.find((m) => m.id === S.user.id);
+  $("acct-who").textContent = "Signed in as " + (S.user.email?.endsWith("@users.movie-swipe.app") ? "@" + S.user.email.split("@")[0] : (me?.name || "") + " · " + (S.user.email || ""));
   await loadSwipes();
   await loadDeck();
   setTimeout(pendingRatings, 800);

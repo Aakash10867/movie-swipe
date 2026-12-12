@@ -171,3 +171,6 @@ create policy "members mark watched" on public.room_watched for insert with chec
 
 -- swipe ladder: how many times the same answer was given, and when the title comes back
 alter table public.swipes add column rounds int not null default 1, add column resurface_at timestamptz;
+
+-- username sign-in
+alter table public.profiles add column username text unique;

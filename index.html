@@ -22,6 +22,10 @@
       <h1>Movie Swipe</h1>
       <p class="muted">Swipe together. Watch what you both want.</p>
       <button id="btn-google" class="btn btn-light"><img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt=""> Continue with Google</button>
+      <div class="or">or just pick a username — no password, no email</div>
+      <input id="username" class="input" placeholder="username" autocapitalize="none" autocomplete="username" spellcheck="false" maxlength="20">
+      <button id="btn-username" class="btn btn-dark">Continue</button>
+      <p class="muted small">New username = new account. Same username later = same account on any phone.<br>Anyone who types your username can open it, so pick something only you'd guess.</p>
     </div>
   </section>
 
@@ -115,7 +119,12 @@
         <div id="room-list"></div>
         <button id="btn-new-room" class="btn btn-dark sm">New / join another room</button>
       </div>
-      <button id="btn-logout" class="btn btn-ghost">Sign out</button>
+      <div class="card-box">
+        <h3>Account</h3>
+        <div class="muted small" id="acct-who"></div>
+        <button id="btn-logout" class="btn btn-dark sm">Log out</button>
+        <button id="btn-delete" class="btn btn-ghost" style="color:#ff6b6b;margin:0">Delete my account</button>
+      </div>
     </div>
 
     <nav class="bottom">
