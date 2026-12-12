@@ -174,3 +174,6 @@ alter table public.swipes add column rounds int not null default 1, add column r
 
 -- username sign-in
 alter table public.profiles add column username text unique;
+
+-- new rooms start with no taste notes
+alter table public.rooms alter column taste_notes set default '';
