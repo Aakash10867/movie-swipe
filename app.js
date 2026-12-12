@@ -342,16 +342,27 @@ async function loadDeck() {
   }
   if (S.qTop) S.deck.unshift(S.qTop);
   const moodKey = S.mood + S.media;
-  if (S.mood !== "any" && !S.moodRefilled?.has(moodKey) && S.deck.filter((t) => fitsMood(t, S.mood)).length < 4) {
-    (S.moodRefilled ||= new Set()).add(moodKey); renderDeck(); return refill();
+  const matching = S.mood === "any" ? -1 : S.deck.filter((t) => fitsMood(t, S.mood)).length;
+  S.moodEmpty = false;
+  if (S.mood !== "any" && !S.moodRefilled?.has(moodKey) && matching < 4) {
+    (S.moodRefilled ||= new Set()).add(moodKey);
+    // nothing for this mood yet → show a loading screen instead of unrelated cards
+    S.moodLoading = matching === 0 ? moodLabel(S.mood) : null;
+    renderDeck(); return refill(false, true);
   }
+  S.moodLoading = null;
+  if (matching === 0) { if (S.refillQueued) S.moodLoading = moodLabel(S.mood); else S.moodEmpty = moodLabel(S.mood); } // fetched, but still nothing fits
   renderDeck();
   if (S.deck.length < 6) refill();
 }
 
-async function refill(force) {
-  if (S.refilling) return;
-  S.refilling = true; if (!S.deck.length) renderDeck();
+function moodLabel(mood) {
+  if (mood.startsWith("c:")) return S.customMoods.find((m) => "c:" + m.id === mood)?.label || "this category";
+  return $("mood-chips").querySelector(`[data-mood="${CSS.escape(mood)}"]`)?.textContent.replace(/^\S+\s/, "") || mood;
+}
+async function refill(force, urgent) {
+  if (S.refilling) { if (urgent) S.refillQueued = true; return; } // a fetch is running: run this one right after
+  S.refilling = true; if (!S.deck.length || S.moodLoading) renderDeck();
   const media = S.media;
   try {
     const r = await fn({ action: "refill", room_id: S.room.id, media_type: media, count: 12, mood: S.mood, custom_mood: S.mood.startsWith("c:") ? { id: S.mood.slice(2) } : undefined });
@@ -359,8 +370,9 @@ async function refill(force) {
       const before = S.deck.length; S.refilling = false; await loadDeck();
       if (force && S.deck.length === before) toast("No new picks right now");
     }
-  } catch (e) { toast("Couldn't load picks: " + e.message, 4000); }
-  S.refilling = false; if (!S.deck.length) renderDeck();
+  } catch (e) { toast("Couldn't load picks: " + e.message, 4000); S.moodLoading = null; if (S.mood !== "any") S.moodEmpty = moodLabel(S.mood); }
+  S.refilling = false; if (!S.deck.length || S.moodLoading || S.moodEmpty) renderDeck();
+  if (S.refillQueued) { S.refillQueued = false; refill(false, true); }
 }
 
 // ---------- deck UI ----------
@@ -385,6 +397,23 @@ function cardHTML(t) {
 }
 
 function renderDeck() {
+  const d = $("deck"); d.innerHTML = "";
+  if (S.moodLoading) {
+    d.innerHTML = `<div class="empty"><div class="spinner"></div><div>Finding <b>${esc(S.moodLoading)}</b> ${S.media === "movie" ? "films" : "series"} for you…</div><div class="muted small">Usually takes 10–20 seconds</div>
+      <button class="btn btn-dark sm" id="btn-mood-any">Swipe other cards meanwhile</button></div>`;
+    $("btn-mood-any").onclick = () => { S.moodLoading = null; S.moodBypass = true; renderDeckCards(); };
+    return;
+  }
+  if (S.moodEmpty && !S.moodBypass) {
+    d.innerHTML = `<div class="empty"><div style="font-size:40px">🔍</div><div>Couldn't find picks for <b>${esc(S.moodEmpty)}</b> right now.</div>
+      <button class="btn btn-red sm" id="btn-mood-retry">Try again</button><button class="btn btn-dark sm" id="btn-mood-any">Show all cards</button></div>`;
+    $("btn-mood-retry").onclick = () => { S.moodRefilled?.delete(S.mood + S.media); S.moodEmpty = false; loadDeck(); };
+    $("btn-mood-any").onclick = () => selectMood("any");
+    return;
+  }
+  renderDeckCards();
+}
+function renderDeckCards() {
   const d = $("deck"); d.innerHTML = "";
   if (!S.deck.length) {
     d.innerHTML = `<div class="empty">${S.refilling ? `<div class="spinner"></div><div>Finding ${S.media === "movie" ? "films" : "series"} you'll both like…</div>` : `<div style="font-size:40px">🎞️</div><div>You're all caught up.</div><button class="btn btn-red sm" id="btn-more">Get more picks</button>`}</div>`;
@@ -613,7 +642,7 @@ function chipsHTML(withAdd) {
     + FIXED_CHIPS;
 }
 function selectMood(mood) {
-  S.mood = mood; store.set("mood", mood);
+  S.mood = mood; store.set("mood", mood); S.moodBypass = false; S.moodEmpty = false;
   $("mood-chips").querySelectorAll("[data-mood]").forEach((x) => x.classList.toggle("on", x.dataset.mood === mood));
   if (mood.startsWith("c:")) sb.from("room_moods").update({ last_used_at: new Date().toISOString() }).eq("id", mood.slice(2)).then(() => {});
   loadDeck();
