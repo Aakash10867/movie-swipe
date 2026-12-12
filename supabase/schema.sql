@@ -196,3 +196,19 @@ create policy "delete own prefs" on public.user_prefs for delete using (user_id 
 alter table public.profiles add column note text;
 alter table public.rooms add column learned_summary text, add column learned_at timestamptz, add column learned_swipes int not null default 0;
 alter table public.titles add column original_language text;
+
+-- a room's own categories (＋ chip)
+create table public.room_moods (
+  id uuid primary key default gen_random_uuid(),
+  room_id uuid not null references public.rooms on delete cascade,
+  label text not null check (char_length(label) between 1 and 40),
+  created_by uuid references auth.users on delete set null default auth.uid(),
+  created_at timestamptz default now(),
+  last_used_at timestamptz default now()
+);
+alter table public.room_moods enable row level security;
+create policy "members see moods" on public.room_moods for select using (public.is_member(room_id));
+create policy "members add moods" on public.room_moods for insert with check (public.is_member(room_id));
+create policy "members update moods" on public.room_moods for update using (public.is_member(room_id));
+create policy "members delete moods" on public.room_moods for delete using (public.is_member(room_id));
+alter table public.room_deck add column mood_tag uuid references public.room_moods on delete set null;

@@ -123,6 +123,7 @@ async function openRoom(room) {
   const me = S.members.find((m) => m.id === S.user.id);
   $("acct-who").textContent = "Signed in as " + (S.user.email?.endsWith("@users.movie-swipe.app") ? "@" + S.user.email.split("@")[0] : (me?.name || "") + " · " + (S.user.email || ""));
   await loadPrefs();
+  await loadCustomMoods();
   await loadSwipes();
   await loadDeck();
   renderLearned(); renderPeople();
@@ -234,7 +235,7 @@ const MOODS = {
   animated: ["Animation"],
   family: ["Family", "Kids"],
 };
-const fitsMood = (t, mood) => mood === "short" ? (t.media_type === "tv" || (t.runtime && t.runtime <= 115)) : !MOODS[mood] || (t.genres || []).some((g) => MOODS[mood].includes(g));
+const fitsMood = (t, mood) => mood.startsWith("c:") ? S.deckTags?.get(t.id) === mood.slice(2) : mood === "short" ? (t.media_type === "tv" || (t.runtime && t.runtime <= 115)) : !MOODS[mood] || (t.genres || []).some((g) => MOODS[mood].includes(g));
 S.mood = store.get("mood") || "any";
 // "no"/👎 teach strongly, ♥/? only nudge; everything fades over ~2 months
 const W = { want: 0.5, maybe: 0.25, liked: 0.6, seen: 0.2, disliked: -1, no: -0.8 };
@@ -314,9 +315,10 @@ function deckScore(t, shown, recent) {
 }
 
 async function loadDeck() {
-  const { data } = await sb.from("room_deck").select("reason, source, added_at, titles!inner(*)").eq("room_id", S.room.id)
+  const { data } = await sb.from("room_deck").select("reason, source, added_at, mood_tag, titles!inner(*)").eq("room_id", S.room.id)
     .eq("titles.media_type", S.media).order("added_at", { ascending: false }).limit(300);
   S.titles = S.titles || new Map();
+  S.deckTags = new Map((data || []).filter((d) => d.mood_tag).map((d) => [d.titles.id, d.mood_tag]));
   const now = Date.now();
   const due = (id) => { const s = S.swipes.get(id); return s && s.resurface_at && new Date(s.resurface_at).getTime() <= now; };
   const shown0 = JSON.parse(store.get("shown-" + S.user.id) || "{}");
@@ -352,7 +354,7 @@ async function refill(force) {
   S.refilling = true; if (!S.deck.length) renderDeck();
   const media = S.media;
   try {
-    const r = await fn({ action: "refill", room_id: S.room.id, media_type: media, count: 12, mood: S.mood });
+    const r = await fn({ action: "refill", room_id: S.room.id, media_type: media, count: 12, mood: S.mood, custom_mood: S.mood.startsWith("c:") ? { id: S.mood.slice(2) } : undefined });
     if (media === S.media) {
       const before = S.deck.length; S.refilling = false; await loadDeck();
       if (force && S.deck.length === before) toast("No new picks right now");
@@ -601,14 +603,73 @@ function showTab(name) {
   if (name === "library") renderLibrary();
 }
 document.querySelectorAll(".bottom button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
-$("mood-chips").querySelectorAll("button").forEach((b) => {
-  b.classList.toggle("on", b.dataset.mood === S.mood);
-  b.onclick = () => {
-    S.mood = b.dataset.mood; store.set("mood", S.mood);
-    $("mood-chips").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
-    loadDeck();
+// ---------- mood row: ＋ (add your own) · Any · the room's own categories · built-in moods ----------
+const FIXED_CHIPS = [...$("mood-chips").querySelectorAll("button")].filter((b) => b.dataset.mood !== "any").map((b) => b.outerHTML).join("");
+S.customMoods = [];
+function chipsHTML(withAdd) {
+  return (withAdd ? `<button class="addchip" data-add="1" title="Add your own category">＋</button>` : "")
+    + `<button data-mood="any">✨ Any</button>`
+    + S.customMoods.map((m) => `<button class="custom" data-mood="c:${m.id}">🏷 ${esc(m.label)}</button>`).join("")
+    + FIXED_CHIPS;
+}
+function selectMood(mood) {
+  S.mood = mood; store.set("mood", mood);
+  $("mood-chips").querySelectorAll("[data-mood]").forEach((x) => x.classList.toggle("on", x.dataset.mood === mood));
+  if (mood.startsWith("c:")) sb.from("room_moods").update({ last_used_at: new Date().toISOString() }).eq("id", mood.slice(2)).then(() => {});
+  loadDeck();
+}
+function renderMoodChips() {
+  const row = $("mood-chips"); row.innerHTML = chipsHTML(true);
+  if (!row.querySelector(`[data-mood="${CSS.escape(S.mood)}"]`)) { S.mood = "any"; store.set("mood", "any"); }
+  row.querySelectorAll("[data-mood]").forEach((b) => {
+    b.classList.toggle("on", b.dataset.mood === S.mood);
+    let timer, long = false;
+    if (b.classList.contains("custom")) {
+      b.addEventListener("pointerdown", () => { long = false; timer = setTimeout(() => { long = true; removeCustomMood(b.dataset.mood.slice(2)); }, 600); });
+      for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, () => clearTimeout(timer));
+      b.addEventListener("contextmenu", (e) => e.preventDefault());
+    }
+    b.onclick = () => { if (!long) selectMood(b.dataset.mood); };
+  });
+  row.querySelector("[data-add]").onclick = addCustomMood;
+}
+async function loadCustomMoods() {
+  const { data } = await sb.from("room_moods").select("*").eq("room_id", S.room.id).order("last_used_at", { ascending: false });
+  const stale = (data || []).filter((m) => daysAgo(m.last_used_at) > 30);
+  if (stale.length) sb.from("room_moods").delete().in("id", stale.map((m) => m.id)).then(() => {});
+  S.customMoods = (data || []).filter((m) => daysAgo(m.last_used_at) <= 30);
+  renderMoodChips();
+}
+function addCustomMood() {
+  openSheet(`<h3>Add your own category</h3>
+    <div class="muted small">Anything, in your words. It's saved for everyone in this room.</div>
+    <input id="cm-label" class="input" maxlength="40" placeholder="e.g. Heist, 90s Bollywood, Cozy rainy evening">
+    <div class="qopts">${["Heist", "Feel-good", "Like Midnight in Paris", "Underrated gems", "Based on a true story"].map((x) => `<button data-x="${esc(x)}">${esc(x)}</button>`).join("")}</div>
+    <button class="btn btn-red" id="cm-add">Add &amp; find picks</button>`);
+  $("sheet-body").querySelectorAll("[data-x]").forEach((b) => b.onclick = () => { $("cm-label").value = b.dataset.x; });
+  setTimeout(() => $("cm-label").focus(), 50);
+  $("cm-add").onclick = async () => {
+    const label = $("cm-label").value.trim(); if (!label) return;
+    const { data, error } = await sb.from("room_moods").insert({ room_id: S.room.id, label }).select().single();
+    if (error) return toast(error.message);
+    S.customMoods.unshift(data);
+    if (S.customMoods.length > 5) { const old = S.customMoods.pop(); sb.from("room_moods").delete().eq("id", old.id).then(() => {}); }
+    closeSheet(); renderMoodChips(); selectMood("c:" + data.id);
+    toast(`Finding picks for "${label}"…`);
   };
-});
+}
+function removeCustomMood(id) {
+  const m = S.customMoods.find((x) => x.id === id); if (!m) return;
+  if (navigator.vibrate) navigator.vibrate(30);
+  openSheet(`<h3>Remove 🏷 ${esc(m.label)}?</h3><div class="muted small">It's removed for everyone in the room.</div>
+    <button class="btn btn-red" id="cm-del">Remove</button><button class="btn btn-ghost" id="cm-keep">Keep</button>`);
+  $("cm-keep").onclick = closeSheet;
+  $("cm-del").onclick = async () => {
+    await sb.from("room_moods").delete().eq("id", id);
+    S.customMoods = S.customMoods.filter((x) => x.id !== id);
+    closeSheet(); if (S.mood === "c:" + id) S.mood = "any"; renderMoodChips(); loadDeck();
+  };
+}
 $("media-seg").querySelectorAll("button").forEach((b) => b.onclick = () => {
   if (S.media === b.dataset.media) return;
   $("media-seg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
@@ -653,7 +714,7 @@ function tonightPool() {
 function openSheet(html) { $("sheet-body").innerHTML = html; $("sheet").classList.remove("hidden"); }
 const closeSheet = () => $("sheet").classList.add("hidden");
 
-const MOOD_CHIPS = document.getElementById("mood-chips").innerHTML;
+
 S.tonightMood = "any";
 $("btn-tonight").onclick = () => {
   const all = tonightPool();
@@ -661,7 +722,7 @@ $("btn-tonight").onclick = () => {
   const pool = all.filter((m) => fitsMood(m.t, S.tonightMood));
   const counts = (mood) => all.filter((m) => fitsMood(m.t, mood)).length;
   openSheet(`<h3>Pick for tonight</h3>
-    <div class="chips mood" id="tonight-chips">${MOOD_CHIPS}</div>
+    <div class="chips mood" id="tonight-chips">${chipsHTML(false)}</div>
     <div class="muted small">${pool.length} ${S.media === "movie" ? "film" : "series"}${pool.length === 1 ? "" : "s"} you agree on${S.tonightMood !== "any" ? " in this mood" : ""}</div>
     ${pool.length ? "" : `<div class="muted small">Nothing agreed here yet. <button class="btn btn-dark sm" id="pk-swipe-mood">Swipe this mood</button></div>`}
     <div class="pick-modes">
@@ -676,7 +737,7 @@ $("btn-tonight").onclick = () => {
     c.onclick = () => { S.tonightMood = c.dataset.mood; $("btn-tonight").onclick(); };
   });
   const sm = $("pk-swipe-mood");
-  if (sm) sm.onclick = () => { closeSheet(); S.mood = S.tonightMood; store.set("mood", S.mood); $("mood-chips").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x.dataset.mood === S.mood)); showTab("swipe"); loadDeck(); };
+  if (sm) sm.onclick = () => { closeSheet(); S.mood = S.tonightMood; store.set("mood", S.mood); closeSheet(); showTab("swipe"); selectMood(S.tonightMood); };
   if (!pool.length) $("sheet-body").querySelectorAll("[data-m]").forEach((b) => (b.disabled = true));
   $("sheet-body").querySelectorAll("[data-m]").forEach((b) => b.onclick = () => {
     const m = b.dataset.m;

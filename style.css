@@ -144,3 +144,7 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .person { border-top: 1px solid #2a2a31; padding: 10px 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .person b { font-size: 14px; }
 .pref-group { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+
+.chips button.addchip { font-size: 18px; padding: 4px 14px; background: linear-gradient(135deg, var(--pink), var(--red)); color: #fff; }
+.chips button.custom { border: 1px dashed #555; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.chips button.custom.on { border-style: solid; }

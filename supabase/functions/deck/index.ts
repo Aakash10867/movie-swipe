@@ -168,7 +168,13 @@ Deno.serve(async (req) => {
 
       const kind = media === "movie" ? "films" : "TV series";
       const moods: Record<string, string> = { light: "light & fun", comedy: "comedy", romance: "romance", thrill: "thrillers / suspense / crime", action: "action & adventure", emotional: "emotional / moving drama", mind: "mind-bending / sci-fi / twisty", horror: "horror (fun-scary, not gory)", animated: "animated", family: "family-friendly", short: "short films under 2 hours" };
-      const mood = moods[body.mood as string];
+      // a room's own category (typed by them), e.g. "Heist" or "Cozy rainy evening"
+      let custom: { id: string; label: string } | null = null;
+      if (body.custom_mood?.id) {
+        const { data: cm } = await admin.from("room_moods").select("id,label").eq("id", body.custom_mood.id).eq("room_id", roomId).maybeSingle();
+        custom = cm ?? null;
+      }
+      const mood = custom ? custom.label : moods[body.mood as string];
       const nFit = Math.round((count + 6) * 0.5), nDiff = Math.round((count + 6) * 0.35), nNew = count + 6 - nFit - nDiff;
       const prompt = `You recommend ${kind} for a small group in India (usually a couple) who pick what to watch together.
 Room notes (written by them — follow them):
@@ -184,7 +190,7 @@ Their history so far (most recent first):
 ${history || "(nothing yet)"}
 
 How to read the history: everything here is a light hint, not a rule. "Not interested" and "disliked" lean away from that kind of thing; "wants", "maybe" and "loved" lean towards it. People don't want the same kind of entertainment every day — keep plenty of variety and room for happy surprises.
-${mood ? `Tonight's mood: ${mood}. Make most picks fit this mood.\n` : ""}
+${custom ? `Their own category for tonight, in their words: "${mood}". Make nearly all picks clearly fit this, interpreting it generously and creatively.\n` : mood ? `Tonight's mood: ${mood}. Make most picks fit this mood.\n` : ""}
 Suggest ${count + 6} ${kind} as a deliberate mix:
 - ${nFit} with kind "fit": likely to suit all of them.
 - ${nDiff} with kind "different": serendipity — a genre, country or mood they haven't been watching lately, well-rated and accessible; something they wouldn't have thought of.
@@ -229,7 +235,7 @@ Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "n
       if (list.length) {
         await admin.from("titles").upsert(list.map((f) => f.t));
         await admin.from("room_deck").upsert(
-          list.map((f) => ({ room_id: roomId, title_id: f.t.id, source: f.source, reason: f.reason })),
+          list.map((f) => ({ room_id: roomId, title_id: f.t.id, source: f.source, reason: f.reason, mood_tag: custom?.id ?? null })),
           { onConflict: "room_id,title_id", ignoreDuplicates: true },
         );
       }
