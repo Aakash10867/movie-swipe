@@ -11,6 +11,7 @@ android {
         targetSdk 35
         versionCode = runNo
         versionName = "1.0.${runNo}"
+        manifestPlaceholders = [apkVersion: String.valueOf(runNo)]
     }
     signingConfigs {
         release {

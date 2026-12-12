@@ -20,7 +20,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-latest
-          name: Movie Swipe APK (latest)
+          name: Movie Swipe APK 1.0.${{ github.run_number }}
           body: Download MovieSwipe.apk below and open it on your Android phone or tablet to install.
           files: MovieSwipe.apk
           make_latest: true

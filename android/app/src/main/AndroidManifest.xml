@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 13+: needed before any notification can be shown or asked for -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- in-app updates: hand the downloaded APK to Android's installer -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
         android:label="Movie Swipe"
         android:icon="@mipmap/ic_launcher"
@@ -13,7 +17,7 @@
             android:alwaysRetainTaskState="true"
             android:label="Movie Swipe">
             <meta-data android:name="android.support.customtabs.trusted.DEFAULT_URL"
-                android:value="https://aakash10867.github.io/movie-swipe/" />
+                android:value="https://aakash10867.github.io/movie-swipe/?apk=${apkVersion}" />
             <meta-data android:name="android.support.customtabs.trusted.STATUS_BAR_COLOR" android:resource="@color/bg" />
             <meta-data android:name="android.support.customtabs.trusted.NAVIGATION_BAR_COLOR" android:resource="@color/bg" />
             <meta-data android:name="android.support.customtabs.trusted.SPLASH_SCREEN_BACKGROUND_COLOR" android:resource="@color/bg" />
@@ -28,13 +32,31 @@
                 <data android:scheme="https" android:host="aakash10867.github.io" android:pathPrefix="/movie-swipe" />
             </intent-filter>
         </activity>
+        <!-- in-app updater, opened by the page's "Update" button -->
+        <activity android:name=".UpdateActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="movieswipe" android:host="update" />
+            </intent-filter>
+        </activity>
         <!-- brings an already-open app window back to the front when the icon is tapped again -->
         <activity android:name="com.google.androidbrowserhelper.trusted.FocusActivity" />
         <!-- fallback if Chrome isn't available -->
         <activity android:name="com.google.androidbrowserhelper.trusted.WebViewFallbackActivity"
             android:configChanges="orientation|screenSize" />
+        <!-- Chrome opens this to show Android's "Allow notifications?" dialog for the web page -->
+        <activity android:name="com.google.androidbrowserhelper.trusted.NotificationPermissionRequestActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="false" />
         <service android:name="com.google.androidbrowserhelper.trusted.DelegationService"
             android:enabled="true" android:exported="true">
+            <meta-data android:name="android.support.customtabs.trusted.SMALL_ICON"
+                android:resource="@drawable/ic_notification" />
             <intent-filter>
                 <action android:name="android.support.customtabs.trusted.TRUSTED_WEB_ACTIVITY_SERVICE" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -155,7 +155,7 @@ async function openRoom(room) {
   renderLearned(); renderPeople();
   setTimeout(pendingRatings, 800);
   maybeLearn();
-  embedMissing(); initPush(); subscribeNight(); loadTonight();
+  embedMissing(); initPush(); checkApkUpdate(); subscribeNight(); loadTonight();
   if (channel) sb.removeChannel(channel);
   channel = sb.channel("swipes-" + room.id)
     .on("postgres_changes", { event: "*", schema: "public", table: "swipes" }, onRemoteSwipe)
@@ -1413,24 +1413,72 @@ async function initPush() {
     }, 4000);
   }
 }
+// a promise that gives up after ms (so a stuck browser/app call can't leave the button dead)
+const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
+let pushBusy = false;
 async function subscribePush(ask) {
   if (!pushSupported()) return toast(/iPhone|iPad/.test(navigator.userAgent) ? "On iPhone, add Movie Swipe to your Home Screen first" : "Notifications aren't supported here");
+  if (pushBusy) return;
+  pushBusy = true;
+  const btn = $("btn-push");
+  if (ask && btn) { btn.disabled = true; btn.textContent = "Asking…"; }
   try {
+    if (ask && Notification.permission === "denied") throw new Error(inApk() ? "blocked — open Android Settings → Apps → Movie Swipe → Notifications and allow them" : "blocked — allow notifications for this site in your browser settings");
     if (ask && Notification.permission !== "granted") {
-      const p = await Notification.requestPermission();
-      if (p !== "granted") { renderPushState(); return toast("Notifications are blocked — allow them in your browser settings"); }
+      // the Android app answers this via its own permission dialog; an old APK without that piece never answers
+      const p = await withTimeout(Notification.requestPermission(), 45000, inApk() ? "no answer from the app — install the latest Movie Swipe APK, then try again" : "no answer from the browser");
+      if (p !== "granted") throw new Error(p === "denied" ? "blocked — allow them in your settings" : "not allowed");
     }
     swReg = swReg || await navigator.serviceWorker.register("sw.js");
-    await navigator.serviceWorker.ready;
-    const { publicKey } = await fn({ action: "vapid" }, "extras");
+    await withTimeout(navigator.serviceWorker.ready, 15000, "service worker didn't start — reload and try again");
+    const { publicKey } = await withTimeout(fn({ action: "vapid" }, "extras"), 15000, "server didn't answer");
     let sub = await swReg.pushManager.getSubscription();
-    if (!sub) sub = await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+    if (!sub) sub = await withTimeout(swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) }), 20000, "push service didn't answer");
     const j = sub.toJSON();
     const { error } = await sb.from("push_subs").upsert({ endpoint: j.endpoint, user_id: S.user.id, keys: j.keys });
     if (error) throw error;
     if (ask) toast("🔔 Notifications on");
-  } catch (e) { console.warn("push", e); if (ask) toast("Couldn't turn on notifications: " + (e.message || e)); }
+  } catch (e) { console.warn("push", e); if (ask) toast("Couldn't turn on notifications: " + (e.message || e), 5000); }
+  finally {
+    pushBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = "Turn on notifications"; }
+  }
   renderPushState();
+}
+// running inside the installed Android app (Trusted Web Activity)
+const inApk = () => document.referrer.startsWith("android-app://") || store.get("inApk") === "1";
+if (document.referrer.startsWith("android-app://")) store.set("inApk", "1");
+{ // the app opens the site with ?apk=<build number>; remember it, then tidy the address
+  const u = new URL(location.href), v = u.searchParams.get("apk");
+  if (v) { store.set("inApk", "1"); store.set("apkVer", v); u.searchParams.delete("apk"); history.replaceState(history.state, "", u.pathname + u.search + u.hash); }
+}
+
+// ---------- Android app update pop-up ----------
+// The GitHub Action names each release "Movie Swipe APK 1.0.<build>". If it's newer than this app, offer the update.
+const APK_URL = "https://github.com/Aakash10867/movie-swipe/releases/download/apk-latest/MovieSwipe.apk";
+let apkChecked = false;
+async function checkApkUpdate() {
+  if (apkChecked || !inApk()) return;
+  apkChecked = true;
+  try {
+    const r = await fetch("https://api.github.com/repos/Aakash10867/movie-swipe/releases/tags/apk-latest", { cache: "no-store" });
+    if (!r.ok) return;
+    const latest = +(((await r.json()).name || "").match(/1\.0\.(\d+)/)?.[1] || 0);
+    const cur = +(store.get("apkVer") || 0); // 0 = an older app from before in-app updates
+    if (!latest || latest <= cur || Date.now() < +(store.get("apkSkipUntil") || 0)) return;
+    const show = () => {
+      if (!$("sheet").classList.contains("hidden")) return setTimeout(show, 3000); // wait for any open sheet
+      openSheet(`<h3>⬆️ Update Movie Swipe</h3><div class="ov">A new version of the app is ready${cur ? "" : " — after this one, updates install right from here"}.</div>
+        <button class="btn btn-red" id="apk-yes">Update now</button><button class="btn btn-ghost" id="apk-no">Later</button>`);
+      $("apk-yes").onclick = () => {
+        closeSheet();
+        if (cur) location.href = "intent://update#Intent;scheme=movieswipe;package=io.github.aakash10867.movieswipe;end";
+        else { toast("Downloading… tap the file when it finishes, then Update", 6000); location.href = APK_URL; }
+      };
+      $("apk-no").onclick = () => { store.set("apkSkipUntil", String(Date.now() + 864e5)); closeSheet(); }; // ask again tomorrow
+    };
+    setTimeout(show, 2500);
+  } catch (e) { console.warn("apk update", e); }
 }
 async function renderPushState() {
   if (!$("btn-push")) return;
