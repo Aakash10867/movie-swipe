@@ -529,7 +529,7 @@ $("deck").addEventListener("click", (e) => {
 
 // ---------- category switch transition ----------
 // chip responds instantly (sliding pill + haptic), old deck slides out, new deck deals in from the other side;
-// if the new cards take >300 ms, a skeleton stack deals in first. A short label confirms where you are.
+// if the new cards take >300 ms, a skeleton stack deals in first.
 const RM = matchMedia("(prefers-reduced-motion: reduce)");
 const cardBase = (el) => el.classList.contains("back") ? " scale(.95) translateY(10px)" : "";
 function startDeckSwitch(dir, label) {
@@ -552,17 +552,12 @@ function showDeckSkeleton(sw) {
 }
 function dealIn(d, dir, label) {
   [...d.children].forEach((el, i) => {
-    if (el.classList.contains("deck-label")) return;
     const b = cardBase(el);
     const from = RM.matches ? { opacity: 0 } : dir ? { transform: `translateX(${dir * 55}%)${b} rotate(${dir * 5}deg)`, opacity: 0 }
       : { transform: `translateY(28px)${b} scale(.97)`, opacity: 0 };
     el.animate([from, RM.matches ? { opacity: 1 } : { transform: b || "none", opacity: 1 }],
       { duration: RM.matches ? 150 : 270, delay: RM.matches ? 0 : i * 55, easing: "cubic-bezier(.2,.8,.2,1)", fill: "backwards" });
   });
-  if (label) {
-    const l = document.createElement("div"); l.className = "deck-label"; l.textContent = label;
-    d.appendChild(l); l.addEventListener("animationend", () => l.remove());
-  }
 }
 function moveChipPill(animate) {
   const row = $("mood-chips"); if (!row) return;

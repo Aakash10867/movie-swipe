@@ -233,15 +233,11 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .tonight-b { background: linear-gradient(135deg, #f5c518, #ff8a00); color: #000; top: auto; bottom: calc(env(safe-area-inset-bottom) + 70px); }
 .toast .undo { margin-left: 10px; background: #000; color: #fff; border: 0; border-radius: 999px; padding: 3px 10px; font-weight: 700; }
 
-/* category switch: sliding chip pill + "you're here" label */
+/* category switch: sliding chip pill */
 #mood-chips { position: relative; }
 #mood-chips button { position: relative; z-index: 1; transition: color .2s; }
 #mood-chips .chip-pill { position: absolute; left: 0; top: 0; z-index: 0; border-radius: 999px; background: var(--text); pointer-events: none; opacity: 0;
   transition: transform .3s cubic-bezier(.3,.9,.3,1), width .3s cubic-bezier(.3,.9,.3,1); }
 #mood-chips.has-pill .chip-pill { opacity: 1; }
 #mood-chips.has-pill button.on { background: transparent; }
-.deck-label { position: absolute; top: 14px; left: 50%; z-index: 5; pointer-events: none; white-space: nowrap; background: rgba(14,14,16,.78);
-  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,.18); color: #fff; font-weight: 700; font-size: 14px;
-  padding: 7px 14px; border-radius: 999px; animation: decklabel 1.4s ease forwards; }
-@keyframes decklabel { 0% { opacity: 0; transform: translate(-50%, -8px) scale(.92); } 15%, 70% { opacity: 1; transform: translate(-50%, 0) scale(1); } 100% { opacity: 0; transform: translate(-50%, -6px); } }
-@media (prefers-reduced-motion: reduce) { .deck-label { animation-duration: 1.2s; } #mood-chips .chip-pill { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #mood-chips .chip-pill { transition: none; } }
