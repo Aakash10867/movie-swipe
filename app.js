@@ -363,18 +363,20 @@ async function saveSwipe(t, status, liked) {
   const { error } = await sb.from("swipes").upsert(row);
   if (error) toast("Save failed: " + error.message);
   tasteCache.clear();
-  if (status === "want" || status === "maybe") {
-    const g = groupTier(t);
-    if (g?.tier === "perfect") matchPop(t, "perfect");
-    else if (g?.tier === "good") matchPop(t, "good");
-  }
+  // a "seen it" waits for the 👍/👎 answer (or Skip) before deciding
+  if (status === "want" || status === "maybe" || (status === "watched" && liked === true)) checkPop(t);
   updateBadge();
 }
 
+function checkPop(t) {
+  const g = groupTier(t);
+  if (g?.tier === "perfect") matchPop(t, "perfect");
+  else if (g?.tier === "good") matchPop(t, "good");
+}
 function askLiked(t) {
   sheet(`<div class="sh-head"><img src="${poster(t.poster_path, "w185")}"><div><h3>${esc(t.title)}</h3><div class="muted">Did you like it?</div></div></div>
     <div class="opts"><button class="btn btn-dark" data-l="1">👍 Liked it</button><button class="btn btn-dark" data-l="0">👎 Didn't</button></div>
-    <button class="btn btn-ghost" data-l="">Skip</button>`, (v) => { if (v !== "") saveSwipe(t, "watched", v === "1"); });
+    <button class="btn btn-ghost" data-l="">Skip</button>`, (v) => { if (v !== "") saveSwipe(t, "watched", v === "1"); else checkPop(t); });
 }
 
 function sheet(html, onPick) {
@@ -397,6 +399,7 @@ async function onRemoteSwipe(p) {
   tasteCache.clear();
   let t = S.titles.get(s.title_id);
   if (!t) { const { data } = await sb.from("titles").select("*").eq("id", s.title_id).single(); t = data; if (t) S.titles.set(t.id, t); }
+  if (t && s.status === "watched" && s.liked == null) { setTimeout(() => { tasteCache.clear(); checkPop(t); updateBadge(); }, 20000); return updateBadge(); }
   const g = t && groupTier(t);
   if (g?.tier === "perfect") matchPop(t, "perfect");
   else if (g?.tier === "good") matchPop(t, "good");
