@@ -41,7 +41,24 @@ const promptsFor = (mood, label) => {
 
 // One socket = one "session" with its own gain node. Edge functions can't hold a socket for long, so every
 // ROLL ms a fresh session starts in the background and crossfades in once its first audio is buffered.
-const ROLL = 110_000, FADE = 2.5, VOL = 0.22;
+const ROLL = 110_000, FADE = 2.5, VOL = 1;
+// master chain: sessions → compressor (evens out quiet/loud passages) → makeup gain (louder overall) → speakers
+let master = null;
+function out() {
+  if (master) return master.input;
+  const a = ac(), comp = a.createDynamicsCompressor(), gain = a.createGain();
+  comp.threshold.value = -24; comp.knee.value = 12; comp.ratio.value = 4; comp.attack.value = 0.01; comp.release.value = 0.25;
+  gain.gain.value = 1.8; comp.connect(gain).connect(a.destination);
+  master = { input: comp, gain };
+  return comp;
+}
+// quieter while Usher is listening/talking, back to full afterwards
+export function duck(on) {
+  if (!master) return;
+  const a = ac(); master.gain.gain.cancelScheduledValues(a.currentTime);
+  master.gain.gain.setValueAtTime(master.gain.gain.value, a.currentTime);
+  master.gain.gain.linearRampToValueAtTime(on ? 0.15 : 1.8, a.currentTime + 0.6);
+}
 let cur = null, mood = null, label = null, wanted = false, onState = () => {}, getUrl = null, rollTimer = null;
 
 export function musicOn() { return wanted; }
@@ -52,7 +69,7 @@ function config(m) {
 
 function open(isRoll) {
   const a = ac(), s = { gain: a.createGain(), next: 0, playing: false, ws: null };
-  s.gain.gain.value = 0; s.gain.connect(a.destination);
+  s.gain.gain.value = 0; s.gain.connect(out());
   s.ws = new WebSocket(getUrl());
   s.ws.onopen = () => s.ws.send(JSON.stringify({ setup: {} }));
   s.ws.onmessage = async (ev) => {

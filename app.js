@@ -895,14 +895,14 @@ $("snd-jingle").checked = store.get("jingle") !== "0";
 $("snd-jingle").onchange = (e) => { store.set("jingle", e.target.checked ? "1" : "0"); if (e.target.checked) sound().then((m) => m.jingle()); };
 $("btn-music").onclick = async () => {
   const m = await sound(), b = $("btn-music");
-  if (S.music) { S.music = false; return m.stopMusic(); }
-  S.music = true;
+  if (S.music) { S.music = false; store.set("music", "0"); return m.stopMusic(); }
+  S.music = true; store.set("music", "1");
   S.musicJwt = (await sb.auth.getSession()).data.session?.access_token || "";
   m.startMusic(() => `${SUPABASE_URL.replace(/^http/, "ws")}/functions/v1/music?jwt=${encodeURIComponent(S.musicJwt)}&apikey=${SUPABASE_KEY}`,
     S.mood, moodLabel(S.mood), (st, why) => {
       b.classList.toggle("on", st === "playing" || st === "loading"); b.classList.toggle("loading", st === "loading");
       b.textContent = st === "off" || st === "error" ? "🔈" : "🔊";
-      if (st === "error") { S.music = false; toast("Mood music isn't available right now" + (why ? ` (${why})` : "")); }
+      if (st === "error") { S.music = false; S.musicAuto = false; toast("Mood music isn't available right now" + (why ? ` (${why})` : "")); }
     });
 };
 
@@ -1228,6 +1228,7 @@ function setUState(s) {
 }
 
 async function startUsher(mode) {
+  if (S.music) sound().then((m) => m.duck(true));
   U.mode = mode; U.lines = []; U.shown = []; U.short = new Set(); U.votes = new Map(); U.joiners = new Map(); U.proposal = null; U.muted = false;
   $("u-mute").textContent = "🔇 Mute";
   uShow("u-live"); setUState("connecting"); renderUCards(); renderShort(); renderPeople2();
@@ -1253,6 +1254,7 @@ async function startUsher(mode) {
 }
 
 function usherEnded(reason, resetsAt) {
+  if (S.music) sound().then((m) => m.duck(false));
   const msg = {
     limit: `You've used your Usher talks for now${resetsAt ? " — back at " + new Date(resetsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}.`,
     busy: "Usher is busy with other people right now — try again in a minute.",
@@ -1266,7 +1268,14 @@ function usherEnded(reason, resetsAt) {
   setUState("ended");
   setTimeout(() => { if (!U.talk) $("usher").classList.add("hidden"); }, msg ? 1500 : 300);
 }
+// mood music is on by default, but phones only allow sound after a tap: start it on the first tap in a room
+S.musicAuto = store.get("music") !== "0";
+document.addEventListener("pointerdown", (e) => {
+  if (!S.musicAuto || S.music || !S.room || e.target.closest("#btn-music")) return;
+  S.musicAuto = false; $("btn-music").onclick();
+}, true);
 function closeUsher() {
+  if (S.music) sound().then((m) => m.duck(false));
   if (U.joinedHost) return leaveNight();
   try { U.talk?.stop(); } catch {}
   U.talk = null; endNightHost();
