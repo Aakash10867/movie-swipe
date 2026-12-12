@@ -1228,7 +1228,7 @@ function setUState(s) {
 }
 
 async function startUsher(mode) {
-  if (S.music) sound().then((m) => m.duck(true));
+  if (S.music) { S.music = false; S.musicPaused = true; sound().then((m) => m.stopMusic()); } // pause mood music while Usher is on
   U.mode = mode; U.lines = []; U.shown = []; U.short = new Set(); U.votes = new Map(); U.joiners = new Map(); U.proposal = null; U.muted = false;
   $("u-mute").textContent = "🔇 Mute";
   uShow("u-live"); setUState("connecting"); renderUCards(); renderShort(); renderPeople2();
@@ -1254,7 +1254,7 @@ async function startUsher(mode) {
 }
 
 function usherEnded(reason, resetsAt) {
-  if (S.music) sound().then((m) => m.duck(false));
+  if (S.musicPaused) { S.musicPaused = false; $("btn-music").onclick(); } // resume after Usher
   const msg = {
     limit: `You've used your Usher talks for now${resetsAt ? " — back at " + new Date(resetsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}.`,
     busy: "Usher is busy with other people right now — try again in a minute.",
@@ -1275,7 +1275,7 @@ document.addEventListener("pointerdown", (e) => {
   S.musicAuto = false; $("btn-music").onclick();
 }, true);
 function closeUsher() {
-  if (S.music) sound().then((m) => m.duck(false));
+  if (S.musicPaused) { S.musicPaused = false; $("btn-music").onclick(); } // resume after Usher
   if (U.joinedHost) return leaveNight();
   try { U.talk?.stop(); } catch {}
   U.talk = null; endNightHost();
