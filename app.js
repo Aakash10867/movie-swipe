@@ -358,3 +358,24 @@ $("media-seg").querySelectorAll("button").forEach((b) => b.onclick = () => {
 // initial
 const { data: { session } } = await sb.auth.getSession();
 if (!session) show("login");
+
+// ---------- install prompt (Android APK / iPhone Add to Home Screen) ----------
+(function installPrompt() {
+  const APK = "https://github.com/Aakash10867/movie-swipe/releases/download/apk-latest/MovieSwipe.apk";
+  if (document.referrer.startsWith("android-app://")) store.set("inApp", "1");
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone || store.get("inApp");
+  if (standalone || store.get("installDismissed")) return;
+  const ua = navigator.userAgent;
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  if (!isIOS && !isAndroid) return;
+  const html = isAndroid
+    ? `<div class="sh-head"><img src="icon-192.png" style="width:64px;border-radius:14px"><div><h3>Get the Movie Swipe app</h3><div class="muted small">Opens full-screen, right from your home screen.</div></div></div>
+       <a class="btn btn-red" style="text-align:center;text-decoration:none" href="${APK}">Download for Android</a>
+       <div class="muted small">After it downloads, tap the file → if asked, allow installing from this source → Install.</div>
+       <button class="btn btn-ghost" data-l="">Not now</button>`
+    : `<div class="sh-head"><img src="icon-192.png" style="width:64px;border-radius:14px"><div><h3>Add Movie Swipe to your Home Screen</h3><div class="muted small">It then opens like an app, full-screen.</div></div></div>
+       <div class="ov">1. Open this page in <b>Safari</b>.<br>2. Tap the <b>Share</b> button <span style="font-size:18px">⬆︎</span> (bottom of the screen, or top-right on iPad).<br>3. Scroll down and tap <b>Add to Home Screen</b>.<br>4. Tap <b>Add</b>. Open Movie Swipe from the new icon.</div>
+       <button class="btn btn-dark" data-l="">Got it</button>`;
+  setTimeout(() => sheet(html, () => store.set("installDismissed", "1")), 1200);
+})();
