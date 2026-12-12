@@ -215,3 +215,14 @@ alter table public.room_deck add column mood_tag uuid references public.room_moo
 
 -- room creator can remove members
 -- (see migration kick_member: security definer, checks rooms.created_by = auth.uid())
+create or replace function public.kick_member(room uuid, member uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from rooms where id = room and created_by = auth.uid()) then
+    raise exception 'Only the room creator can remove members';
+  end if;
+  if member = auth.uid() then raise exception 'You can''t remove yourself'; end if;
+  delete from room_members where room_id = room and user_id = member;
+end $$;
+revoke execute on function public.kick_member(uuid, uuid) from public, anon;
+grant execute on function public.kick_member(uuid, uuid) to authenticated;
