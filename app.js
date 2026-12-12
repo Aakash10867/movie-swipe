@@ -136,9 +136,24 @@ async function openRoom(room) {
 }
 
 function renderMembers() {
+  const iAmCreator = S.room?.created_by === S.user.id;
   $("members").innerHTML = S.members.map((m) =>
-    `<div class="member">${m.avatar ? `<img src="${esc(m.avatar)}" referrerpolicy="no-referrer">` : `<div class="av">${esc(m.name[0])}</div>`}${esc(m.name)}${m.id === S.user.id ? " (you)" : ""}</div>`
+    `<div class="member">${m.avatar ? `<img src="${esc(m.avatar)}" referrerpolicy="no-referrer">` : `<div class="av">${esc(m.name[0])}</div>`}${esc(m.name)}${m.id === S.user.id ? " (you)" : ""}${m.id === S.room?.created_by ? ` <span class="muted small">· creator</span>` : ""}${iAmCreator && m.id !== S.user.id ? `<button class="kick" data-kick="${m.id}" title="Remove from room">✕</button>` : ""}</div>`
   ).join("") + (S.members.length < 2 ? `<div class="muted small">Waiting for your partner — tap Invite.</div>` : "");
+  $("members").querySelectorAll("[data-kick]").forEach((b) => b.onclick = () => kickMember(b.dataset.kick));
+}
+function kickMember(uid) {
+  const m = S.members.find((x) => x.id === uid); if (!m) return;
+  openSheet(`<h3>Remove ${esc(m.name)} from ${esc(S.room.name)}?</h3>
+    <div class="ov">They'll leave this room and stop seeing its cards and matches. Their own swipes stay on their account. They could rejoin only if someone shares the room code again.</div>
+    <button class="btn btn-red" id="kick-yes">Remove</button><button class="btn btn-ghost" id="kick-no">Cancel</button>`);
+  $("kick-no").onclick = closeSheet;
+  $("kick-yes").onclick = async () => {
+    const { error } = await sb.rpc("kick_member", { room: S.room.id, member: uid });
+    if (error) return toast(error.message);
+    closeSheet(); toast(`${m.name} was removed`);
+    openRoom(S.room);
+  };
 }
 function renderRoomList() {
   $("room-list").innerHTML = S.rooms.map((r) =>

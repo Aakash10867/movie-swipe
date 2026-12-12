@@ -148,3 +148,5 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .chips button.addchip { font-size: 18px; padding: 4px 14px; background: linear-gradient(135deg, var(--pink), var(--red)); color: #fff; }
 .chips button.custom { border: 1px dashed #555; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .chips button.custom.on { border-style: solid; }
+
+.member .kick { background: var(--panel2); border: 0; color: #ff6b6b; border-radius: 50%; width: 24px; height: 24px; font-size: 12px; margin-left: 2px; cursor: pointer; }

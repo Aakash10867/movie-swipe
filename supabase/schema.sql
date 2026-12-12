@@ -212,3 +212,6 @@ create policy "members add moods" on public.room_moods for insert with check (pu
 create policy "members update moods" on public.room_moods for update using (public.is_member(room_id));
 create policy "members delete moods" on public.room_moods for delete using (public.is_member(room_id));
 alter table public.room_deck add column mood_tag uuid references public.room_moods on delete set null;
+
+-- room creator can remove members
+-- (see migration kick_member: security definer, checks rooms.created_by = auth.uid())
