@@ -134,7 +134,8 @@ async function loadDeck() {
   for (const d of rows) S.titles.set(d.titles.id, d.titles);
   // partner already wants it → show first
   const pWant = (id) => (S.others.get(id) || []).some((o) => o.status === "want") ? 1 : 0;
-  rows.sort((a, b) => pWant(b.titles.id) - pWant(a.titles.id));
+  const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}");
+  rows.sort((a, b) => pWant(b.titles.id) - pWant(a.titles.id) || (shown[a.titles.id] || 0) - (shown[b.titles.id] || 0));
   S.deck = rows.map((d) => ({ ...d.titles, reason: d.reason }));
   renderDeck();
   if (S.deck.length < 6) refill();
@@ -181,6 +182,7 @@ function renderDeck() {
   const [top, next] = S.deck;
   if (next) { const c = document.createElement("div"); c.className = "card back"; c.style.backgroundImage = `url(${poster(next.poster_path)})`; c.innerHTML = cardHTML(next); d.appendChild(c); }
   const c = document.createElement("div"); c.className = "card"; c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(top);
+  const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"); shown[top.id] = Date.now(); store.set("shown-" + S.user.id, JSON.stringify(shown));
   d.appendChild(c); drag(c, top);
   // preload
   for (const t of S.deck.slice(2, 5)) { const i = new Image(); i.src = poster(t.poster_path); }
@@ -228,8 +230,8 @@ document.querySelectorAll(".act").forEach((b) => b.onclick = () => {
 async function decide(t, status) {
   S.deck.shift(); renderDeck();
   if (S.deck.length < 5) refill();
-  if (status === "watched") return askLiked(t);
   await saveSwipe(t, status, null);
+  if (status === "watched") askLiked(t);
 }
 
 async function saveSwipe(t, status, liked) {
@@ -244,7 +246,7 @@ async function saveSwipe(t, status, liked) {
 function askLiked(t) {
   sheet(`<div class="sh-head"><img src="${poster(t.poster_path, "w185")}"><div><h3>${esc(t.title)}</h3><div class="muted">Did you like it?</div></div></div>
     <div class="opts"><button class="btn btn-dark" data-l="1">👍 Liked it</button><button class="btn btn-dark" data-l="0">👎 Didn't</button></div>
-    <button class="btn btn-ghost" data-l="">Skip</button>`, (v) => saveSwipe(t, "watched", v === "" ? null : v === "1"));
+    <button class="btn btn-ghost" data-l="">Skip</button>`, (v) => { if (v !== "") saveSwipe(t, "watched", v === "1"); });
 }
 
 function sheet(html, onPick) {
@@ -377,5 +379,6 @@ if (!session) show("login");
     : `<div class="sh-head"><img src="icon-192.png" style="width:64px;border-radius:14px"><div><h3>Add Movie Swipe to your Home Screen</h3><div class="muted small">It then opens like an app, full-screen.</div></div></div>
        <div class="ov">1. Open this page in <b>Safari</b>.<br>2. Tap the <b>Share</b> button <span style="font-size:18px">⬆︎</span> (bottom of the screen, or top-right on iPad).<br>3. Scroll down and tap <b>Add to Home Screen</b>.<br>4. Tap <b>Add</b>. Open Movie Swipe from the new icon.</div>
        <button class="btn btn-dark" data-l="">Got it</button>`;
-  setTimeout(() => sheet(html, () => store.set("installDismissed", "1")), 1200);
+  const tryShow = () => $("sheet").classList.contains("hidden") ? sheet(html, () => store.set("installDismissed", "1")) : setTimeout(tryShow, 3000);
+  setTimeout(tryShow, 1200);
 })();
