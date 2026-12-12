@@ -57,7 +57,7 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .card.expanded .shade { background: linear-gradient(to bottom, rgba(14,14,16,.25) 0%, rgba(14,14,16,.92) 30%, #0e0e10 55%); }
 .card.expanded .info { top: 0; overflow-y: auto; padding-top: 38%; touch-action: pan-y; }
 .card.expanded .ov { -webkit-line-clamp: unset; display: block; }
-.card .more { display: none; } .card.expanded .more { display: block; } .card.expanded .pill { visibility: hidden; }
+.card .more { display: none; } .card.expanded .more { display: block; } .card.expanded .pill:not(.trailer) { display: none; }
 .card .more .why { margin-top: 10px; color: #ffd1e2; font-size: 14px; }
 .card .more .prov { margin-top: 8px; color: #ddd; font-size: 13px; }
 .card .more .morelike .tile { width: 96px; }
@@ -241,3 +241,7 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 #mood-chips.has-pill .chip-pill { opacity: 1; }
 #mood-chips.has-pill button.on { background: transparent; }
 @media (prefers-reduced-motion: reduce) { #mood-chips .chip-pill { transition: none; } }
+.card .pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.trailer-box { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000; display: flex; align-items: center; justify-content: center; }
+.trailer-box iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.sheet-body a.btn { text-align: center; text-decoration: none; }

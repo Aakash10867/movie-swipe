@@ -304,6 +304,17 @@ Deno.serve(async (req) => {
       });
     }
 
+    // ---- best YouTube trailer for a title (official trailer > trailer > teaser; English/Hindi/original) ----
+    if (body.action === "trailer") {
+      const media = body.media_type === "tv" ? "tv" : "movie";
+      const r = await tmdb(`/${media}/${Number(body.tmdb_id)}/videos`, { include_video_language: "en,hi,null" });
+      const vids = (r.results ?? []).filter((v: any) => v.site === "YouTube" && v.key);
+      const score = (v: any) => (v.type === "Trailer" ? 4 : v.type === "Teaser" ? 2 : 0) + (v.official ? 2 : 0) + (v.iso_639_1 === "en" ? 1 : 0);
+      vids.sort((a: any, b: any) => score(b) - score(a) || String(b.published_at).localeCompare(String(a.published_at)));
+      const v = vids.find((x: any) => score(x) >= 2) ?? null;
+      return json({ trailer: v ? { key: v.key, name: v.name } : null });
+    }
+
     // ---- cache one title (and optionally add to room deck) ----
     if (body.action === "add") {
       const t = await details(body.media_type === "tv" ? "tv" : "movie", Number(body.tmdb_id));

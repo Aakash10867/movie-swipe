@@ -518,7 +518,7 @@ function cardHTML(t) {
       <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}${t.genres?.length ? `<span>${esc(t.genres.slice(0, 2).join(" · "))}</span>` : ""}</div>
       ${t.overview ? `<div class="ov">${esc(t.overview)}</div>` : ""}
       <div class="more"></div>
-      <div class="card-acts"><button class="pill" data-exp="sim">🔗 More like this</button><button class="info-btn" data-exp="info" aria-label="Details">ⓘ</button></div>
+      <div class="card-acts"><div class="pills"><button class="pill trailer" data-exp="trailer">▶ Trailer</button><button class="pill" data-exp="sim">🔗 More like this</button></div><button class="info-btn" data-exp="info" aria-label="Details">ⓘ</button></div>
     </div>`;
 }
 // tapping "More like this" on a card opens its detail sheet, which lists the closest titles by fingerprint
@@ -529,6 +529,7 @@ $("deck").addEventListener("click", (e) => {
   const b = e.target.closest("[data-exp]"); if (!b) return;
   e.stopPropagation();
   const card = b.closest(".card"), t = S.deck[0]; if (!card || !t) return;
+  if (b.dataset.exp === "trailer") return playTrailer(t);
   const open = card.classList.contains("expanded");
   if (open && b.dataset.exp === "info") { card.classList.remove("expanded"); b.textContent = "ⓘ"; return; }
   card.classList.add("expanded"); card.querySelector(".info-btn").textContent = "✕";
@@ -745,11 +746,29 @@ function askLiked(t) {
     <button class="btn btn-ghost" data-l="">Skip</button>`, (v) => { if (v !== "") saveSwipe(t, "watched", v === "1"); else checkPop(t); });
 }
 
+// ---------- trailers: TMDB's best YouTube video, played in a sheet; YouTube search if TMDB has none ----------
+const trailers = new Map();
+async function trailerFor(t) {
+  if (!trailers.has(t.id)) trailers.set(t.id, fn({ action: "trailer", tmdb_id: t.tmdb_id, media_type: t.media_type }).then((r) => r.trailer).catch(() => { trailers.delete(t.id); return null; }));
+  return trailers.get(t.id);
+}
+async function playTrailer(t) {
+  if (!t) return;
+  const search = `https://www.youtube.com/results?search_query=${encodeURIComponent(`${t.title} ${t.year || ""} ${t.media_type === "tv" ? "series" : ""} trailer`)}`;
+  sheet(`<h3 style="margin:0">▶ ${esc(t.title)} <span class="muted">${t.year || ""}</span></h3><div class="trailer-box"><div class="muted small">Finding the trailer…</div></div>`, () => {});
+  const v = await trailerFor(t);
+  const box = $("sheet-body").querySelector(".trailer-box"); if (!box || $("sheet").classList.contains("hidden")) return;
+  box.outerHTML = v
+    ? `<div class="trailer-box"><iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(v.key)}?autoplay=1&playsinline=1&rel=0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
+       <a class="btn btn-dark" href="https://www.youtube.com/watch?v=${encodeURIComponent(v.key)}" target="_blank" rel="noopener">Open in YouTube ↗</a>`
+    : `<div class="muted small">No trailer listed for this one.</div><a class="btn btn-dark" href="${search}" target="_blank" rel="noopener">Search YouTube ↗</a>`;
+}
+
 function sheet(html, onPick) {
   $("sheet-body").innerHTML = html; $("sheet").classList.remove("hidden");
   $("sheet-body").querySelectorAll("[data-l]").forEach((b) => b.onclick = () => { $("sheet").classList.add("hidden"); onPick(b.dataset.l); });
 }
-$("sheet").onclick = (e) => { if (e.target.id === "sheet") $("sheet").classList.add("hidden"); };
+$("sheet").onclick = (e) => { if (e.target.id === "sheet") { $("sheet").classList.add("hidden"); $("sheet-body").querySelector("iframe")?.remove(); } };
 
 function matchPop(t, kind = "perfect", fromRemote = false) {
   const popped = JSON.parse(store.get("popped") || "{}"); if (popped[t.id] === kind) return;
@@ -858,6 +877,7 @@ function titleSheet(t, opt = {}) {
       ${prov ? `<div class="small muted" style="margin-top:6px">${esc(prov)}</div>` : ""}</div></div>
     ${t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="small" style="margin:6px 0;color:#ffd1e2">✨ ${esc(t.reason)}</div>` : ""}
     <div class="ov">${esc(t.overview)}</div>
+    <button class="btn btn-dark" id="sh-trailer">▶ Watch trailer</button>
     <div id="morelike-wrap" class="hidden"><div class="muted small" style="margin-bottom:6px">🔗 More like this</div><div class="morelike" id="morelike"></div></div>
     <div class="muted small">Move to:</div>
     <div class="opts">
@@ -870,6 +890,7 @@ function titleSheet(t, opt = {}) {
       else await saveSwipe(t, v, null);
       renderLibrary(); renderMatches(); toast("Updated");
     });
+  $("sh-trailer").onclick = () => playTrailer(t);
 }
 
 // ---------- search / add ----------
