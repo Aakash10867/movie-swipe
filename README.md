@@ -10,3 +10,15 @@ Swipe films and series together, see what you both want, and get AI picks that l
 Swipe: → want · ← not interested · ↑ watched (then 👍/👎) · ↓ maybe. Tap a card for the full summary.
 
 Secrets on the edge function: `TMDB_TOKEN`, `GEMINI_API_KEY` (optional `GEMINI_MODEL`).
+
+## Android app
+GitHub Actions builds a Trusted Web Activity APK on every change under `android/` and publishes it to the
+**apk-latest** release: https://github.com/Aakash10867/movie-swipe/releases/tag/apk-latest
+
+To hide the small address bar in the app, create a repo named `aakash10867.github.io` containing
+`.well-known/assetlinks.json` with:
+```json
+[{"relation":["delegate_permission/common.handle_all_urls"],
+  "target":{"namespace":"android_app","package_name":"io.github.aakash10867.movieswipe",
+  "sha256_cert_fingerprints":["F7:E3:1D:D9:B6:E4:E8:94:C7:16:83:8C:98:8A:E3:48:82:E7:7B:BD:94:B8:E2:B8:19:A1:76:3B:21:CC:7C:49"]}}]
+```
