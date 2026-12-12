@@ -527,7 +527,67 @@ $("deck").addEventListener("click", (e) => {
   if (b.dataset.exp === "sim") setTimeout(() => more.querySelector(".morelike")?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 50);
 });
 
+// ---------- category switch transition ----------
+// chip responds instantly (sliding pill + haptic), old deck slides out, new deck deals in from the other side;
+// if the new cards take >300 ms, a skeleton stack deals in first. A short label confirms where you are.
+const RM = matchMedia("(prefers-reduced-motion: reduce)");
+const cardBase = (el) => el.classList.contains("back") ? " scale(.95) translateY(10px)" : "";
+function startDeckSwitch(dir, label) {
+  const d = $("deck"), old = S.sw;
+  if (old) { clearTimeout(old.skel); clearTimeout(old.safety); }
+  const sw = S.sw = { dir, label, ready: false, pending: false };
+  const els = [...d.children];
+  const out = RM.matches || !els.length ? 0 : 160;
+  els.forEach((el) => el.animate(RM.matches ? [{ opacity: 1 }, { opacity: 0 }]
+    : [{ transform: (cardBase(el) || "none"), opacity: 1 }, { transform: `translateX(${-dir * 60}%)${cardBase(el)} rotate(${-dir * 4}deg)`, opacity: 0 }],
+  { duration: out || 100, easing: "ease-in", fill: "forwards" }));
+  setTimeout(() => { if (S.sw !== sw) return; sw.ready = true; if (sw.pending) renderDeck(); }, out);
+  sw.skel = setTimeout(() => { if (S.sw === sw && sw.ready) showDeckSkeleton(sw); }, 300);
+  sw.safety = setTimeout(() => { if (S.sw === sw) { sw.ready = true; renderDeck(); } }, 8000); // never leave a blank/skeleton deck
+}
+function showDeckSkeleton(sw) {
+  const d = $("deck");
+  d.innerHTML = `<div class="card skeleton back"></div><div class="card skeleton"><div class="sk-info"><i></i><i></i><i class="short"></i></div></div>`;
+  S.deckView = "other"; dealIn(d, sw.dir, sw.label); sw.labelShown = true;
+}
+function dealIn(d, dir, label) {
+  [...d.children].forEach((el, i) => {
+    if (el.classList.contains("deck-label")) return;
+    const b = cardBase(el);
+    const from = RM.matches ? { opacity: 0 } : dir ? { transform: `translateX(${dir * 55}%)${b} rotate(${dir * 5}deg)`, opacity: 0 }
+      : { transform: `translateY(28px)${b} scale(.97)`, opacity: 0 };
+    el.animate([from, RM.matches ? { opacity: 1 } : { transform: b || "none", opacity: 1 }],
+      { duration: RM.matches ? 150 : 270, delay: RM.matches ? 0 : i * 55, easing: "cubic-bezier(.2,.8,.2,1)", fill: "backwards" });
+  });
+  if (label) {
+    const l = document.createElement("div"); l.className = "deck-label"; l.textContent = label;
+    d.appendChild(l); l.addEventListener("animationend", () => l.remove());
+  }
+}
+function moveChipPill(animate) {
+  const row = $("mood-chips"); if (!row) return;
+  let pill = row.querySelector(".chip-pill");
+  if (!pill) { pill = document.createElement("span"); pill.className = "chip-pill"; row.prepend(pill); animate = false; }
+  const on = row.querySelector("button.on");
+  if (!on || !on.offsetWidth) { row.classList.remove("has-pill"); return; } // tab hidden: chip keeps its own fill
+  pill.style.transition = animate && !RM.matches ? "" : "none";
+  pill.style.width = on.offsetWidth + "px"; pill.style.height = on.offsetHeight + "px";
+  pill.style.transform = `translate(${on.offsetLeft}px, ${on.offsetTop}px)`;
+  row.classList.add("has-pill");
+  if (pill.style.transition) { void pill.offsetWidth; pill.style.transition = ""; }
+}
+addEventListener("resize", () => moveChipPill(false));
 function renderDeck() {
+  const sw = S.sw;
+  if (sw && !sw.ready) { sw.pending = true; return; } // let the old deck finish leaving first
+  const before = S.deckView;
+  renderDeckNow();
+  const d = $("deck");
+  S.deckView = d.querySelector(".card:not(.skeleton)") ? "cards" : "other";
+  if (sw) { S.sw = null; clearTimeout(sw.skel); clearTimeout(sw.safety); dealIn(d, sw.dir, sw.labelShown ? null : sw.label); }
+  else if (S.deckView === "cards" && before === "other") dealIn(d, 0); // posters arrived after a loading/empty state
+}
+function renderDeckNow() {
   const d = $("deck"); d.innerHTML = "";
   if (S.moodLoading) {
     d.innerHTML = `<div class="empty"><div class="spinner"></div><div>Finding <b>${esc(S.moodLoading)}</b> ${S.media === "movie" ? "films" : "series"} for you…</div><div class="muted small">${S.moodTries ? "Still looking…" : S.mood.startsWith("c:") ? "Usually takes 10–20 seconds" : "A few seconds"}</div>
@@ -566,7 +626,7 @@ function renderDeckCards() {
 function drag(el, t) {
   let sx = 0, sy = 0, dx = 0, dy = 0, down = false, moved = false;
   const stamps = { right: el.querySelector(".stamp.want"), left: el.querySelector(".stamp.no"), up: el.querySelector(".stamp.seen"), down: el.querySelector(".stamp.maybe") };
-  el.addEventListener("pointerdown", (e) => { if (e.target.closest("button") || el.classList.contains("expanded")) return; down = true; moved = false; sx = e.clientX; sy = e.clientY; el.setPointerCapture(e.pointerId); el.style.transition = "none"; });
+  el.addEventListener("pointerdown", (e) => { if (e.target.closest("button") || el.classList.contains("expanded")) return; el.getAnimations().forEach((a) => a.finish()); down = true; moved = false; sx = e.clientX; sy = e.clientY; el.setPointerCapture(e.pointerId); el.style.transition = "none"; });
   el.addEventListener("pointermove", (e) => {
     if (!down) return; dx = e.clientX - sx; dy = e.clientY - sy;
     if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
@@ -819,6 +879,7 @@ async function doSearch() {
 function showTab(name) {
   document.querySelectorAll(".bottom button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
   for (const t of ["swipe", "matches", "library", "room"]) $("tab-" + t).classList.toggle("hidden", t !== name);
+  if (name === "swipe") requestAnimationFrame(() => moveChipPill(false));
   if (name === "matches") renderMatches();
   if (name === "library") renderLibrary();
 }
@@ -833,8 +894,17 @@ function chipsHTML(withAdd) {
     + FIXED_CHIPS;
 }
 function selectMood(mood) {
+  const chips = [...$("mood-chips").querySelectorAll("[data-mood]")];
+  const from = chips.findIndex((x) => x.dataset.mood === S.mood), to = chips.findIndex((x) => x.dataset.mood === mood);
+  const changed = mood !== S.mood;
   S.mood = mood; store.set("mood", mood); S.moodBypass = false; S.moodEmpty = false; S.moodTries = 0;
-  $("mood-chips").querySelectorAll("[data-mood]").forEach((x) => x.classList.toggle("on", x.dataset.mood === mood));
+  chips.forEach((x) => x.classList.toggle("on", x.dataset.mood === mood));
+  if (changed) {
+    if (navigator.vibrate) navigator.vibrate(8);
+    moveChipPill(true);
+    chips[to]?.scrollIntoView({ behavior: RM.matches ? "auto" : "smooth", inline: "center", block: "nearest" });
+    startDeckSwitch(from < 0 || to < 0 ? 0 : Math.sign(to - from), chips[to]?.textContent.trim() || moodLabel(mood));
+  }
   if (S.music) sound().then((m) => m.setMood(mood, moodLabel(mood)));
   if (mood.startsWith("c:")) sb.from("room_moods").update({ last_used_at: new Date().toISOString() }).eq("id", mood.slice(2)).then(() => {});
   loadDeck();
@@ -853,6 +923,7 @@ function renderMoodChips() {
     b.onclick = () => { if (!long) selectMood(b.dataset.mood); };
   });
   row.querySelector("[data-add]").onclick = addCustomMood;
+  requestAnimationFrame(() => moveChipPill(false));
 }
 async function loadCustomMoods() {
   const { data } = await sb.from("room_moods").select("*").eq("room_id", S.room.id).order("last_used_at", { ascending: false });
@@ -905,6 +976,8 @@ function removeCustomMood(id) {
 $("media-seg").querySelectorAll("button").forEach((b) => b.onclick = () => {
   if (S.media === b.dataset.media) return;
   $("media-seg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+  if (navigator.vibrate) navigator.vibrate(8);
+  startDeckSwitch(b.dataset.media === "tv" ? 1 : -1, b.dataset.media === "tv" ? "📺 Series" : "🎬 Films");
   S.media = b.dataset.media; S.refilling = false; loadDeck(); renderMatches(); renderLibrary();
 });
 
