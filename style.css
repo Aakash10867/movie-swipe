@@ -234,7 +234,7 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .toast .undo { margin-left: 10px; background: #000; color: #fff; border: 0; border-radius: 999px; padding: 3px 10px; font-weight: 700; }
 
 /* category switch: sliding chip pill */
-#mood-chips { position: relative; }
+#mood-chips { position: relative; isolation: isolate; } /* pill + chips layer as one unit, so a dragged card covers the row cleanly instead of slicing between them */
 #mood-chips button { position: relative; z-index: 1; transition: color .2s; }
 #mood-chips .chip-pill { position: absolute; left: 0; top: 0; z-index: 0; border-radius: 999px; background: var(--text); pointer-events: none; opacity: 0;
   transition: transform .3s cubic-bezier(.3,.9,.3,1), width .3s cubic-bezier(.3,.9,.3,1); }
