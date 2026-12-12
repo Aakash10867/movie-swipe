@@ -1456,6 +1456,20 @@ if (document.referrer.startsWith("android-app://")) store.set("inApk", "1");
 // ---------- Android app update pop-up ----------
 // The GitHub Action names each release "Movie Swipe APK 1.0.<build>". If it's newer than this app, offer the update.
 const APK_URL = "https://github.com/Aakash10867/movie-swipe/releases/download/apk-latest/MovieSwipe.apk";
+// older apps can't update themselves: hand the APK link to the phone's real browser (Chrome),
+// because inside the app window a download link just disappears
+function oldAppDownload() {
+  const ext = "intent://" + APK_URL.replace(/^https:\/\//, "") + "#Intent;scheme=https;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;end";
+  location.href = ext;
+  setTimeout(() => openSheet(`<h3>⬇️ Downloading in your browser</h3><div class="ov">Chrome should open and download <b>MovieSwipe.apk</b>. When it's done, tap the file (or open it from Downloads) and choose <b>Update</b>.<br><br>Nothing happened? Copy this link into Chrome:</div>
+    <input class="input" readonly value="${APK_URL}" onclick="this.select()">
+    <button class="btn btn-red" id="apk-copy">Copy link</button><button class="btn btn-ghost" id="apk-close">Close</button>`), 800);
+  setTimeout(() => {
+    if (!$("apk-copy")) return;
+    $("apk-copy").onclick = async () => { try { await navigator.clipboard.writeText(APK_URL); toast("Link copied — paste it in Chrome"); } catch { toast("Long-press the link to copy it"); } };
+    $("apk-close").onclick = closeSheet;
+  }, 900);
+}
 let apkChecked = false;
 async function checkApkUpdate() {
   if (apkChecked || !inApk()) return;
@@ -1473,7 +1487,7 @@ async function checkApkUpdate() {
       $("apk-yes").onclick = () => {
         closeSheet();
         if (cur) location.href = "intent://update#Intent;scheme=movieswipe;package=io.github.aakash10867.movieswipe;end";
-        else { toast("Downloading… tap the file when it finishes, then Update", 6000); location.href = APK_URL; }
+        else oldAppDownload();
       };
       $("apk-no").onclick = () => { store.set("apkSkipUntil", String(Date.now() + 864e5)); closeSheet(); }; // ask again tomorrow
     };
