@@ -140,13 +140,8 @@ async function openRoom(room) {
   if (!S.deck.length) renderDeck();
   $("room-title").textContent = room.name; $("room-name2").textContent = room.name;
   $("room-code").textContent = room.code; $("taste").value = room.taste_notes || "";
-  const { data: mem, error: memErr } = await sb.from("room_members").select("user_id").eq("room_id", room.id);
-  if (memErr) toast("Couldn't load room: " + memErr.message, 4000);
-  const ids = (mem || []).map((m) => m.user_id);
-  if (!ids.includes(S.user.id)) ids.push(S.user.id);
-  const { data: profs } = await sb.from("profiles").select("id, name, avatar_url").in("id", ids);
-  S.members = ids.map((id) => { const p = (profs || []).find((x) => x.id === id); return { id, name: p?.name || "Someone", avatar: p?.avatar_url }; });
-  renderMembers(); renderRoomList();
+  await loadMembers(room);
+  renderRoomList();
   const me = S.members.find((m) => m.id === S.user.id);
   $("acct-who").textContent = "Signed in as " + (S.user.email?.endsWith("@users.movie-swipe.app") ? "@" + S.user.email.split("@")[0] : (me?.name || "") + " · " + (S.user.email || ""));
   await Promise.all([loadPrefs(), loadCustomMoods(), loadSwipes()]);
@@ -163,12 +158,101 @@ async function openRoom(room) {
     .subscribe();
 }
 
+async function loadMembers(room = S.room) {
+  const { data: mem, error: memErr } = await sb.from("room_members").select("user_id").eq("room_id", room.id);
+  if (memErr) toast("Couldn't load room: " + memErr.message, 4000);
+  const ids = (mem || []).map((m) => m.user_id);
+  if (!ids.includes(S.user.id)) ids.push(S.user.id);
+  const { data: profs } = await sb.from("profiles").select("id, name, avatar_url").in("id", ids);
+  S.members = ids.map((id) => { const p = (profs || []).find((x) => x.id === id); return { id, name: p?.name || "Someone", avatar: p?.avatar_url }; });
+  renderMembers();
+}
+// someone left / creator changed: re-read the room row and the member list
+async function refreshRoom() {
+  if (!S.room) return;
+  const { data } = await sb.from("rooms").select("*").eq("id", S.room.id).maybeSingle();
+  if (!data) return roomGone(S.room.id, `You're no longer in “${S.room.name}”`);
+  Object.assign(S.room, data);
+  const i = S.rooms.findIndex((r) => r.id === data.id); if (i >= 0) S.rooms[i] = S.room;
+  await loadMembers();
+}
+
 function renderMembers() {
   const iAmCreator = S.room?.created_by === S.user.id;
   $("members").innerHTML = S.members.map((m) =>
     `<div class="member">${m.avatar ? `<img src="${esc(m.avatar)}" referrerpolicy="no-referrer">` : `<div class="av">${esc(m.name[0])}</div>`}${esc(m.name)}${m.id === S.user.id ? " (you)" : ""}${m.id === S.room?.created_by ? ` <span class="muted small">· creator</span>` : ""}${iAmCreator && m.id !== S.user.id ? `<button class="kick" data-kick="${m.id}" title="Remove from room">✕</button>` : ""}</div>`
   ).join("") + (S.members.length < 2 ? `<div class="muted small">Waiting for your partner — tap Invite.</div>` : "");
   $("members").querySelectorAll("[data-kick]").forEach((b) => b.onclick = () => kickMember(b.dataset.kick));
+  $("btn-delroom").classList.toggle("hidden", !iAmCreator);
+  const others = S.members.filter((m) => m.id !== S.user.id);
+  $("leave-note").textContent = !others.length
+    ? "You're the only one here, so leaving deletes this room. Your own swipes and ratings stay on your account."
+    : iAmCreator
+      ? `If you leave, ${heirName()} takes over as the room's creator. Your own swipes and ratings stay on your account.`
+      : "Your own swipes and ratings stay on your account. You can rejoin with the room code.";
+}
+// who takes over if the creator leaves: the longest-standing other member (the server decides; this is just for the message)
+function heirName() { return (S.members.find((m) => m.id !== S.user.id)?.name || "someone else").split(" ")[0]; }
+
+$("btn-leave").onclick = () => {
+  const r = S.room; if (!r) return;
+  const alone = S.members.length < 2, iAmCreator = r.created_by === S.user.id;
+  openSheet(`<h3>Leave ${esc(r.name)}?</h3>
+    <div class="ov">${alone ? "You're the last one here, so the room, its deck, matches and categories will be deleted."
+      : `You'll stop seeing its cards and matches.${iAmCreator ? " The room stays for the others, with someone else as creator." : ""} You can rejoin later with the code <b>${esc(r.code)}</b>.`}
+      Your own swipes and ratings stay on your account.</div>
+    <button class="btn btn-red" id="leave-yes">${alone ? "Leave and delete room" : "Leave room"}</button>
+    <button class="btn btn-ghost" id="leave-no">Cancel</button>`);
+  $("leave-no").onclick = closeSheet;
+  $("leave-yes").onclick = async () => {
+    $("leave-yes").disabled = true;
+    const { data, error } = await sb.rpc("leave_room", { room: r.id });
+    if (error) { $("leave-yes").disabled = false; return toast("Couldn't leave: " + error.message, 4000); }
+    nightChan?.send({ type: "broadcast", event: "room-left", payload: { from: S.user.id } });
+    closeSheet();
+    roomGone(r.id, data?.deleted ? `Left and deleted “${r.name}”` : `You left “${r.name}”`);
+  };
+};
+
+$("btn-delroom").onclick = () => {
+  const r = S.room; if (!r || r.created_by !== S.user.id) return;
+  const others = S.members.filter((m) => m.id !== S.user.id).map((m) => esc(m.name.split(" ")[0]));
+  openSheet(`<h3>Delete ${esc(r.name)}?</h3>
+    <div class="ov">This deletes the room for everyone${others.length ? ` (${others.join(", ")})` : ""}: its deck, matches, watched list, categories and room notes.
+      Everyone's own swipes and ratings stay on their accounts. This can't be undone.</div>
+    <input id="del-room-confirm" class="input" placeholder="Type the room name to confirm" autocomplete="off">
+    <button class="btn btn-red" id="delroom-yes" disabled>Delete room</button>
+    <button class="btn btn-ghost" id="delroom-no">Cancel</button>`);
+  $("delroom-no").onclick = closeSheet;
+  $("del-room-confirm").oninput = (e) => { $("delroom-yes").disabled = e.target.value.trim().toLowerCase() !== r.name.trim().toLowerCase(); };
+  $("delroom-yes").onclick = async () => {
+    $("delroom-yes").disabled = true; $("delroom-yes").textContent = "Deleting…";
+    const { error } = await sb.rpc("delete_room", { room: r.id });
+    if (error) { $("delroom-yes").disabled = false; $("delroom-yes").textContent = "Delete room"; return toast("Couldn't delete: " + error.message, 4000); }
+    nightChan?.send({ type: "broadcast", event: "room-deleted", payload: { from: S.user.id, name: nameOf(S.user.id) } });
+    closeSheet();
+    roomGone(r.id, `Deleted “${r.name}”`);
+  };
+};
+
+// back from the background: catch a leave/kick/delete that happened while this phone wasn't listening
+let lastRoomCheck = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || !S.room || S.previewUser || Date.now() - lastRoomCheck < 30000) return;
+  lastRoomCheck = Date.now(); refreshRoom().catch(() => {});
+});
+
+// this phone is no longer in a room (left, kicked or deleted): drop it and move to another room or the setup screen
+async function roomGone(id, msg) {
+  S.rooms = S.rooms.filter((x) => x.id !== id);
+  if (S.room?.id !== id) { renderRoomList(); return msg && toast(msg, 3500); }
+  if (channel) { sb.removeChannel(channel); channel = null; }
+  if (nightChan) { sb.removeChannel(nightChan); nightChan = null; }
+  store.set("room", null); store.set("snap", null);
+  S.room = null; S.deck = []; S.members = [];
+  if (msg) toast(msg, 3500);
+  await loadRooms();
+  if (S.rooms.length) openRoom(S.rooms[0]); else show("setup");
 }
 function kickMember(uid) {
   const m = S.members.find((x) => x.id === uid); if (!m) return;
@@ -179,6 +263,7 @@ function kickMember(uid) {
   $("kick-yes").onclick = async () => {
     const { error } = await sb.rpc("kick_member", { room: S.room.id, member: uid });
     if (error) return toast(error.message);
+    nightChan?.send({ type: "broadcast", event: "kicked", payload: { from: S.user.id, uid } });
     closeSheet(); toast(`${m.name} was removed`);
     openRoom(S.room);
   };
@@ -1845,6 +1930,7 @@ function nightSend(event, payload) {
 // every phone in the room listens, so a running Movie Night shows up as a banner to join
 function subscribeNight() {
   if (nightChan) sb.removeChannel(nightChan);
+  const room = S.room;
   nightChan = sb.channel(`night-${S.room.id}`, { config: { broadcast: { self: false } } });
   const on = (ev, f) => nightChan.on("broadcast", { event: ev }, ({ payload }) => f(payload || {}));
   // ---- heard by everyone ----
@@ -1882,6 +1968,10 @@ function subscribeNight() {
   });
   on("note", (p) => { if (U.mode === "night" && U.talk && U.joiners.has(p.from)) U.talk.nudge(`(App message: ${p.name} typed: "${String(p.text).slice(0, 80)}")`); });
   on("confirm", (p) => onConfirm(p));
+  // ---- room membership changes ----
+  on("room-deleted", (p) => { closeSheet(); roomGone(room.id, `${(p.name || "The creator").split(" ")[0]} deleted “${room.name}”`); });
+  on("kicked", (p) => { if (p.uid === S.user.id) { closeSheet(); roomGone(room.id, `You were removed from “${room.name}”`); } else refreshRoom(); });
+  on("room-left", () => refreshRoom());
   nightChan.subscribe();
 }
 

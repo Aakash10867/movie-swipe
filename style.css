@@ -24,6 +24,7 @@ h2 { font-size: 20px; margin: 8px 4px 14px; } h3 { margin: 0 0 8px; font-size: 1
 .btn-dark { background: var(--panel2); }
 .btn-light { background: #fff; color: #222; display: flex; gap: 10px; align-items: center; justify-content: center; }
 .btn-light img { width: 20px; }
+.btn-danger { background: none; color: #ff5c7a; border: 1px solid rgba(255,92,122,.55); }
 .btn-ghost { background: none; color: var(--muted); width: 100%; margin: 8px 0 24px; }
 .input { width: 100%; background: var(--panel2); border: 1px solid #33333b; color: var(--text); border-radius: 12px; padding: 12px 14px; font-size: 16px; font-family: inherit; }
 textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
