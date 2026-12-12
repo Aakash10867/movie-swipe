@@ -890,13 +890,15 @@ async function decideForUs(pool) {
 const SOUND_V = Date.now();
 const sound = () => import("./sound.js?v=" + SOUND_V);
 S.music = false;
+sb.auth.onAuthStateChange((_e, session) => { if (session?.access_token) S.musicJwt = session.access_token; }); // rolls reconnect with a fresh token
 $("snd-jingle").checked = store.get("jingle") !== "0";
 $("snd-jingle").onchange = (e) => { store.set("jingle", e.target.checked ? "1" : "0"); if (e.target.checked) sound().then((m) => m.jingle()); };
 $("btn-music").onclick = async () => {
   const m = await sound(), b = $("btn-music");
   if (S.music) { S.music = false; return m.stopMusic(); }
   S.music = true;
-  m.startMusic(() => fn({ action: "music", room_id: S.room.id }, "extras").then((r) => { if (!r?.token) throw new Error(r?.error || "no token"); return r; }),
+  S.musicJwt = (await sb.auth.getSession()).data.session?.access_token || "";
+  m.startMusic(() => `${SUPABASE_URL.replace(/^http/, "ws")}/functions/v1/music?jwt=${encodeURIComponent(S.musicJwt)}&apikey=${SUPABASE_KEY}`,
     S.mood, moodLabel(S.mood), (st, why) => {
       b.classList.toggle("on", st === "playing" || st === "loading"); b.classList.toggle("loading", st === "loading");
       b.textContent = st === "off" || st === "error" ? "🔈" : "🔊";
