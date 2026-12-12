@@ -276,7 +276,7 @@ function cardHTML(t) {
     <div class="info">
       <div class="t">${esc(t.title)}</div>
       <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}<span>${esc((t.genres || []).slice(0, 3).join(" · "))}</span></div>
-      ${t.back ? `<div class="kind">↺ ${{ no: "You passed on this", maybe: "You said Maybe", want: "Still want this?", watched: "Rewatch? You saw this" }[t.back.status]} ${t.back.days} day${t.back.days > 1 ? "s" : ""} ago</div>` : ""}
+      ${t.back ? `<div class="kind">↺ ${{ no: "You passed on this", maybe: "Still keen? You said Maybe", want: "Still want this?", watched: "Rewatch? You saw this" }[t.back.status]} ${t.back.days} day${t.back.days > 1 ? "s" : ""} ago</div>` : ""}
       ${t.source === "different" ? `<div class="kind">🎲 Something different</div>` : t.source === "new" ? `<div class="kind">🆕 New release</div>` : ""}
       ${t.reason ? `<div class="reason">✨ ${esc(t.reason)}</div>` : ""}
       <div class="ov">${esc(t.overview)}</div>
@@ -347,7 +347,7 @@ async function decide(t, status) {
 }
 
 // how long until a swiped title comes back, by answer and how many times it's been given (days; null = never)
-const LADDER = { no: [7, 30, 180, null], maybe: [10, 30, null], want: [60, 90, null], seen: [365, null], disliked: [null] };
+const LADDER = { no: [2, 7, 30, 90, null], maybe: [60, 90, null], want: [60, 90, null], seen: [365, null], disliked: [null] };
 function resurfaceAt(status, liked, rounds) {
   const key = status === "watched" ? (liked === false ? "disliked" : "seen") : status;
   const steps = LADDER[key]; const d = steps[Math.min(rounds, steps.length) - 1];
