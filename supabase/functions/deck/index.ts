@@ -206,11 +206,23 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
     tmdb_id: x.id, media_type: media, year: Number((x.release_date ?? x.first_air_date ?? "").slice(0, 4)) || null,
     original_language: x.original_language, votes: x.vote_count ?? 0, rating: x.vote_average ?? 0,
     genres: (x.genre_ids ?? []).map((i: number) => nameById.get(i)).filter(Boolean), slot,
-    rel: 0.6 * ((x.vote_average ?? 6) / 10) + 0.4 * Math.random(), // quality + serendipity
+    rel: 0.4 * ((x.vote_average ?? 6) / 10) + 0.6 * Math.random(), // light quality nudge, mostly serendipity
   });
+  // Don't always ask TMDB for "most popular": each query draws a different ordering and digs to a random page,
+  // so the pool isn't the same mainstream top-60 every time. Rating sort needs a vote floor to avoid obscure 10/10s.
+  const SORTS = [
+    { sort_by: "popularity.desc" }, { sort_by: "popularity.desc" },
+    { sort_by: "vote_average.desc", "vote_count.gte": 300 },
+    { sort_by: "vote_count.desc" },
+    { sort_by: media === "movie" ? "primary_release_date.desc" : "first_air_date.desc", "vote_count.gte": 100 },
+  ];
   const discover = async (q: Record<string, any>, slot: string) => {
+    const sort = SORTS[Math.floor(Math.random() * SORTS.length)];
+    const base = { include_adult: "false", "vote_count.gte": 50, without_genres: never.join(","), ...sort, ...q };
     try {
-      const d = await tmdb(`/discover/${media}`, { include_adult: "false", sort_by: "popularity.desc", "vote_count.gte": 50, without_genres: never.join(","), page: 1 + Math.floor(Math.random() * 3), ...q });
+      let d = await tmdb(`/discover/${media}`, { ...base, page: 1 + Math.floor(Math.random() * 8) });
+      // asked past the last page? retry on a page that exists
+      if (!d.results?.length && (d.total_pages ?? 0) > 0) d = await tmdb(`/discover/${media}`, { ...base, page: 1 + Math.floor(Math.random() * Math.min(d.total_pages, 8)) });
       return (d.results ?? []).filter((x: any) => x.poster_path && !seen.has(`${media}:${x.id}`)).map((x: any) => toCand(x, slot));
     } catch { return []; }
   };

@@ -361,7 +361,28 @@ function deckScore(t, shown, recent) {
   const seenPenalty = shown[t.id] && !t.back ? -2 : 0;
   const lift = t.back?.both ? 1.5 : !S.swipes.has(t.id) && (S.others.get(t.id) || []).length ? 0.3 : 0;
   const fingerprint = Math.max(-0.3, Math.min(0.3, (S.tasteScores?.get(t.id) || 0) * 1.5)); // closeness to what you liked (More like this fingerprints)
-  return social + mine + mood + variety + explore + calib + myNever + seenPenalty + lift + fingerprint + balance + Math.random() * 1.0;
+  return social + mine + mood + variety + explore + calib + myNever + seenPenalty + lift + fingerprint + balance;
+}
+// Shuffle weighted by score instead of a strict best-first sort (Plackett–Luce sampling via the Gumbel trick).
+// Good matches still tend to come early, but a card's place is a draw, not a ranking:
+// a weaker card can land up front and a strong one can wait, so the deck never reads as a falling straight line.
+// DECK_TEMP sets how loose it is: higher = more shuffle. Big boosts (calibration +3, seen −2) still dominate.
+const DECK_TEMP = 0.7;
+const gumbel = () => -Math.log(-Math.log(Math.random() * 0.999999 + 1e-9));
+function sampleOrder(deck, sc) {
+  const pinned = (t) => t.source === "calibration" && S.swipes.size < 10; // teach-the-app cards always come first
+  const key = new Map(deck.map((t) => [t.id, sc.get(t.id) / DECK_TEMP + gumbel() + (pinned(t) ? 100 : 0)]));
+  deck.sort((a, b) => key.get(b.id) - key.get(a.id));
+}
+// With two people, the partner's votes dominate the score, so their wants would bunch up at the top.
+// Space them out: at most one already-voted-by-someone card in any three in a row.
+function spaceVoted(deck) {
+  const voted = (t) => !S.swipes.has(t.id) && (S.others.get(t.id) || []).length > 0;
+  for (let i = 1; i < Math.min(deck.length, 40); i++) {
+    if (!voted(deck[i]) || !deck.slice(Math.max(0, i - 2), i).some(voted)) continue;
+    const j = deck.findIndex((t, k) => k > i && !voted(t));
+    if (j > 0) deck.splice(i, 0, deck.splice(j, 1)[0]);
+  }
 }
 
 // room target mix (from everyone's positive swipes + stated prefs) and the mix of the last 20 cards you were shown
@@ -423,7 +444,8 @@ async function loadDeck() {
   computeMix(shown);
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
   const pin = S.pinTop; S.pinTop = null;
-  S.deck.sort((a, b) => sc.get(b.id) - sc.get(a.id));
+  sampleOrder(S.deck, sc);
+  spaceVoted(S.deck);
   spreadOut(S.deck);
   if (pin) { const i = S.deck.findIndex((t) => t.id === pin); if (i > 0) S.deck.unshift(S.deck.splice(i, 1)[0]); }
   for (let i = 5; i < S.deck.length - 1; i += 6) {
