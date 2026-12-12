@@ -79,8 +79,12 @@ async function openRoom(room) {
   show("main");
   $("room-title").textContent = room.name; $("room-name2").textContent = room.name;
   $("room-code").textContent = room.code; $("taste").value = room.taste_notes || "";
-  const { data: mem } = await sb.from("room_members").select("user_id, profiles(name, avatar_url)").eq("room_id", room.id);
-  S.members = (mem || []).map((m) => ({ id: m.user_id, name: m.profiles?.name || "Someone", avatar: m.profiles?.avatar_url }));
+  const { data: mem, error: memErr } = await sb.from("room_members").select("user_id").eq("room_id", room.id);
+  if (memErr) toast("Couldn't load room: " + memErr.message, 4000);
+  const ids = (mem || []).map((m) => m.user_id);
+  if (!ids.includes(S.user.id)) ids.push(S.user.id);
+  const { data: profs } = await sb.from("profiles").select("id, name, avatar_url").in("id", ids);
+  S.members = ids.map((id) => { const p = (profs || []).find((x) => x.id === id); return { id, name: p?.name || "Someone", avatar: p?.avatar_url }; });
   renderMembers(); renderRoomList();
   await loadSwipes();
   await loadDeck();
@@ -116,7 +120,8 @@ $("btn-refill").onclick = () => { refill(true); toast("Asking for fresh picks…
 // ---------- data ----------
 async function loadSwipes() {
   const ids = S.members.map((m) => m.id);
-  const { data } = await sb.from("swipes").select("*, titles(*)").in("user_id", ids);
+  const { data, error } = await sb.from("swipes").select("*, titles(*)").in("user_id", ids);
+  if (error) toast("Couldn't load your swipes: " + error.message, 4000);
   S.swipes.clear(); S.others.clear(); S.titles = S.titles || new Map();
   for (const s of data || []) {
     if (s.titles) S.titles.set(s.title_id, s.titles);

@@ -127,8 +127,10 @@ Deno.serve(async (req) => {
       if (!isMem) return json({ error: "not a member" }, 403);
 
       const { data: room } = await admin.from("rooms").select("taste_notes").eq("id", roomId).single();
-      const { data: members } = await admin.from("room_members").select("user_id, profiles(name)").eq("room_id", roomId);
-      const ids = (members ?? []).map((m: any) => m.user_id);
+      const { data: mrows } = await admin.from("room_members").select("user_id").eq("room_id", roomId);
+      const ids = (mrows ?? []).map((m: any) => m.user_id);
+      const { data: profs } = await admin.from("profiles").select("id,name").in("id", ids);
+      const members = ids.map((id: string) => ({ user_id: id, profiles: { name: (profs ?? []).find((p: any) => p.id === id)?.name } }));
       const { data: swipes } = await admin.from("swipes")
         .select("user_id,status,liked,titles(title,year,media_type)").in("user_id", ids)
         .order("updated_at", { ascending: false }).limit(400);
