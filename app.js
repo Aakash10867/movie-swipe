@@ -298,21 +298,31 @@ function signal(uid, t) {
   if (s.status === "no") return { veto: true, voted: true };
   if (s.status === "want") return { v: daysAgo(s.updated_at) > 45 ? 1 : 2, want: true, voted: true };
   if (s.status === "maybe") return { v: 1, voted: true };
-  return { v: s.liked === false ? -1 : s.liked ? 0.5 : 0.3, watched: true, voted: true };
+  return { v: s.liked === false ? -1 : s.liked ? 0.5 : 0.3, watched: true, liked: s.liked, voted: true };
 }
 // group verdict: tier + score (average blended with the least-happy person)
+//   perfect  everyone strong (♥, or watched 👍), at least one hasn't seen it     → full pop-up + jingle
+//   good     everyone voted, nobody negative, at least one strong               → banner
+//   maybe    everyone voted, all lukewarm (? or watched-unrated)               → dot; comes back as "You both said maybe"
+//   rewatch  everyone has watched and liked it                                  → "Rewatch together" shelf
+//   vote     I've voted, someone hasn't yet (never shown before I vote: votes stay blind)
+const MATCHED = new Set(["perfect", "good", "maybe"]);
 function groupTier(t) {
   if (S.members.length < 2) return null;
   const sig = S.members.map((m) => signal(m.id, t));
-  if (sig.some((x) => x.veto)) return null;
+  if (sig.some((x) => x.veto || (x.voted && x.v < 0))) return null;
   const vals = sig.map((x) => x.v), mean = vals.reduce((a, b) => a + b, 0) / vals.length;
   const score = 0.7 * mean + 0.3 * Math.min(...vals);
-  const wants = sig.filter((x) => x.want).length, unvoted = sig.filter((x) => !x.voted);
-  if (sig.every((x) => x.watched)) return null;
-  if (wants === sig.length) return { tier: "perfect", score: score + 10 };
-  // everyone has voted and nobody is negative (♥, ?, watched 👍 or watched unrated all count) → full match
-  if (!unvoted.length && sig.every((x) => x.v >= 0) && sig.some((x) => !x.watched)) return { tier: "good", score: score + 5 };
-  if (wants >= 1 && unvoted.length && unvoted.every((x) => x.v >= -0.1)) return { tier: "vote", score, waiting: S.members.filter((m, i) => !sig[i].voted).map((m) => m.id) };
+  const strong = (x) => x.want || x.liked === true, unvoted = sig.filter((x) => !x.voted);
+  if (!unvoted.length) {
+    if (sig.every((x) => x.watched)) return sig.every((x) => x.liked === true) ? { tier: "rewatch", score } : null;
+    if (sig.every(strong)) return { tier: "perfect", score: score + 10 };
+    if (sig.some(strong)) return { tier: "good", score: score + 5 };
+    return { tier: "maybe", score: score + 2 };
+  }
+  const meIdx = S.members.findIndex((m) => m.id === S.user.id);
+  if (meIdx < 0 || !sig[meIdx].voted) return null;
+  if (sig.some(strong) && unvoted.every((x) => x.v >= -0.1)) return { tier: "vote", score, waiting: S.members.filter((m, i) => !sig[i].voted).map((m) => m.id) };
   return null;
 }
 // genres watched in the last week get pushed down (variety guard)
@@ -337,8 +347,9 @@ function deckScore(t, shown, recent) {
   const calib = t.source === "calibration" ? (S.swipes.size < 10 ? 3 : 0) : 0;
   const myNever = neverVeto(S.user.id, t) ? -1.2 : 0;
   const seenPenalty = shown[t.id] && !t.back ? -2 : 0;
+  const lift = t.back?.both ? 1.5 : !S.swipes.has(t.id) && (S.others.get(t.id) || []).length ? 0.3 : 0;
   const fingerprint = Math.max(-0.3, Math.min(0.3, (S.tasteScores?.get(t.id) || 0) * 1.5)); // closeness to what you liked (More like this fingerprints)
-  return social + mine + mood + variety + explore + calib + myNever + seenPenalty + fingerprint + Math.random() * 1.0;
+  return social + mine + mood + variety + explore + calib + myNever + seenPenalty + lift + fingerprint + Math.random() * 1.0;
 }
 
 async function loadTasteScores(ids) {
@@ -360,7 +371,9 @@ async function loadDeck() {
   S.titles = S.titles || new Map();
   S.deckTags = new Map((data || []).filter((d) => d.mood_tag).map((d) => [d.titles.id, d.mood_tag]));
   const now = Date.now();
-  const due = (id) => { const s = S.swipes.get(id); return s && s.resurface_at && new Date(s.resurface_at).getTime() <= now; };
+  const asked = JSON.parse(store.get("bothMaybe") || "{}");
+  const bothMaybe = (id) => { const s = S.swipes.get(id), t = S.titles.get(id); return s?.status === "maybe" && !asked[id] && daysAgo(s.updated_at) >= 1 && t && groupTier(t)?.tier === "maybe"; };
+  const due = (id) => { const s = S.swipes.get(id); return s && ((s.resurface_at && new Date(s.resurface_at).getTime() <= now) || bothMaybe(id)); };
   const shown0 = JSON.parse(store.get("shown-" + S.user.id) || "{}");
   const rows = (data || []).filter((d) => (!S.swipes.has(d.titles.id) && !(shown0[d.titles.id] && now - shown0[d.titles.id] > 30 * 864e5 && now - new Date(d.added_at).getTime() > 30 * 864e5)) || due(d.titles.id));
   for (const d of rows) S.titles.set(d.titles.id, d.titles);
@@ -372,7 +385,7 @@ async function loadDeck() {
   const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"), recent = recentGenres();
   S.deck = rows.map((d) => {
     const s = S.swipes.get(d.titles.id);
-    const back = s ? { status: s.status, liked: s.liked, days: Math.max(1, Math.round(daysAgo(s.updated_at))) } : null;
+    const back = s ? { status: s.status, liked: s.liked, days: Math.max(1, Math.round(daysAgo(s.updated_at))), both: bothMaybe(d.titles.id) } : null;
     return { ...d.titles, reason: d.reason, source: d.source, back };
   });
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
@@ -433,16 +446,16 @@ function scheduleMoodRetry() {
 
 // ---------- deck UI ----------
 function cardHTML(t) {
-  const partner = (S.others.get(t.id) || []).find((o) => o.status === "want");
+  const waiting = !S.swipes.has(t.id) && (S.others.get(t.id) || []).some((o) => o.user_id !== S.user.id);
   const prov = t.providers?.stream?.length ? "Stream: " + t.providers.stream.slice(0, 3).join(", ") : t.providers?.rent?.length ? "Rent: " + t.providers.rent.slice(0, 2).join(", ") : "";
   const len = t.runtime ? (t.media_type === "movie" ? `${Math.floor(t.runtime / 60)}h ${t.runtime % 60}m` : `${t.runtime}m eps`) : "";
   return `<div class="shade"></div>
-    ${partner ? `<div class="partner">${esc(nameOf(partner.user_id))} wants this ♥</div>` : ""}
+    ${waiting && !t.back ? `<div class="partner">⏳ Waiting on you</div>` : ""}
     <div class="stamp want">WANT</div><div class="stamp no">NOPE</div><div class="stamp seen">SEEN IT</div><div class="stamp maybe">MAYBE</div>
     <div class="info">
       <div class="t">${esc(t.title)}</div>
       <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}<span>${esc((t.genres || []).slice(0, 3).join(" · "))}</span></div>
-      ${t.back ? `<div class="kind">↺ ${{ no: "You passed on this", maybe: "Still keen? You said Maybe", want: "Still want this?", watched: "Rewatch? You saw this" }[t.back.status]} ${t.back.days} day${t.back.days > 1 ? "s" : ""} ago</div>` : ""}
+      ${t.back?.both ? `<div class="kind gold">🤔 You both said maybe — want it now?</div>` : t.back ? `<div class="kind">↺ ${{ no: "You passed on this", maybe: "Still keen? You said Maybe", want: "Still want this?", watched: "Rewatch? You saw this" }[t.back.status]} ${t.back.days} day${t.back.days > 1 ? "s" : ""} ago</div>` : ""}
       ${t.source === "calibration" ? `<div class="kind">🎯 Calibration</div>` : ""}
       ${t.wildcard ? `<div class="kind">🃏 Wildcard</div>` : ""}
       ${t.source === "different" ? `<div class="kind">🎲 Something different</div>` : t.source === "new" ? `<div class="kind">🆕 New release</div>` : ""}
@@ -548,8 +561,10 @@ function resurfaceAt(status, liked, rounds) {
   const steps = LADDER[key]; const d = steps[Math.min(rounds, steps.length) - 1];
   return d == null ? null : new Date(Date.now() + d * 864e5).toISOString();
 }
-async function saveSwipe(t, status, liked) {
+async function saveSwipe(t, status, liked, opts = {}) {
   const prev = S.swipes.get(t.id);
+  const before = groupTier(t)?.tier;
+  if (t.back?.both) { const a = JSON.parse(store.get("bothMaybe") || "{}"); a[t.id] = 1; store.set("bothMaybe", JSON.stringify(a)); }
   // adding a 👍/👎 right after "seen it" is the same decision, not a new round
   const ratingOnly = prev && prev.status === "watched" && status === "watched" && prev.liked == null && liked != null && daysAgo(prev.updated_at) < 1;
   const rounds = ratingOnly ? (prev.rounds || 1) : prev && prev.status === status ? (prev.rounds || 1) + 1 : 1;
@@ -558,15 +573,36 @@ async function saveSwipe(t, status, liked) {
   const { error } = await sb.from("swipes").upsert(row);
   if (error) toast("Save failed: " + error.message);
   tasteCache.clear();
+  // marking a match as watched = "we watched it": no pop-up, everyone else gets asked (politely) to review
+  if (status === "watched" && !opts.review && (opts.together || MATCHED.has(before)) && prev?.status !== "watched") {
+    await sb.from("room_watched").upsert({ room_id: S.room.id, title_id: t.id, marked_by: S.user.id }, { onConflict: "room_id,title_id", ignoreDuplicates: true });
+    notify("rate", "🍿 Watched it?", `${nameOf(S.user.id)} marked ${t.title} as watched. Did you watch it together?`);
+  } else if (status === "watched" && MATCHED.has(before)) { /* a rating on a film we watched: no alert */ }
   // a "seen it" waits for the 👍/👎 answer (or Skip) before deciding
-  if (status === "want" || status === "maybe" || (status === "watched" && liked === true)) checkPop(t);
+  else if (status === "want" || status === "maybe" || (status === "watched" && liked === true)) checkPop(t);
   updateBadge();
+  if (status === "watched" && liked != null) revealRatings(t);
 }
 
 function checkPop(t, fromRemote = false) {
   const g = groupTier(t);
   if (g?.tier === "perfect") matchPop(t, "perfect", fromRemote);
-  else if (g?.tier === "good") matchPop(t, "good", fromRemote);
+  else if (g?.tier === "good") matchBanner(t);
+}
+// 👍 matches: a small tappable banner at the top for 3 s, no sound (Gmail-snackbar style)
+function matchBanner(t) {
+  const popped = JSON.parse(store.get("popped") || "{}"); if (popped[t.id]) return;
+  popped[t.id] = "good"; store.set("popped", JSON.stringify(popped));
+  const b = $("match-banner");
+  b.innerHTML = `${t.poster_path ? `<img src="${poster(t.poster_path, "w92")}">` : ""}<div><b>👍 You're all in</b><span>${esc(t.title)}</span></div>`;
+  b.classList.remove("hidden"); b.onclick = () => { b.classList.add("hidden"); titleSheet(t); };
+  clearTimeout(matchBanner.tm); matchBanner.tm = setTimeout(() => b.classList.add("hidden"), 3200);
+}
+// once everyone has rated a film watched together, show both ratings
+function revealRatings(t) {
+  const all = S.members.map((m) => ({ id: m.id, s: swipeOf(m.id, t.id) }));
+  if (S.members.length < 2 || !all.every((x) => x.s?.status === "watched" && x.s.liked != null)) return;
+  toast(all.map((x) => `${x.id === S.user.id ? "You" : nameOf(x.id)} ${x.s.liked ? "👍" : "👎"}`).join(" · ") + ` — ${t.title}`);
 }
 function askLiked(t) {
   sheet(`<div class="sh-head"><img src="${poster(t.poster_path, "w185")}"><div><h3>${esc(t.title)}</h3><div class="muted">Did you like it?</div></div></div>
@@ -583,7 +619,7 @@ $("sheet").onclick = (e) => { if (e.target.id === "sheet") $("sheet").classList.
 function matchPop(t, kind = "perfect", fromRemote = false) {
   const popped = JSON.parse(store.get("popped") || "{}"); if (popped[t.id] === kind) return;
   popped[t.id] = kind; store.set("popped", JSON.stringify(popped));
-  if (!fromRemote) notify("match", kind === "perfect" ? "💞 New match" : "👍 You're all up for this", `${t.title} — open Movie Swipe to see your matches`);
+  if (!fromRemote && kind === "perfect") notify("match", "💞 New match", `${t.title} — open Movie Swipe to see your matches`);
   document.querySelector(".mp-title").textContent = kind === "perfect" ? "It's a match! 💞" : "You're all up for this 👍";
   $("mp-img").src = poster(t.poster_path, "w342"); $("mp-name").textContent = t.title; $("match-pop").classList.remove("hidden");
   if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
@@ -592,14 +628,16 @@ function matchPop(t, kind = "perfect", fromRemote = false) {
 
 async function onRemoteSwipe(p) {
   const s = p.new; if (!s?.user_id || s.user_id === S.user.id || !S.members.some((m) => m.id === s.user_id)) return;
-  const a = (S.others.get(s.title_id) || []).filter((o) => o.user_id !== s.user_id); a.push(s); S.others.set(s.title_id, a);
-  tasteCache.clear();
   let t = S.titles.get(s.title_id);
   if (!t) { const { data } = await sb.from("titles").select("*").eq("id", s.title_id).single(); t = data; if (t) S.titles.set(t.id, t); }
+  tasteCache.clear();
+  const before = t && groupTier(t)?.tier;
+  const a = (S.others.get(s.title_id) || []).filter((o) => o.user_id !== s.user_id); a.push(s); S.others.set(s.title_id, a);
+  tasteCache.clear(); updateWaiting();
+  // someone marked a match as watched (or rated it): a review, not a new match — no pop-up
+  if (t && s.status === "watched" && MATCHED.has(before)) { if (s.liked != null) revealRatings(t); else setTimeout(pendingRatings, 1500); if (!$("tab-matches").classList.contains("hidden")) renderMatches(); return updateBadge(); }
   if (t && s.status === "watched" && s.liked == null) { setTimeout(() => { tasteCache.clear(); checkPop(t, true); updateBadge(); }, 20000); return updateBadge(); }
-  const g = t && groupTier(t);
-  if (g?.tier === "perfect") matchPop(t, "perfect", true);
-  else if (g?.tier === "good") matchPop(t, "good", true);
+  if (t) checkPop(t, true);
   updateBadge();
 }
 
@@ -607,7 +645,7 @@ async function onRemoteSwipe(p) {
 function tiers() {
   tasteCache.clear();
   const ids = new Set([...S.swipes.keys(), ...S.others.keys()]);
-  const out = { perfect: [], good: [], vote: [] };
+  const out = { perfect: [], good: [], maybe: [], vote: [], rewatch: [] };
   for (const id of ids) {
     const t = S.titles.get(id); if (!t) continue;
     const g = groupTier(t); if (g) out[g.tier].push({ t, ...g });
@@ -616,27 +654,46 @@ function tiers() {
   return out;
 }
 function matchIds() { const x = tiers(); return [...x.perfect, ...x.good].map((m) => m.t.id); }
+// badge: red number = new 💞 matches; grey dot = something quieter is new (👍, 🤔, or a film to review)
 function updateBadge() {
-  const n = matchIds().filter((id) => !S.seenMatches.has(id)).length;
-  $("match-badge").textContent = n; $("match-badge").classList.toggle("hidden", !n);
+  const x = tiers(), fresh = (a) => a.filter((m) => !S.seenMatches.has(m.t.id)).length;
+  const n = fresh(x.perfect), quiet = fresh(x.good) + fresh(x.maybe) + (S.reviews?.length || 0);
+  const b = $("match-badge");
+  b.textContent = n || ""; b.classList.toggle("dot", !n && quiet > 0); b.classList.toggle("hidden", !n && !quiet);
+  updateWaiting();
 }
-function tile(t, tag) {
-  return `<div class="tile" data-id="${esc(t.id)}">${t.poster_path ? `<img loading="lazy" src="${poster(t.poster_path, "w342")}">` : ""}${tag ? `<div class="tag">${tag}</div>` : ""}<div class="cap">${esc(t.title)}</div></div>`;
+// ⏳ waiting on you: someone else has voted (whatever they voted) and you haven't
+function updateWaiting() {
+  let n = 0;
+  for (const [id, arr] of S.others) if (!S.swipes.has(id) && arr.some((o) => o.user_id !== S.user.id) && S.titles.get(id)?.media_type === S.media) n++;
+  const b = $("wait-badge"); b.textContent = n; b.classList.toggle("hidden", !n);
+}
+const MARK = { perfect: "💞", good: "👍", maybe: "🤔", rewatch: "🔁" };
+function tile(t, tag, opt = {}) {
+  return `<div class="tile" data-id="${esc(t.id)}">${t.poster_path ? `<img loading="lazy" src="${poster(t.poster_path, "w342")}">` : ""}${opt.mark ? `<div class="mark">${opt.mark}</div>` : ""}${opt.isNew ? `<div class="newtag">NEW</div>` : ""}${tag ? `<div class="tag">${tag}</div>` : ""}<div class="cap">${esc(t.title)}</div></div>`;
 }
 function renderMatches() {
-  const ids = matchIds(); ids.forEach((id) => S.seenMatches.add(id)); store.set("seenMatches", JSON.stringify([...S.seenMatches])); updateBadge();
   const x = tiers(), only = (a) => a.filter((m) => m.t.media_type === S.media);
-  const sec = (title, sub, arr, tag) => arr.length ? `<div class="sec"><b>${title}</b> <span class="muted small">${sub}</span></div>${arr.map((m) => tile(m.t, tag(m))).join("")}` : "";
-  const html = sec("💞 Perfect", "everyone wants it", only(x.perfect), () => "")
-    + sec("👍 Good", "everyone's in — ♥ or ?, nobody against", only(x.good), () => "")
-    + sec("❓ Needs a vote", "someone wants it, waiting on others", only(x.vote), (m) => "waiting: " + m.waiting.map((u) => esc(nameOf(u))).join(", "));
+  const all = [...x.perfect, ...x.good, ...x.maybe];
+  const isNew = new Set(all.filter((m) => !S.seenMatches.has(m.t.id)).map((m) => m.t.id));
+  all.forEach((m) => S.seenMatches.add(m.t.id)); store.set("seenMatches", JSON.stringify([...S.seenMatches]));
+  const T = (m) => tile(m.t, "", { mark: MARK[m.tier], isNew: isNew.has(m.t.id) });
+  const sec = (title, sub, arr, fn) => arr.length ? `<div class="sec"><b>${title}</b> <span class="muted small">${sub}</span></div>${arr.map(fn).join("")}` : "";
+  const fresh = only(all).filter((m) => isNew.has(m.t.id));
+  $("new-strip").innerHTML = fresh.length ? `<div class="muted small" style="margin:12px 0 6px">✨ New since last time</div><div class="morelike">${fresh.map((m) => tile(m.t, "", { mark: MARK[m.tier] })).join("")}</div>` : "";
+  const html = sec("💞 Perfect", "everyone wants it", only(x.perfect), T)
+    + sec("👍 Good", "everyone's in, nobody against", only(x.good), T)
+    + sec("🤔 Both maybe", "nobody's against — nobody's sure", only(x.maybe), T)
+    + sec("⏳ Waiting on others", "you voted, they haven't yet", only(x.vote), (m) => tile(m.t, "waiting: " + m.waiting.map((u) => esc(nameOf(u))).join(", ")))
+    + sec("🔁 Rewatch together", "you've all seen it and liked it", only(x.rewatch), (m) => tile(m.t, "", { mark: "🔁" }));
   $("matches").innerHTML = html || `<div class="none">No matches yet.<br>When the room agrees on a ${S.media === "movie" ? "film" : "series"}, it shows up here.</div>`;
-  bindTiles($("matches"));
+  bindTiles($("matches")); bindTiles($("new-strip"));
+  renderReviews(); updateBadge();
 }
 function renderLibrary() {
   const f = { want: (s) => s.status === "want", maybe: (s) => s.status === "maybe", liked: (s) => s.status === "watched" && s.liked !== false, disliked: (s) => s.status === "watched" && s.liked === false, no: (s) => s.status === "no" }[S.lib];
   const list = [...S.swipes.values()].filter(f).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map((s) => S.titles.get(s.title_id)).filter((t) => t && t.media_type === S.media);
-  const ptag = (id) => { const o = (S.others.get(id) || [])[0]; return o ? { want: "♥", maybe: "?", no: "✕", watched: o.liked === false ? "👎" : "👁" }[o.status] + " " + esc(nameOf(o.user_id)) : ""; };
+  const ptag = (id) => { const me = S.swipes.get(id); if (me?.status === "watched" && me.liked == null) return ""; const o = (S.others.get(id) || [])[0]; return o ? { want: "♥", maybe: "?", no: "✕", watched: o.liked === false ? "👎" : "👁" }[o.status] + " " + esc(nameOf(o.user_id)) : ""; };
   $("library").innerHTML = list.length ? list.map((t) => tile(t, ptag(t.id))).join("") : `<div class="none">Nothing here yet.</div>`;
   bindTiles($("library"));
 }
@@ -657,7 +714,8 @@ function titleSheet(t) {
   if (!t) return;
   setTimeout(() => loadMoreLike(t), 0);
   const mine = S.swipes.get(t.id);
-  const others = (S.others.get(t.id) || []).map((o) => `${esc(nameOf(o.user_id))}: ${o.status === "watched" ? (o.liked === false ? "watched 👎" : "watched 👍") : o.status}`).join(" · ");
+  const blind = !mine || (mine.status === "watched" && mine.liked == null);
+  const others = blind ? "" : (S.others.get(t.id) || []).map((o) => `${esc(nameOf(o.user_id))}: ${o.status === "watched" ? (o.liked === false ? "watched 👎" : "watched 👍") : o.status}`).join(" · ");
   const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
   sheet(`<div class="sh-head"><img src="${poster(t.poster_path, "w185")}"><div><h3>${esc(t.title)} <span class="muted">${t.year || ""}</span></h3>
       <div class="muted small">${t.rating ? "★ " + t.rating + " · " : ""}${esc((t.genres || []).join(", "))}</div>
@@ -952,29 +1010,49 @@ function duel(contenders, round = 1) {
 }
 
 async function markWatchedTogether(t) {
-  const { error } = await sb.from("room_watched").upsert({ room_id: S.room.id, title_id: t.id, marked_by: S.user.id }, { onConflict: "room_id,title_id", ignoreDuplicates: true });
-  if (error) return toast(error.message);
   closeSheet();
-  notify("rate", "🍿 Watched together", `${nameOf(S.user.id)} marked ${t.title} as watched — rate it`);
-  await saveSwipe(t, "watched", null);
+  await saveSwipe(t, "watched", null, { together: true });
   askLiked(t);
   renderMatches();
 }
 
-// after a room watch, everyone else gets asked to rate it next time they open the app
+// ---------- reviews: someone marked a match as watched → everyone else is asked, gently, on the Matches tab ----------
+// Yes, together → 👍/👎.  Not yet → nothing changes (normal rules).  Later → asked once more the next day, then dropped.
 async function pendingRatings() {
-  const { data } = await sb.from("room_watched").select("title_id, marked_by, titles(*)").eq("room_id", S.room.id).order("watched_at", { ascending: false }).limit(20);
-  const asked = JSON.parse(store.get("rated-" + S.user.id) || "{}");
-  for (const r of data || []) {
-    const mine = S.swipes.get(r.title_id);
-    if (asked[r.title_id] || (mine?.status === "watched" && mine.liked !== null && mine.liked !== undefined)) continue;
-    asked[r.title_id] = 1; store.set("rated-" + S.user.id, JSON.stringify(asked));
-    S.titles.set(r.title_id, r.titles);
-    await saveSwipe(r.titles, "watched", null);
-    return sheet(`<div class="sh-head"><img src="${poster(r.titles.poster_path, "w185")}"><div><h3>${esc(r.titles.title)}</h3><div class="muted">${esc(nameOf(r.marked_by))} marked this as watched together. Did you like it?</div></div></div>
-      <div class="opts"><button class="btn btn-dark" data-l="1">👍 Liked it</button><button class="btn btn-dark" data-l="0">👎 Didn't</button></div>
-      <button class="btn btn-ghost" data-l="">Skip</button>`, (v) => { if (v !== "") saveSwipe(r.titles, "watched", v === "1"); });
-  }
+  const { data } = await sb.from("room_watched").select("title_id, marked_by, watched_at, titles(*)").eq("room_id", S.room.id).neq("marked_by", S.user.id).order("watched_at", { ascending: false }).limit(20);
+  const st = JSON.parse(store.get("rev-" + S.user.id) || "{}");
+  S.reviews = (data || []).filter((r) => {
+    const mine = S.swipes.get(r.title_id), s = st[r.title_id];
+    if (mine?.status === "watched" && mine.liked != null) return false;
+    if (s?.done) return false;
+    if (s?.later && (s.later >= 2 || Date.now() - s.at < 864e5)) return false;
+    return daysAgo(r.watched_at) < 30;
+  });
+  for (const r of S.reviews) if (r.titles) S.titles.set(r.title_id, r.titles);
+  updateBadge();
+  if (!$("tab-matches").classList.contains("hidden")) renderReviews();
+}
+function renderReviews() {
+  const r = (S.reviews || [])[0], box = $("review-box");
+  if (!r?.titles) return (box.innerHTML = "");
+  const t = r.titles, mine = S.swipes.get(t.id), rateOnly = mine?.status === "watched";
+  box.innerHTML = `<div class="review"><img src="${poster(t.poster_path, "w185")}"><div>
+    <div class="small muted">${esc(nameOf(r.marked_by))} marked <b>${esc(t.title)}</b> as watched 🍿</div>
+    <div class="q">${rateOnly ? "How did you find it?" : "Did you watch it together?"}</div>
+    <div class="opts">${rateOnly
+      ? `<button class="btn btn-dark sm" data-r="up">👍 Liked it</button><button class="btn btn-dark sm" data-r="down">👎 Didn't</button>`
+      : `<button class="btn btn-red sm" data-r="yes">Yes, together</button><button class="btn btn-dark sm" data-r="no">Not yet</button><button class="btn btn-ghost sm" data-r="later">Later</button>`}</div>
+    </div></div>`;
+  box.querySelectorAll("[data-r]").forEach((b) => b.onclick = async () => {
+    const st = JSON.parse(store.get("rev-" + S.user.id) || "{}"), v = b.dataset.r;
+    if (v === "later") st[t.id] = { later: (st[t.id]?.later || 0) + 1, at: Date.now() };
+    else st[t.id] = { done: 1 };
+    store.set("rev-" + S.user.id, JSON.stringify(st));
+    S.reviews = S.reviews.filter((x) => x.title_id !== t.id);
+    if (v === "yes") { await saveSwipe(t, "watched", null, { review: true }); S.reviews.unshift(r); st[t.id] = {}; store.set("rev-" + S.user.id, JSON.stringify(st)); }
+    if (v === "up" || v === "down") await saveSwipe(t, "watched", v === "up");
+    renderMatches();
+  });
 }
 
 // ---------- back button: steps back towards the home (swipe) screen; only exits from home ----------
@@ -1191,11 +1269,11 @@ async function renderPushState() {
   $("push-state").textContent = on ? "🔔 On for this phone. You'll always get Movie Night and tonight's pick." : !pushSupported() ? (/iPhone|iPad/.test(navigator.userAgent) ? "On iPhone: add Movie Swipe to your Home Screen, then turn them on here." : "This browser doesn't support notifications.") : Notification.permission === "denied" ? "Blocked — allow notifications for this site in your browser settings." : "Get a ping when someone starts Movie Night or locks tonight's pick.";
   const { data } = await sb.from("profiles").select("notify").eq("id", S.user.id).maybeSingle();
   const n = data?.notify || {};
-  $("nt-match").checked = !!n.match; $("nt-rate").checked = !!n.rate;
+  $("nt-match").checked = !!n.match; $("nt-rate").checked = !!n.rate; $("nt-roundup").checked = !!n.roundup;
 }
 $("btn-push").onclick = () => subscribePush(true);
-for (const k of ["match", "rate"]) $("nt-" + k).onchange = async () => {
-  const notify = { match: $("nt-match").checked, rate: $("nt-rate").checked };
+for (const k of ["match", "rate", "roundup"]) $("nt-" + k).onchange = async () => {
+  const notify = { match: $("nt-match").checked, rate: $("nt-rate").checked, roundup: $("nt-roundup").checked };
   const { error } = await sb.from("profiles").update({ notify }).eq("id", S.user.id);
   if (error) toast(error.message);
   if ($("nt-" + k).checked && Notification.permission !== "granted") subscribePush(true);

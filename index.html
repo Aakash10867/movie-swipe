@@ -84,10 +84,12 @@
 
     <div class="tab hidden" id="tab-matches">
       <h2>Matches</h2>
+      <div id="review-box"></div>
       <div class="tonight-row">
         <button id="btn-tonight" class="btn btn-red tonight">🍿 Pick for tonight</button>
         <button id="btn-decide" class="btn btn-dark tonight">🤖 Just decide</button>
       </div>
+      <div id="new-strip"></div>
       <div id="matches" class="grid"></div>
     </div>
 
@@ -141,7 +143,8 @@
         <div class="muted small" id="push-state">Get a ping when someone starts Movie Night or locks tonight's pick.</div>
         <button id="btn-push" class="btn btn-red sm">Turn on notifications</button>
         <label class="toggle"><input type="checkbox" id="nt-match"> New 💞 matches</label>
-        <label class="toggle"><input type="checkbox" id="nt-rate"> "Rate what you watched together"</label>
+        <label class="toggle"><input type="checkbox" id="nt-rate"> "Did you watch it together?"</label>
+        <label class="toggle"><input type="checkbox" id="nt-roundup"> Evening round-up (8:30 pm) of new things you're both up for</label>
       </div>
       <div class="card-box">
         <h3>Sound</h3>
@@ -157,7 +160,7 @@
     </div>
 
     <nav class="bottom">
-      <button data-tab="swipe" class="on"><span>🔥</span>Swipe</button>
+      <button data-tab="swipe" class="on"><span>🔥</span>Swipe<i id="wait-badge" class="badge wait hidden"></i></button>
       <button data-tab="matches"><span>💞</span>Matches<i id="match-badge" class="badge hidden"></i></button>
       <button data-tab="library"><span>📚</span>Library</button>
       <button data-tab="room"><span>👥</span>Room</button>
@@ -168,6 +171,7 @@
 <!-- sheets / overlays -->
 <div id="sheet" class="sheet hidden"><div class="sheet-body" id="sheet-body"></div></div>
 <div id="toast" class="toast hidden"></div>
+<div id="match-banner" class="match-banner hidden"></div>
 <!-- banners: a live Movie Night to join, and tonight's pick -->
 <div id="night-banner" class="banner hidden"></div>
 <div id="tonight-banner" class="banner tonight-b hidden"></div>

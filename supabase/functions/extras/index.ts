@@ -3,7 +3,7 @@
 //   notify { room_id, type, title, body, url }  push to the other members of a room
 //   embed  { room_id }                          give fingerprints (Gemini embeddings) to the room's titles that lack one
 //   decide { room_id, ids, mood }               "Just decide for us": Gemini Decisions API (gemini-decision-1) picks one title
-//   music  { room_id }                          a short-lived token for Lyria RealTime mood music (the browser connects itself)
+//   roundup (cron, x-cron secret)               8:30 pm IST: "N new things you're both up for" to people who opted in
 // The VAPID key pair is generated here the first time and kept in public.server_keys (RLS, service role only).
 import { createClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
@@ -39,6 +39,18 @@ async function getVapid() {
 }
 // types that are always sent; the rest only to people who switched them on (profiles.notify)
 const ALWAYS = new Set(["movienight", "tonight"]);
+// time-sensitive kinds go out as high priority: Android otherwise batches normal web pushes while the phone dozes (minutes of delay)
+const URGENT = new Set(["movienight", "tonight", "match"]);
+async function pushTo(userIds: string[], payload: string, urgent: boolean) {
+  if (!userIds.length) return 0;
+  const { data: subs } = await admin.from("push_subs").select("endpoint, keys").in("user_id", userIds);
+  let sent = 0;
+  await Promise.all((subs ?? []).map(async (s: any) => {
+    try { await webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, payload, { TTL: urgent ? 900 : 3600 * 6, urgency: urgent ? "high" : "normal" }); sent++; }
+    catch (e: any) { if (e?.statusCode === 404 || e?.statusCode === 410) await admin.from("push_subs").delete().eq("endpoint", s.endpoint); else console.error("push", e?.statusCode, e?.body); }
+  }));
+  return sent;
+}
 
 // ---------- embeddings ----------
 let embedModel: string | null = null;
@@ -61,11 +73,51 @@ async function pickEmbedModel() {
 const fingerprintText = (t: any) =>
   `${t.title} (${t.year ?? ""}, ${t.media_type === "tv" ? "series" : "film"}). Genres: ${(t.genres ?? []).join(", ")}. ${t.overview ?? ""}`.slice(0, 2000);
 
+// ---------- evening round-up ----------
+// Same verdict as the app: all voted, nobody ✕/👎, not everyone has watched it. Counted when the last vote came in the past 24 h.
+async function roundup() {
+  await getVapid();
+  const since = Date.now() - 24 * 3600e3;
+  const { data: rooms } = await admin.from("rooms").select("id");
+  let sent = 0;
+  for (const r of rooms ?? []) {
+    const { data: mem } = await admin.from("room_members").select("user_id").eq("room_id", r.id);
+    const uids = (mem ?? []).map((m: any) => m.user_id);
+    if (uids.length < 2) continue;
+    const { data: profs } = await admin.from("profiles").select("id, notify").in("id", uids);
+    const want = (profs ?? []).filter((p: any) => p.notify?.roundup).map((p: any) => p.id);
+    if (!want.length) continue;
+    const { data: sw } = await admin.from("swipes").select("user_id,title_id,status,liked,updated_at").in("user_id", uids).gte("updated_at", new Date(since - 365 * 864e5).toISOString());
+    const by = new Map<string, any[]>();
+    for (const s of sw ?? []) (by.get(s.title_id) ?? by.set(s.title_id, []).get(s.title_id)!).push(s);
+    const fresh: string[] = [];
+    for (const [tid, a] of by) {
+      if (a.length < uids.length) continue;
+      if (a.some((s) => s.status === "no" || s.liked === false)) continue;
+      if (a.every((s) => s.status === "watched")) continue;
+      if (Math.max(...a.map((s) => Date.parse(s.updated_at))) < since) continue;
+      fresh.push(tid);
+    }
+    if (!fresh.length) continue;
+    const { data: ts } = await admin.from("titles").select("title").in("id", fresh.slice(0, 2));
+    const names = (ts ?? []).map((t: any) => t.title).join(", ");
+    const who = uids.length === 2 ? "you're both" : "you're all";
+    const payload = JSON.stringify({ title: `🍿 ${fresh.length} new thing${fresh.length > 1 ? "s" : ""} ${who} up for`, body: `${names}${fresh.length > 2 ? " and more" : ""} — tap to see your matches`, url: "./?tab=matches", tag: `roundup-${r.id}` });
+    sent += await pushTo(want, payload, false);
+  }
+  return { sent };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const body = await req.json();
     if (body.action === "vapid") return json({ publicKey: (await getVapid()).publicKey });
+    if (body.action === "roundup") {
+      const { data: sec } = await admin.from("server_keys").select("value").eq("name", "cron").maybeSingle();
+      if (!sec?.value?.secret || req.headers.get("x-cron") !== sec.value.secret) return json({ error: "forbidden" }, 403);
+      return json(await roundup());
+    }
 
     const userClient = createClient(URL_, ANON, { global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } } });
     const { data: { user } } = await userClient.auth.getUser();
@@ -84,14 +136,8 @@ Deno.serve(async (req) => {
         ids = (profs ?? []).filter((p: any) => p.notify?.[type]).map((p: any) => p.id);
       }
       if (!ids.length) return json({ sent: 0 });
-      const { data: subs } = await admin.from("push_subs").select("endpoint, keys").in("user_id", ids);
-      const payload = JSON.stringify({ title: String(body.title ?? "Movie Swipe").slice(0, 80), body: String(body.body ?? "").slice(0, 200), url: body.url ?? "./", tag: `${type}-${roomId}` });
-      let sent = 0;
-      await Promise.all((subs ?? []).map(async (s: any) => {
-        try { await webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, payload, { TTL: 3600 }); sent++; }
-        catch (e: any) { if (e?.statusCode === 404 || e?.statusCode === 410) await admin.from("push_subs").delete().eq("endpoint", s.endpoint); else console.error("push", e?.statusCode, e?.body); }
-      }));
-      return json({ sent });
+      const payload = JSON.stringify({ title: String(body.title ?? "Movie Swipe").slice(0, 80), body: String(body.body ?? "").slice(0, 200), url: body.url ?? "./", tag: `${type}-${roomId}`, urgent: URGENT.has(type) });
+      return json({ sent: await pushTo(ids, payload, URGENT.has(type)) });
     }
 
     if (body.action === "embed") {
@@ -151,18 +197,6 @@ Deno.serve(async (req) => {
       const a = d.answers?.tonight ?? {};
       const back = (k: string) => (k?.startsWith("t") ? "tv:" : "movie:") + String(k ?? "").slice(1);
       return json({ choice: a.choice ? back(a.choice) : null, confidence: a.confidence ?? null, probabilities: Object.fromEntries(Object.entries(a.probabilities ?? {}).map(([k, v]) => [back(k), v])) });
-    }
-
-    // ---- mood music: a one-use token so the browser can open its own Lyria RealTime stream (the key never leaves the server) ----
-    if (body.action === "music") {
-      const now = Date.now();
-      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/auth_tokens", {
-        method: "POST", headers: { "x-goog-api-key": GEMINI, "Content-Type": "application/json" },
-        body: JSON.stringify({ uses: 1, newSessionExpireTime: new Date(now + 60_000).toISOString(), expireTime: new Date(now + 30 * 60_000).toISOString() }),
-      });
-      if (!r.ok) { const e = (await r.text()).slice(0, 300); console.error("music token", r.status, e); return json({ error: `token ${r.status}` }, 502); }
-      const j = await r.json();
-      return json({ token: j.name, model: Deno.env.get("MUSIC_MODEL") || "lyria-realtime-exp" });
     }
 
     return json({ error: "unknown action" }, 400);

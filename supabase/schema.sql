@@ -242,3 +242,6 @@ create index titles_embedding_hnsw on public.titles using hnsw (embedding extens
 
 -- Usher (voice): usher_sessions + usher_begin/usher_end/usher_ping/usher_cancel (limits copied from Nishpaksh's live_talk);
 -- Movie Night: room_tonight (tonight's pick; realtime). See migrations usher_sessions and room_tonight.
+
+-- Evening round-up: pg_cron job 'evening-roundup' at 15:00 UTC (8:30 pm IST) posts {"action":"roundup"} to the extras
+-- function with an x-cron shared secret kept in server_keys('cron'). See migration evening_roundup_cron.
