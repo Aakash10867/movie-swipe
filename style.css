@@ -50,6 +50,10 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .review img { width: 64px; height: 96px; object-fit: cover; border-radius: 8px; flex: none; }
 .review .q { font-weight: 700; margin: 6px 0 8px; }
 .review .opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.card.skeleton { background: linear-gradient(110deg, #1a1a1f 30%, #26262d 50%, #1a1a1f 70%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
+.sk-info { position: absolute; left: 22px; right: 22px; bottom: 26px; display: flex; flex-direction: column; gap: 10px; }
+.sk-info i { display: block; height: 16px; border-radius: 8px; background: rgba(255,255,255,.07); } .sk-info i:first-child { height: 30px; width: 70%; } .sk-info i.short { width: 45%; }
+@keyframes shimmer { to { background-position: -200% 0; } }
 .music-btn { margin-left: auto; margin-right: 8px; background: var(--panel); border: 0; border-radius: 999px; width: 36px; height: 36px; font-size: 17px; color: var(--text); flex: none; }
 .music-btn.on { background: var(--red); }
 .music-btn.loading { animation: pulse 1s ease-in-out infinite; }

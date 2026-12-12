@@ -13,7 +13,7 @@ const S = {
   user: null, room: null, rooms: [], members: [], media: "movie",
   deck: [], titles: new Map(), swipes: new Map(), // title_id -> my swipe
   others: new Map(),           // title_id -> [{user_id,status,liked}]
-  refilling: false, lib: "want", seenMatches: new Set(JSON.parse(store.get("seenMatches") || "[]")),
+  refilling: false, lib: "want", localSwipes: new Map(), seenMatches: new Set(JSON.parse(store.get("seenMatches") || "[]")),
 };
 
 // ---------- helpers ----------
@@ -73,7 +73,9 @@ $("btn-delete").onclick = () => {
 
 sb.auth.onAuthStateChange((_e, session) => {
   const u = session?.user || null;
-  if (u?.id === S.user?.id) return;
+  if (u?.id === S.user?.id && !S.previewUser) return;
+  if (S.previewUser && u?.id !== S.user?.id) { S.snapRoom = null; S.deck = []; } // someone else signed in: drop the cached screen
+  S.previewUser = false;
   S.user = u;
   if (u) setTimeout(boot, 0); else show("login");
 });
@@ -86,10 +88,20 @@ async function boot() {
     const { data, error } = await sb.rpc("join_room", { room_code: pending });
     if (error) toast("Couldn't join: " + error.message); else store.set("room", data.id);
   }
-  await loadRooms();
-  if (!S.rooms.length) return show("setup");
   const want = params.get("room") || store.get("room");
-  await openRoom(S.rooms.find((r) => r.id === want) || S.rooms[0]);
+  if (S.snapRoom && (!params.get("room") || params.get("room") === S.snapRoom.id)) {
+    const r = S.snapRoom; S.snapRoom = null;
+    const roomsP = loadRooms();
+    await openRoom(r);
+    await roomsP;
+    const fresh = S.rooms.find((x) => x.id === r.id);
+    if (fresh) { Object.assign(S.room, fresh); renderRoomList(); }
+    else if (S.rooms.length) await openRoom(S.rooms[0]); else return show("setup");
+  } else {
+    await loadRooms();
+    if (!S.rooms.length) return show("setup");
+    await openRoom(S.rooms.find((r) => r.id === want) || S.rooms[0]);
+  }
   // opened from a notification: go straight to the right place
   if (params.get("tab")) showTab(params.get("tab"));
   if (params.get("night")) window.dispatchEvent(new CustomEvent("movienight-open", { detail: params.get("night") }));
@@ -118,8 +130,10 @@ $("btn-new-room").onclick = () => show("setup");
 
 let channel;
 async function openRoom(room) {
+  if (S.room?.id !== room.id) S.deck = [];
   S.room = room; store.set("room", room.id);
-  show("main");
+  S.loading = true; show("main");
+  if (!S.deck.length) renderDeck();
   $("room-title").textContent = room.name; $("room-name2").textContent = room.name;
   $("room-code").textContent = room.code; $("taste").value = room.taste_notes || "";
   const { data: mem, error: memErr } = await sb.from("room_members").select("user_id").eq("room_id", room.id);
@@ -131,10 +145,9 @@ async function openRoom(room) {
   renderMembers(); renderRoomList();
   const me = S.members.find((m) => m.id === S.user.id);
   $("acct-who").textContent = "Signed in as " + (S.user.email?.endsWith("@users.movie-swipe.app") ? "@" + S.user.email.split("@")[0] : (me?.name || "") + " · " + (S.user.email || ""));
-  await loadPrefs();
-  await loadCustomMoods();
-  await loadSwipes();
+  await Promise.all([loadPrefs(), loadCustomMoods(), loadSwipes()]);
   await loadDeck();
+  S.loading = false; if (!S.deck.length) renderDeck();
   renderLearned(); renderPeople();
   setTimeout(pendingRatings, 800);
   maybeLearn();
@@ -195,6 +208,7 @@ async function loadSwipes() {
     if (s.user_id === S.user.id) S.swipes.set(s.title_id, s);
     else { const a = S.others.get(s.title_id) || []; a.push(s); S.others.set(s.title_id, a); }
   }
+  for (const [id, s] of S.localSwipes) { const db = S.swipes.get(id); if (!db || db.updated_at < s.updated_at) S.swipes.set(id, s); }
   updateBadge();
 }
 
@@ -217,10 +231,9 @@ S.session = { sinceQ: 0, qShown: 0, asked: new Set(), swipes: 0 };
 const ans = (uid, key) => S.prefs.get(uid)?.[key]?.answer || null;
 async function loadPrefs() {
   const ids = S.members.map((m) => m.id);
-  const { data } = await sb.from("user_prefs").select("*").in("user_id", ids);
+  const [{ data }, { data: profs }] = await Promise.all([sb.from("user_prefs").select("*").in("user_id", ids), sb.from("profiles").select("id, note").in("id", ids)]);
   S.prefs = new Map();
   for (const r of data || []) (S.prefs.get(r.user_id) || S.prefs.set(r.user_id, {}).get(r.user_id))[r.key] = r;
-  const { data: profs } = await sb.from("profiles").select("id, note").in("id", ids);
   for (const p of profs || []) { const m = S.members.find((x) => x.id === p.id); if (m) m.note = p.note; }
 }
 // does this person's "never" list rule the title out?
@@ -366,6 +379,7 @@ async function embedMissing() {
 }
 
 async function loadDeck() {
+  if (S.loading && S.deck[0] && !S.deck[0].qcard) S.pinTop = S.deck[0].id;
   const { data } = await sb.from("room_deck").select("reason, source, added_at, mood_tag, titles!inner(*)").eq("room_id", S.room.id)
     .eq("titles.media_type", S.media).order("added_at", { ascending: false }).limit(300);
   S.titles = S.titles || new Map();
@@ -389,7 +403,9 @@ async function loadDeck() {
     return { ...d.titles, reason: d.reason, source: d.source, back };
   });
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
+  const pin = S.pinTop; S.pinTop = null;
   S.deck.sort((a, b) => sc.get(b.id) - sc.get(a.id));
+  if (pin) { const i = S.deck.findIndex((t) => t.id === pin); if (i > 0) S.deck.unshift(S.deck.splice(i, 1)[0]); }
   for (let i = 5; i < S.deck.length - 1; i += 6) {
     const j = i + 1 + Math.floor(Math.random() * (S.deck.length - i - 1));
     const [w] = S.deck.splice(j, 1); S.deck.splice(i, 0, { ...w, wildcard: true });
@@ -490,6 +506,7 @@ function renderDeck() {
 }
 function renderDeckCards() {
   const d = $("deck"); d.innerHTML = "";
+  if (!S.deck.length && S.loading) { d.innerHTML = `<div class="card skeleton"><div class="sk-info"><i></i><i></i><i class="short"></i></div></div>`; return; }
   if (!S.deck.length) {
     d.innerHTML = `<div class="empty">${S.refilling ? `<div class="spinner"></div><div>Finding ${S.media === "movie" ? "films" : "series"} you'll both like…</div>` : `<div style="font-size:40px">🎞️</div><div>You're all caught up.</div><button class="btn btn-red sm" id="btn-more">Get more picks</button>`}</div>`;
     const b = $("btn-more"); if (b) b.onclick = () => refill(true);
@@ -501,6 +518,7 @@ function renderDeckCards() {
   const c = document.createElement("div"); c.className = "card"; c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(top);
   const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"); shown[top.id] = Date.now(); store.set("shown-" + S.user.id, JSON.stringify(shown));
   d.appendChild(c); drag(c, top);
+  saveSnap();
   // preload
   for (const t of S.deck.slice(2, 5)) { const i = new Image(); i.src = poster(t.poster_path); }
 }
@@ -569,7 +587,7 @@ async function saveSwipe(t, status, liked, opts = {}) {
   const ratingOnly = prev && prev.status === "watched" && status === "watched" && prev.liked == null && liked != null && daysAgo(prev.updated_at) < 1;
   const rounds = ratingOnly ? (prev.rounds || 1) : prev && prev.status === status ? (prev.rounds || 1) + 1 : 1;
   const row = { user_id: S.user.id, title_id: t.id, status, liked, rounds, resurface_at: resurfaceAt(status, liked, rounds), updated_at: new Date().toISOString() };
-  S.swipes.set(t.id, { ...row, titles: t }); S.titles.set(t.id, t);
+  S.swipes.set(t.id, { ...row, titles: t }); S.titles.set(t.id, t); S.localSwipes.set(t.id, { ...row, titles: t });
   const { error } = await sb.from("swipes").upsert(row);
   if (error) toast("Save failed: " + error.message);
   tasteCache.clear();
@@ -1667,3 +1685,25 @@ async function showTonight(r) {
   $("tb-open").onclick = () => titleSheet(ts[0]);
   $("tb-x").onclick = () => { b.classList.add("hidden"); store.set("tonightSeen", key); };
 }
+
+// ---------- instant open: show the last screen from this phone straight away, then refresh it ----------
+// (stale-while-revalidate, like Instagram/Tinder: cached cards first, fresh data a moment later)
+function saveSnap() {
+  if (S.previewUser || !S.user || !S.room) return;
+  try {
+    store.set("snap", JSON.stringify({ uid: S.user.id, room: S.room, media: S.media, ts: Date.now(),
+      members: S.members.map(({ id, name, avatar }) => ({ id, name, avatar })), customMoods: S.customMoods || [],
+      deck: S.deck.filter((t) => !t.qcard).slice(0, 10) }));
+  } catch { /* storage full: skip */ }
+}
+(function instantPaint() {
+  let snap; try { snap = JSON.parse(store.get("snap") || "null"); } catch { return; }
+  if (!snap?.uid || !snap.room || !snap.deck?.length || Date.now() - snap.ts > 7 * 864e5) return;
+  if (params.get("room") && params.get("room") !== snap.room.id) return;
+  S.user = { id: snap.uid }; S.previewUser = true; S.snapRoom = snap.room; S.room = snap.room;
+  S.members = snap.members; S.media = snap.media; S.customMoods = snap.customMoods;
+  document.querySelectorAll("#media-seg button").forEach((b) => b.classList.toggle("on", b.dataset.media === S.media));
+  S.deck = snap.deck; for (const t of S.deck) S.titles.set(t.id, t);
+  $("room-title").textContent = snap.room.name;
+  renderMoodChips(); show("main"); renderDeck();
+})();
