@@ -245,3 +245,6 @@ create index titles_embedding_hnsw on public.titles using hnsw (embedding extens
 
 -- Evening round-up: pg_cron job 'evening-roundup' at 15:00 UTC (8:30 pm IST) posts {"action":"roundup"} to the extras
 -- function with an x-cron shared secret kept in server_keys('cron'). See migration evening_roundup_cron.
+
+-- titles.votes (TMDB vote count) for the fame buckets used by the balanced mix. See migration titles_votes.
+alter table public.titles add column if not exists votes integer;

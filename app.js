@@ -1,4 +1,6 @@
 const { createClient } = window.supabase;
+// balanced-mix maths shared with the deck function (calibrated recommendations; see mix.js)
+const Mix = await import("./mix.js?v=" + Date.now());
 
 const SUPABASE_URL = "https://ahqnlsefgledacliljxa.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFocW5sc2VmZ2xlZGFjbGlsanhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwNzY0MTYsImV4cCI6MjExMjY1MjQxNn0.EmxVbK_VHBy_PK-_KAIBdwOSchAlSGobbYfCQdOI7f0";
@@ -252,12 +254,6 @@ function prefAdjust(uid, t) {
   if (langs?.length && !langs.includes("any") && t.original_language && !langs.includes(t.original_language)) a -= 0.4;
   const len = ans(uid, "length")?.[0];
   if (t.media_type === "movie" && t.runtime && len && len !== "any" && t.runtime > Number(len) + 10) a -= 0.25;
-  const era = ans(uid, "era");
-  if (era?.length && !era.includes("mix") && t.year) {
-    const now = new Date().getFullYear();
-    const bucket = t.year < 2000 ? "classic" : t.year >= now - 5 ? "recent" : "2000s";
-    if (!era.includes(bucket)) a -= 0.15;
-  }
   return a;
 }
 
@@ -356,13 +352,33 @@ function deckScore(t, shown, recent) {
   const mine = predict(S.user.id, t);
   const mood = S.mood === "any" ? 0 : fitsMood(t, S.mood) ? 0.8 : -0.4;
   const variety = -0.15 * Math.min(3, (t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0));
-  const explore = t.source === "different" || t.source === "new" ? 0.3 : 0;
+  const explore = ["different", "new", "throwback", "explore"].includes(t.source) ? 0.3 : 0;
+  const balance = S.mixTarget ? Mix.balanceBonus(t, S.mixTarget, S.recentMix || {}) : 0; // fill gaps in what you've recently seen, ±0.3
   const calib = t.source === "calibration" ? (S.swipes.size < 10 ? 3 : 0) : 0;
   const myNever = neverVeto(S.user.id, t) ? -1.2 : 0;
   const seenPenalty = shown[t.id] && !t.back ? -2 : 0;
   const lift = t.back?.both ? 1.5 : !S.swipes.has(t.id) && (S.others.get(t.id) || []).length ? 0.3 : 0;
   const fingerprint = Math.max(-0.3, Math.min(0.3, (S.tasteScores?.get(t.id) || 0) * 1.5)); // closeness to what you liked (More like this fingerprints)
-  return social + mine + mood + variety + explore + calib + myNever + seenPenalty + lift + fingerprint + Math.random() * 1.0;
+  return social + mine + mood + variety + explore + calib + myNever + seenPenalty + lift + fingerprint + balance + Math.random() * 1.0;
+}
+
+// room target mix (from everyone's positive swipes + stated prefs) and the mix of the last 20 cards you were shown
+function computeMix(shown) {
+  const prefsOf = (uid) => Object.fromEntries(["never", "langs", "era", "length"].map((k) => [k, ans(uid, k)]).filter(([, v]) => v));
+  const positives = (uid) => [...(uid === S.user.id ? S.swipes.values() : [...S.others.values()].flat().filter((s) => s.user_id === uid))]
+    .filter((s) => Mix.isPositive(s)).map((s) => S.titles.get(s.title_id)).filter((t) => t?.media_type === S.media);
+  S.mixTarget = Mix.roomTarget(S.members.map((m) => Mix.personTarget(positives(m.id), prefsOf(m.id), S.media)));
+  const last = Object.entries(shown).sort((a, b) => b[1] - a[1]).map(([id]) => S.titles.get(id)).filter((t) => t?.media_type === S.media).slice(0, 20);
+  S.recentMix = Mix.mixOf(last);
+}
+// MMR-style spacing: two cards in a row shouldn't share both their main genre and decade
+function spreadOut(deck) {
+  const key = (t) => (t.genres?.[0] || "") + "|" + (Mix.decadeOf(t.year) || "");
+  for (let i = 1; i < Math.min(deck.length, 40); i++) {
+    if (key(deck[i]) !== key(deck[i - 1])) continue;
+    const j = deck.findIndex((t, k) => k > i && k < i + 6 && key(t) !== key(deck[i - 1]));
+    if (j > 0) [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
 }
 
 async function loadTasteScores(ids) {
@@ -402,9 +418,11 @@ async function loadDeck() {
     const back = s ? { status: s.status, liked: s.liked, days: Math.max(1, Math.round(daysAgo(s.updated_at))), both: bothMaybe(d.titles.id) } : null;
     return { ...d.titles, reason: d.reason, source: d.source, back };
   });
+  computeMix(shown);
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
   const pin = S.pinTop; S.pinTop = null;
   S.deck.sort((a, b) => sc.get(b.id) - sc.get(a.id));
+  spreadOut(S.deck);
   if (pin) { const i = S.deck.findIndex((t) => t.id === pin); if (i > 0) S.deck.unshift(S.deck.splice(i, 1)[0]); }
   for (let i = 5; i < S.deck.length - 1; i += 6) {
     const j = i + 1 + Math.floor(Math.random() * (S.deck.length - i - 1));
@@ -463,22 +481,18 @@ function scheduleMoodRetry() {
 // ---------- deck UI ----------
 function cardHTML(t) {
   const waiting = !S.swipes.has(t.id) && (S.others.get(t.id) || []).some((o) => o.user_id !== S.user.id);
-  const prov = t.providers?.stream?.length ? "Stream: " + t.providers.stream.slice(0, 3).join(", ") : t.providers?.rent?.length ? "Rent: " + t.providers.rent.slice(0, 2).join(", ") : "";
   const len = t.runtime ? (t.media_type === "movie" ? `${Math.floor(t.runtime / 60)}h ${t.runtime % 60}m` : `${t.runtime}m eps`) : "";
+  // one tag at most, most useful first
+  const tag = t.back?.both ? ["gold", "🤔 You both said maybe"] : waiting ? ["wait", "⏳ Waiting on you"]
+    : t.back ? ["", "↺ Back again"] : t.source === "calibration" ? ["", "🎯 Calibration"] : t.source === "new" ? ["", "🆕 New"]
+    : t.source === "throwback" ? ["", "🎞️ Throwback"] : t.wildcard || t.source === "explore" || t.source === "different" ? ["", "🃏 Wildcard"] : null;
   return `<div class="shade"></div>
-    ${waiting && !t.back ? `<div class="partner">⏳ Waiting on you</div>` : ""}
     <div class="stamp want">WANT</div><div class="stamp no">NOPE</div><div class="stamp seen">SEEN IT</div><div class="stamp maybe">MAYBE</div>
     <div class="info">
+      ${tag ? `<div class="kind ${tag[0]}">${tag[1]}</div>` : ""}
       <div class="t">${esc(t.title)}</div>
-      <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}<span>${esc((t.genres || []).slice(0, 3).join(" · "))}</span></div>
-      ${t.back?.both ? `<div class="kind gold">🤔 You both said maybe — want it now?</div>` : t.back ? `<div class="kind">↺ ${{ no: "You passed on this", maybe: "Still keen? You said Maybe", want: "Still want this?", watched: "Rewatch? You saw this" }[t.back.status]} ${t.back.days} day${t.back.days > 1 ? "s" : ""} ago</div>` : ""}
-      ${t.source === "calibration" ? `<div class="kind">🎯 Calibration</div>` : ""}
-      ${t.wildcard ? `<div class="kind">🃏 Wildcard</div>` : ""}
-      ${t.source === "different" ? `<div class="kind">🎲 Something different</div>` : t.source === "new" ? `<div class="kind">🆕 New release</div>` : ""}
-      ${t.reason ? `<div class="reason">✨ ${esc(t.reason)}</div>` : ""}
-      <div class="ov">${esc(t.overview)}</div>
-      ${prov ? `<div class="prov">${esc(prov)}</div>` : ""}
-      <button class="ml-btn" data-ml="${esc(t.id)}">🔗 More like this</button>
+      <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}${t.genres?.[0] ? `<span>${esc(t.genres[0])}</span>` : ""}</div>
+      <button class="info-btn" data-ml="${esc(t.id)}" aria-label="Details">ⓘ</button>
     </div>`;
 }
 // tapping "More like this" on a card opens its detail sheet, which lists the closest titles by fingerprint
@@ -490,7 +504,7 @@ $("deck").addEventListener("click", (e) => {
 function renderDeck() {
   const d = $("deck"); d.innerHTML = "";
   if (S.moodLoading) {
-    d.innerHTML = `<div class="empty"><div class="spinner"></div><div>Finding <b>${esc(S.moodLoading)}</b> ${S.media === "movie" ? "films" : "series"} for you…</div><div class="muted small">${S.moodTries ? "The AI is busy — still trying…" : "Usually takes 10–20 seconds"}</div>
+    d.innerHTML = `<div class="empty"><div class="spinner"></div><div>Finding <b>${esc(S.moodLoading)}</b> ${S.media === "movie" ? "films" : "series"} for you…</div><div class="muted small">${S.moodTries ? "Still looking…" : S.mood.startsWith("c:") ? "Usually takes 10–20 seconds" : "A few seconds"}</div>
       <button class="btn btn-dark sm" id="btn-mood-any">Swipe other cards meanwhile</button></div>`;
     $("btn-mood-any").onclick = () => { S.moodLoading = null; S.moodBypass = true; renderDeckCards(); };
     return;
@@ -739,6 +753,7 @@ function titleSheet(t) {
       <div class="muted small">${t.rating ? "★ " + t.rating + " · " : ""}${esc((t.genres || []).join(", "))}</div>
       ${others ? `<div class="small" style="margin-top:6px">${others}</div>` : ""}
       ${prov ? `<div class="small muted" style="margin-top:6px">${esc(prov)}</div>` : ""}</div></div>
+    ${t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="small" style="margin:6px 0;color:#ffd1e2">✨ ${esc(t.reason)}</div>` : ""}
     <div class="ov">${esc(t.overview)}</div>
     <div id="morelike-wrap" class="hidden"><div class="muted small" style="margin-bottom:6px">🔗 More like this</div><div class="morelike" id="morelike"></div></div>
     <div class="muted small">Move to:</div>

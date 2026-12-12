@@ -1,6 +1,7 @@
 // Movie Swipe "deck" function: AI recommendations + TMDB lookups.
 // Secrets: TMDB_TOKEN (read access token or v3 key), GEMINI_API_KEY, optional GEMINI_MODEL.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import * as Mix from "./mix.js";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -30,7 +31,7 @@ async function tmdb(path: string, params: Record<string, string | number | undef
 type Title = {
   id: string; tmdb_id: number; media_type: "movie" | "tv"; title: string; year: number | null;
   overview: string; poster_path: string | null; backdrop_path: string | null; rating: number | null;
-  genres: string[]; runtime: number | null; providers: unknown; updated_at: string; original_language: string | null;
+  genres: string[]; runtime: number | null; providers: unknown; updated_at: string; original_language: string | null; votes: number | null;
 };
 
 const LANG_NAMES: Record<string, string> = { en: "English", hi: "Hindi", ta: "Tamil", te: "Telugu", ml: "Malayalam", ko: "Korean", ja: "Japanese", es: "Spanish" };
@@ -65,7 +66,7 @@ async function details(media: "movie" | "tv", id: number): Promise<Title> {
     rating: d.vote_average ? Math.round(d.vote_average * 10) / 10 : null,
     genres: (d.genres ?? []).map((g: any) => g.name),
     runtime: media === "movie" ? d.runtime ?? null : d.episode_run_time?.[0] ?? null,
-    providers, updated_at: new Date().toISOString(), original_language: d.original_language ?? null,
+    providers, updated_at: new Date().toISOString(), original_language: d.original_language ?? null, votes: d.vote_count ?? null,
   };
 }
 
@@ -160,9 +161,112 @@ async function roomContext(admin: any, roomId: string) {
   const nameOf = (uid: string) => (profs ?? []).find((p: any) => p.id === uid)?.name ?? "someone";
   const prefText = ids.map((id: string) => describePrefs(nameOf(id), prefs[id] ?? {}, (profs ?? []).find((p: any) => p.id === id)?.note)).filter(Boolean).join("\n");
   const { data: swipes } = await admin.from("swipes")
-    .select("user_id,status,liked,titles(title,year,media_type,genres)").in("user_id", ids)
+    .select("user_id,title_id,status,liked,titles(title,year,media_type,genres,original_language,runtime,votes,rating)").in("user_id", ids)
     .order("updated_at", { ascending: false }).limit(400);
   return { room, ids, prefs, nameOf, prefText, swipes: swipes ?? [] };
+}
+
+// ---------- balanced refill without AI: TMDB Discover + calibrated re-ranking (see mix.js) ----------
+const genreCache: Record<string, Map<string, number>> = {};
+async function genreIds(media: "movie" | "tv") {
+  if (genreCache[media]) return genreCache[media];
+  const d = await tmdb(`/genre/${media}/list`);
+  return (genreCache[media] = new Map((d.genres ?? []).map((g: any) => [g.name, g.id])));
+}
+const OTHER_LANGS = ["ko", "ja", "es", "fr", "ta", "ml", "te", "it"];
+type Cand = { tmdb_id: number; year: number | null; original_language: string; votes: number; rating: number; genres: string[]; media_type: "movie" | "tv"; rel: number; slot: string };
+
+async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv", count: number, moodKey: string | undefined) {
+  const { ids, prefs, swipes } = await roomContext(admin, roomId);
+  const { data: deckRows } = await admin.from("room_deck").select("title_id, titles(year,media_type,genres,original_language,runtime,votes,rating)").eq("room_id", roomId);
+  const swiped = new Set((swipes ?? []).map((s: any) => s.title_id));
+  const seen = new Set<string>([...(deckRows ?? []).map((d: any) => d.title_id), ...swiped]);
+  const queued = (deckRows ?? []).filter((d: any) => !swiped.has(d.title_id) && d.titles?.media_type === media).map((d: any) => d.titles);
+
+  // target mix: each person's (learned from their positive swipes of this media type), averaged for the room
+  const people = ids.map((uid: string) => Mix.personTarget(
+    (swipes ?? []).filter((s: any) => s.user_id === uid && s.titles?.media_type === media && Mix.isPositive(s)).map((s: any) => s.titles),
+    prefs[uid] ?? {}, media));
+  const target = Mix.roomTarget(people);
+  const moodGenres = moodKey && Mix.MOOD_GENRES[moodKey] ? Mix.MOOD_GENRES[moodKey] : null;
+  if (moodGenres) target.genre = Object.fromEntries(Object.entries(target.genre).map(([g, v]) => [g, moodGenres.includes(g) ? (v as number) + 0.05 : 0]));
+  if (moodKey === "short" && media === "movie") target.length = { short: 0.5, mid: 0.5, long: 0 };
+  const current = Mix.mixOf(queued);
+
+  // hard rules: anyone's "never" genres are filtered out; languages limited to what everyone accepts
+  const gmap = await genreIds(media);
+  const nameById = new Map([...gmap].map(([n, i]) => [i, n]));
+  const never = [...new Set(ids.flatMap((uid: string) => (prefs[uid]?.never ?? []).flatMap((k: string) => Mix.NEVER_GENRES[k] ?? [])))].map((n) => gmap.get(n)).filter(Boolean);
+  const langSets = ids.map((uid: string) => prefs[uid]?.langs).filter((l: any) => l?.length && !l.includes("any"));
+  const okOther = langSets.length ? OTHER_LANGS.filter((l) => langSets.every((s: string[]) => s.includes(l))) : OTHER_LANGS;
+  const recentOnly = ids.some((uid: string) => { const e = prefs[uid]?.era; return e?.length === 1 && e[0] === "recent"; });
+
+  const dateKey = media === "movie" ? "primary_release_date" : "first_air_date";
+  const toCand = (x: any, slot: string): Cand => ({
+    tmdb_id: x.id, media_type: media, year: Number((x.release_date ?? x.first_air_date ?? "").slice(0, 4)) || null,
+    original_language: x.original_language, votes: x.vote_count ?? 0, rating: x.vote_average ?? 0,
+    genres: (x.genre_ids ?? []).map((i: number) => nameById.get(i)).filter(Boolean), slot,
+    rel: 0.6 * ((x.vote_average ?? 6) / 10) + 0.4 * Math.random(), // quality + serendipity
+  });
+  const discover = async (q: Record<string, any>, slot: string) => {
+    try {
+      const d = await tmdb(`/discover/${media}`, { include_adult: "false", sort_by: "popularity.desc", "vote_count.gte": 50, without_genres: never.join(","), page: 1 + Math.floor(Math.random() * 3), ...q });
+      return (d.results ?? []).filter((x: any) => x.poster_path && !seen.has(`${media}:${x.id}`)).map((x: any) => toCand(x, slot));
+    } catch { return []; }
+  };
+  // one query per sampled combination; loosen filters (length → fame → decade → genre) until something comes back
+  async function query(slot: string, force: Record<string, string> = {}) {
+    const decade = force.decade ?? Mix.sampleBucket(target.decade, current.decade);
+    const fame = Mix.sampleBucket(target.fame, current.fame), lang = force.lang ?? Mix.sampleBucket(target.lang, current.lang);
+    const genre = Mix.sampleBucket(target.genre, current.genre), len = media === "movie" ? Mix.sampleBucket(target.length, current.length) : null;
+    const langQ = lang === "other" ? (okOther.length ? okOther[Math.floor(Math.random() * okOther.length)] : "en") : lang;
+    const [from, to] = Mix.decadeRange(decade);
+    const layers: Record<string, any>[] = [
+      { with_genres: gmap.get(genre), with_original_language: langQ },
+      { [`${dateKey}.gte`]: from, [`${dateKey}.lte`]: to },
+      Mix.fameRange(fame) ?? {},
+      len ? Mix.lengthRange(len) : {},
+    ];
+    for (let keep = layers.length; keep >= 1; keep--) {
+      const got = await discover(Object.assign({}, ...layers.slice(0, keep)), slot);
+      if (got.length >= 3 || keep === 1) return got;
+    }
+    return [];
+  }
+
+  const nFresh = Math.round(count * 0.15), nExplore = recentOnly ? 0 : Math.round(count * 0.1), nFit = count - nFresh - nExplore;
+  // fit: 4 balanced queries + titles similar (per TMDB viewers) to two recent ♥s
+  const loves = (swipes ?? []).filter((s: any) => s.titles?.media_type === media && (s.status === "want" || s.liked === true)).slice(0, 12);
+  const seeds = loves.sort(() => Math.random() - 0.5).slice(0, 2).map((s: any) => Number(String(s.title_id).split(":")[1]));
+  const fitPools = await Promise.all([
+    ...Array.from({ length: 4 }, () => query("fit")),
+    ...seeds.map(async (id: number) => { try { const d = await tmdb(`/${media}/${id}/recommendations`); return (d.results ?? []).filter((x: any) => x.poster_path && !seen.has(`${media}:${x.id}`) && (x.vote_count ?? 0) >= 50 && !(x.genre_ids ?? []).some((g: number) => never.includes(g))).map((x: any) => toCand(x, "fit")); } catch { return []; } }),
+  ]);
+  // fresh: released in the last 18 months
+  const since = new Date(Date.now() - 548 * 864e5).toISOString().slice(0, 10);
+  const freshPool = nFresh ? await discover({ [`${dateKey}.gte`]: since, "vote_count.gte": 20, with_original_language: Mix.sampleBucket(target.lang, current.lang) === "hi" ? "hi" : "en" }, "new") : [];
+  // explore (epsilon-greedy): the decade the room has seen least of
+  const rare = Object.entries(target.decade).sort((a, b) => (a[1] as number) - (b[1] as number))[0]?.[0] ?? "pre80";
+  const explorePool = nExplore ? await query(["pre80", "80s", "90s"].includes(rare) ? "throwback" : "explore", { decade: rare }) : [];
+
+  const uniq = (arr: Cand[]) => { const m = new Map<number, Cand>(); for (const c of arr) if (!m.has(c.tmdb_id)) m.set(c.tmdb_id, c); return [...m.values()]; };
+  const fitC = uniq(fitPools.flat());
+  const picked = Mix.calibratedPick(fitC, target, nFit, queued);
+  const used = new Set(picked.map((c: Cand) => c.tmdb_id));
+  const fresh = uniq(freshPool).filter((c) => !used.has(c.tmdb_id)).sort((a, b) => b.rel - a.rel).slice(0, nFresh);
+  fresh.forEach((c) => used.add(c.tmdb_id));
+  const explore = uniq(explorePool).filter((c) => !used.has(c.tmdb_id)).sort((a, b) => b.rel - a.rel).slice(0, nExplore);
+  const all = [...picked, ...fresh, ...explore];
+  // top up from the fit pool if a slot came back short
+  for (const c of fitC) { if (all.length >= count) break; if (!all.includes(c)) all.push(c); }
+
+  const full = (await Promise.all(all.map(async (c) => { try { return { t: await details(media, c.tmdb_id), slot: c.slot }; } catch { return null; } }))).filter(Boolean) as { t: Title; slot: string }[];
+  if (full.length) {
+    await admin.from("titles").upsert(full.map((f) => f.t));
+    await admin.from("room_deck").upsert(full.map((f) => ({ room_id: roomId, title_id: f.t.id, source: f.slot === "fit" ? "balanced" : f.slot, reason: null, mood_tag: null })),
+      { onConflict: "room_id,title_id", ignoreDuplicates: true });
+  }
+  return { added: full.length, pools: { fit: fitC.length, fresh: freshPool.length, explore: explorePool.length } };
 }
 const label = (s: any) => s.status === "watched" ? (s.liked === false ? "watched, disliked" : s.liked ? "watched, LOVED" : "watched") : s.status === "no" ? "not interested" : s.status === "want" ? "wants to watch" : "maybe";
 
@@ -207,6 +311,7 @@ Deno.serve(async (req) => {
       const { data: isMem } = await userClient.rpc("is_member", { r: roomId });
       if (!isMem) return json({ error: "not a member" }, 403);
 
+      if (!body.custom_mood?.id) return json(await balancedRefill(admin, roomId, media, count, body.mood as string | undefined));
       const { room, nameOf, prefText, swipes } = await roomContext(admin, roomId);
       const { data: deck } = await admin.from("room_deck").select("titles(title,year)").eq("room_id", roomId);
       const history = (swipes ?? []).filter((s: any) => s.titles)
@@ -245,7 +350,7 @@ ${custom ? `Their own category for tonight, in their words: "${mood}". Make near
 Suggest ${count + 6} ${kind} as a deliberate mix:
 - ${nFit} with kind "fit": likely to suit all of them.
 - ${nDiff} with kind "different": serendipity — a genre, country or mood they haven't been watching lately, well-rated and accessible; something they wouldn't have thought of.
-- ${nNew} with kind "new": recent releases (2025-2026) that suit them.
+- ${nNew} with kind "new": recent releases (from the last 18 months — it is now ${new Date().toISOString().slice(0, 7)}) that suit them.
 Mix well-known titles with lesser-known gems. Languages: follow their stated language preferences; if none are given, mostly English with some Hindi, and other languages only if widely available with English subtitles.
 Do NOT suggest anything already in their history or this list: ${[...seen].slice(0, 300).join("; ")}.
 Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "new", "reason": string}] where reason is one short, friendly line (max 15 words) on why it fits them.`;
