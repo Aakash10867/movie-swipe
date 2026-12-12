@@ -449,8 +449,14 @@ function cardHTML(t) {
       ${t.reason ? `<div class="reason">✨ ${esc(t.reason)}</div>` : ""}
       <div class="ov">${esc(t.overview)}</div>
       ${prov ? `<div class="prov">${esc(prov)}</div>` : ""}
+      <button class="ml-btn" data-ml="${esc(t.id)}">🔗 More like this</button>
     </div>`;
 }
+// tapping "More like this" on a card opens its detail sheet, which lists the closest titles by fingerprint
+$("deck").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-ml]"); if (!b) return;
+  e.stopPropagation(); titleSheet(S.deck.find((x) => x.id === b.dataset.ml) || S.titles.get(b.dataset.ml));
+});
 
 function renderDeck() {
   const d = $("deck"); d.innerHTML = "";
@@ -825,6 +831,11 @@ const closeSheet = () => $("sheet").classList.add("hidden");
 
 
 S.tonightMood = "any";
+$("btn-decide").onclick = () => {
+  const pool = tonightPool();
+  if (!pool.length) return toast("No matches yet — keep swiping!");
+  decideForUs(pool);
+};
 $("btn-tonight").onclick = () => {
   const all = tonightPool();
   if (!all.length) return toast("No matches yet — keep swiping!");
