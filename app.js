@@ -685,3 +685,37 @@ async function pendingRatings() {
       <button class="btn btn-ghost" data-l="">Skip</button>`, (v) => { if (v !== "") saveSwipe(r.titles, "watched", v === "1"); });
   }
 }
+
+// ---------- back button: steps back towards the home (swipe) screen; only exits from home ----------
+// While anything is open (pop-up, sheet, another tab, room setup) we keep one extra history entry.
+// Back consumes it, we close the top-most thing, and re-add it if we're still not home.
+(function backNav() {
+  let guard = false, skipPop = false;
+  const vis = (id) => !$(id).classList.contains("hidden");
+  const isHome = () => {
+    if (vis("match-pop") || vis("sheet")) return false;
+    if (vis("login")) return true;
+    if (vis("setup")) return !S.room;
+    return vis("main") && vis("tab-swipe");
+  };
+  function stepBack() {
+    if (vis("match-pop")) return $("match-pop").classList.add("hidden");
+    if (vis("sheet")) return $("sheet").classList.add("hidden");
+    if (vis("setup") && S.room) return show("main");
+    if (vis("main") && !vis("tab-swipe")) return showTab("swipe");
+  }
+  function sync() {
+    const home = isHome();
+    if (!home && !guard) { history.pushState({ msGuard: 1 }, ""); guard = true; }
+    else if (home && guard) { guard = false; skipPop = true; history.back(); }
+  }
+  window.addEventListener("popstate", () => {
+    if (skipPop) { skipPop = false; return; }
+    guard = false; stepBack(); sync();
+  });
+  let queued = false;
+  const schedule = () => { if (!queued) { queued = true; setTimeout(() => { queued = false; sync(); }, 0); } };
+  const obs = new MutationObserver(schedule);
+  for (const id of ["sheet", "match-pop", "login", "setup", "main", "tab-swipe", "tab-matches", "tab-library", "tab-room"])
+    obs.observe($(id), { attributes: true, attributeFilter: ["class"] });
+})();
