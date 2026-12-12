@@ -15,7 +15,8 @@ const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
 const TMDB = Deno.env.get("TMDB_TOKEN") ?? "";
 const GEMINI = Deno.env.get("GEMINI_API_KEY") ?? "";
-const MODELS = [Deno.env.get("GEMINI_MODEL"), "gemini-flash-latest", "gemini-2.5-flash"].filter(Boolean) as string[];
+// tried in order; "-latest" aliases follow Google's current models, the lite ones have bigger free quotas
+const MODELS = [Deno.env.get("GEMINI_MODEL"), "gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"].filter(Boolean) as string[];
 
 async function tmdb(path: string, params: Record<string, string | number | undefined> = {}) {
   const u = new URL("https://api.themoviedb.org/3" + path);
@@ -80,7 +81,7 @@ async function findTitle(media: "movie" | "tv", name: string, year?: number) {
 }
 
 async function gemini(prompt: string): Promise<any> {
-  let last = "";
+  const errors: string[] = [];
   for (const m of MODELS) {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
       method: "POST",
@@ -90,12 +91,12 @@ async function gemini(prompt: string): Promise<any> {
         generationConfig: { responseMimeType: "application/json", temperature: 0.9 },
       }),
     });
-    if (!r.ok) { last = `${m}: ${r.status} ${await r.text()}`; continue; }
+    if (!r.ok) { errors.push(`${m}: ${r.status} ${(await r.text()).slice(0, 160)}`); continue; }
     const d = await r.json();
     const text = d.candidates?.[0]?.content?.parts?.map((p: any) => p.text).join("") ?? "";
-    try { return JSON.parse(text); } catch { last = `${m}: bad json`; }
+    try { return JSON.parse(text); } catch { errors.push(`${m}: bad json`); }
   }
-  throw new Error("Gemini failed: " + last.slice(0, 300));
+  throw new Error("Gemini failed: " + errors.join(" | "));
 }
 
 async function roomContext(admin: any, roomId: string) {
@@ -205,6 +206,7 @@ Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "n
         picks = Array.isArray(g) ? g : g.items ?? g.recommendations ?? [];
       } catch (e) {
         console.error(e);
+        if (custom) return json({ error: "AI busy, retrying", retry: true }, 503);
       }
 
       const found = (await Promise.all(picks.map(async (p) => {
@@ -213,7 +215,7 @@ Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "n
       }))).filter(Boolean) as { t: Title; reason: string | null; source: string }[];
 
       // fallback / top-up from TMDB discover (romance) if AI gave too little
-      if (found.length < 5) {
+      if (found.length < 5 && !custom) {
         const genre = media === "movie" ? "10749,35" : "35";
         const d = await tmdb(`/discover/${media}`, {
           with_genres: genre, sort_by: "vote_count.desc", "vote_average.gte": 6.8,
