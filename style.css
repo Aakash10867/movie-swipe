@@ -32,6 +32,10 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 /* header */
 .top { display: flex; justify-content: space-between; align-items: center; padding: calc(env(safe-area-inset-top) + 10px) 14px 8px; }
 .room-name { font-weight: 700; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50%; }
+.music-btn { margin-left: auto; margin-right: 8px; background: var(--panel); border: 0; border-radius: 999px; width: 36px; height: 36px; font-size: 17px; color: var(--text); flex: none; }
+.music-btn.on { background: var(--red); }
+.music-btn.loading { animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .45; } }
 .seg { background: var(--panel); border-radius: 999px; padding: 3px; display: flex; }
 .seg button { background: none; border: 0; color: var(--muted); padding: 7px 14px; border-radius: 999px; font-weight: 600; font-size: 14px; }
 .seg button.on { background: var(--panel2); color: var(--text); }

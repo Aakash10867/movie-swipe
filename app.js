@@ -581,6 +581,7 @@ function matchPop(t, kind = "perfect", fromRemote = false) {
   document.querySelector(".mp-title").textContent = kind === "perfect" ? "It's a match! 💞" : "You're all up for this 👍";
   $("mp-img").src = poster(t.poster_path, "w342"); $("mp-name").textContent = t.title; $("match-pop").classList.remove("hidden");
   if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
+  if (store.get("jingle") !== "0") sound().then((m) => m.jingle());
 }
 
 async function onRemoteSwipe(p) {
@@ -711,6 +712,7 @@ function chipsHTML(withAdd) {
 function selectMood(mood) {
   S.mood = mood; store.set("mood", mood); S.moodBypass = false; S.moodEmpty = false; S.moodTries = 0;
   $("mood-chips").querySelectorAll("[data-mood]").forEach((x) => x.classList.toggle("on", x.dataset.mood === mood));
+  if (S.music) sound().then((m) => m.setMood(mood, moodLabel(mood)));
   if (mood.startsWith("c:")) sb.from("room_moods").update({ last_used_at: new Date().toISOString() }).eq("id", mood.slice(2)).then(() => {});
   loadDeck();
 }
@@ -833,6 +835,7 @@ $("btn-tonight").onclick = () => {
     <div class="muted small">${pool.length} ${S.media === "movie" ? "film" : "series"}${pool.length === 1 ? "" : "s"} you agree on${S.tonightMood !== "any" ? " in this mood" : ""}</div>
     ${pool.length ? "" : `<div class="muted small">Nothing agreed here yet. <button class="btn btn-dark sm" id="pk-swipe-mood">Swipe this mood</button></div>`}
     <div class="pick-modes">
+      <button class="btn btn-red" data-m="decide">🤖 Just decide for us<small>AI weighs everyone's votes, the mood and your notes, and picks one</small></button>
       <button class="btn btn-dark" data-m="best">⭐ Best fit<small>Top of your shared list — tap Next if you're not feeling it</small></button>
       <button class="btn btn-dark" data-m="random">🎲 Random spin<small>Let fate decide</small></button>
       <button class="btn btn-dark" data-m="duel" ${pool.length < 2 ? "disabled" : ""}>⚔️ Showdown<small>Two at a time — tap the one you'd rather watch, till one is left</small></button>
@@ -848,6 +851,7 @@ $("btn-tonight").onclick = () => {
   if (!pool.length) $("sheet-body").querySelectorAll("[data-m]").forEach((b) => (b.disabled = true));
   $("sheet-body").querySelectorAll("[data-m]").forEach((b) => b.onclick = () => {
     const m = b.dataset.m;
+    if (m === "decide") decideForUs(pool);
     if (m === "best") bestFit(pool.sort((a, b) => b.s - a.s), 0);
     if (m === "random") spin(pool);
     if (m === "duel") duel(pool.sort(() => Math.random() - 0.5).slice(0, 8));
@@ -863,6 +867,42 @@ function pickResult(t, extra = "") {
     <button class="btn btn-red" id="pk-watched">✅ We watched it</button>`;
 }
 function bindWatched(t) { $("pk-watched").onclick = () => markWatchedTogether(t); }
+
+// "Just decide for us": the Gemini Decisions API picks one of the agreed titles; if it can't be reached, Best fit takes over
+async function decideForUs(pool) {
+  if (pool.length === 1) { openSheet(pickResult(pool[0].t)); return bindWatched(pool[0].t); }
+  openSheet(`<div class="pick-hero"><div class="muted small">Weighing it up…</div><div class="u-orb thinking" style="margin:24px auto"></div></div>`);
+  const r = await fn({ action: "decide", room_id: S.room.id, ids: pool.map((m) => m.t.id), mood: S.tonightMood === "any" ? "" : moodLabel(S.tonightMood) }, "extras").catch((e) => ({ error: e.message }));
+  const t = r?.choice && S.titles.get(r.choice);
+  if (!t) { toast("Couldn't reach the decider — here's the best fit instead"); return bestFit(pool.sort((a, b) => b.s - a.s), 0); }
+  const sure = r.confidence == null ? "" : r.confidence >= 0.7 ? "Pretty sure about this one" : r.confidence >= 0.4 ? "A good bet" : "A close call";
+  const runner = Object.entries(r.probabilities || {}).filter(([id]) => id !== t.id).sort((a, b) => b[1] - a[1])[0];
+  const rt = runner && S.titles.get(runner[0]);
+  openSheet(pickResult(t, `<div class="muted small" style="text-align:center">🤖 ${sure}${rt ? ` · runner-up: ${esc(rt.title)}` : ""}</div>
+    <div class="opts"><button class="btn btn-dark" id="pk-again">Ask again</button><button class="btn btn-dark" id="pk-back">Back</button></div>`));
+  bindWatched(t);
+  const rest = pool.filter((m) => m.t.id !== t.id);
+  $("pk-again").onclick = () => decideForUs(rest.length > 1 ? rest : pool);
+  $("pk-back").onclick = () => $("btn-tonight").onclick();
+}
+
+// ---------- sound: match jingle + mood music (sound.js loads only when first needed) ----------
+const SOUND_V = Date.now();
+const sound = () => import("./sound.js?v=" + SOUND_V);
+S.music = false;
+$("snd-jingle").checked = store.get("jingle") !== "0";
+$("snd-jingle").onchange = (e) => { store.set("jingle", e.target.checked ? "1" : "0"); if (e.target.checked) sound().then((m) => m.jingle()); };
+$("btn-music").onclick = async () => {
+  const m = await sound(), b = $("btn-music");
+  if (S.music) { S.music = false; return m.stopMusic(); }
+  S.music = true;
+  m.startMusic(() => fn({ action: "music", room_id: S.room.id }, "extras").then((r) => { if (!r?.token) throw new Error(r?.error || "no token"); return r; }),
+    S.mood, moodLabel(S.mood), (st, why) => {
+      b.classList.toggle("on", st === "playing" || st === "loading"); b.classList.toggle("loading", st === "loading");
+      b.textContent = st === "off" || st === "error" ? "🔈" : "🔊";
+      if (st === "error") { S.music = false; toast("Mood music isn't available right now" + (why ? ` (${why})` : "")); }
+    });
+};
 
 function bestFit(list, i) {
   const t = list[i].t;

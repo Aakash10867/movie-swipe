@@ -2,6 +2,8 @@
 //   vapid  → { publicKey }                      the key the browser needs to subscribe
 //   notify { room_id, type, title, body, url }  push to the other members of a room
 //   embed  { room_id }                          give fingerprints (Gemini embeddings) to the room's titles that lack one
+//   decide { room_id, ids, mood }               "Just decide for us": Gemini Decisions API (gemini-decision-1) picks one title
+//   music  { room_id }                          a short-lived token for Lyria RealTime mood music (the browser connects itself)
 // The VAPID key pair is generated here the first time and kept in public.server_keys (RLS, service role only).
 import { createClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
@@ -112,6 +114,55 @@ Deno.serve(async (req) => {
         if (!error) n++;
       }));
       return json({ embedded: n, model });
+    }
+
+    // ---- "Just decide for us": one closed-set choice question to the Decisions API ----
+    if (body.action === "decide") {
+      const ids: string[] = (body.ids ?? []).filter((x: unknown) => typeof x === "string").slice(0, 60);
+      if (ids.length < 2) return json({ choice: ids[0] ?? null, confidence: 1, probabilities: {} });
+      const { data: mem } = await admin.from("room_members").select("user_id").eq("room_id", roomId);
+      const uids = (mem ?? []).map((m: any) => m.user_id);
+      const [{ data: titles }, { data: swipes }, { data: profs }, { data: room }] = await Promise.all([
+        admin.from("titles").select("id,title,year,media_type,genres,rating,runtime,overview").in("id", ids),
+        admin.from("swipes").select("user_id,title_id,status,liked").in("user_id", uids).in("title_id", ids),
+        admin.from("profiles").select("id,name,note").in("id", uids),
+        admin.from("rooms").select("taste_notes, learned_summary").eq("id", roomId).single(),
+      ]);
+      const first = (id: string) => ((profs ?? []).find((p: any) => p.id === id)?.name ?? "someone").split(" ")[0];
+      const key = (id: string) => (id.startsWith("tv:") ? "t" : "m") + id.split(":")[1];
+      const criteria: Record<string, string> = {};
+      for (const t of titles ?? []) {
+        const votes = (swipes ?? []).filter((s: any) => s.title_id === t.id).map((s: any) => `${first(s.user_id)} ${s.status === "watched" ? (s.liked ? "watched and liked" : "watched") : s.status}`).join(", ");
+        criteria[key(t.id)] = `${t.title} (${t.year ?? ""}; ${(t.genres ?? []).slice(0, 3).join("/")}; rated ${t.rating ?? "?"}/10${t.runtime ? `; ${t.runtime} min` : ""}). Votes: ${votes || "none"}. ${String(t.overview ?? "").slice(0, 160)}`;
+      }
+      const input = [
+        `A group is choosing ONE title to watch together tonight${body.mood ? ` (mood: ${String(body.mood).slice(0, 40)})` : ""}.`,
+        room?.taste_notes ? `Their notes: ${room.taste_notes}` : "",
+        room?.learned_summary ? `What we know about their taste: ${room.learned_summary}` : "",
+        ...(profs ?? []).filter((p: any) => p.note).map((p: any) => `${first(p.id)} says: ${p.note}`),
+        "Prefer titles everyone wants, that fit the mood, and that are well rated. Avoid anything someone is lukewarm about when there is a clearer favourite.",
+      ].filter(Boolean).join("\n");
+      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/decisions", {
+        method: "POST", headers: { "x-goog-api-key": GEMINI, "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "gemini-decision-1", input, questions: { tonight: { type: "choice", instructions: "Which title should this group watch tonight?", criteria } } }),
+      });
+      if (!r.ok) { const e = (await r.text()).slice(0, 300); console.error("decide", r.status, e); return json({ error: `decisions ${r.status}` }, 502); }
+      const d = await r.json();
+      const a = d.answers?.tonight ?? {};
+      const back = (k: string) => (k?.startsWith("t") ? "tv:" : "movie:") + String(k ?? "").slice(1);
+      return json({ choice: a.choice ? back(a.choice) : null, confidence: a.confidence ?? null, probabilities: Object.fromEntries(Object.entries(a.probabilities ?? {}).map(([k, v]) => [back(k), v])) });
+    }
+
+    // ---- mood music: a one-use token so the browser can open its own Lyria RealTime stream (the key never leaves the server) ----
+    if (body.action === "music") {
+      const now = Date.now();
+      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/auth_tokens", {
+        method: "POST", headers: { "x-goog-api-key": GEMINI, "Content-Type": "application/json" },
+        body: JSON.stringify({ uses: 1, newSessionExpireTime: new Date(now + 60_000).toISOString(), expireTime: new Date(now + 30 * 60_000).toISOString() }),
+      });
+      if (!r.ok) { const e = (await r.text()).slice(0, 300); console.error("music token", r.status, e); return json({ error: `token ${r.status}` }, 502); }
+      const j = await r.json();
+      return json({ token: j.name, model: Deno.env.get("MUSIC_MODEL") || "lyria-realtime-exp" });
     }
 
     return json({ error: "unknown action" }, 400);
