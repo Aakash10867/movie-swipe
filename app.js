@@ -1391,6 +1391,11 @@ function usherEnded(reason, resetsAt) {
   setUState("ended");
   setTimeout(() => { if (!U.talk) $("usher").classList.add("hidden"); }, msg ? 1500 : 300);
 }
+// leaving the app (home, app switcher, screen off) stops the music; coming back starts it again
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { if (S.music) { S.music = false; S.musicAway = true; sound().then((m) => m.stopMusic()); } }
+  else if (S.musicAway) { S.musicAway = false; if (!U.talk && !S.musicPaused) $("btn-music").onclick(); else if (U.talk) S.musicPaused = true; }
+});
 // mood music is on by default, but phones only allow sound after a tap: start it on the first tap in a room
 S.musicAuto = store.get("music") !== "0";
 document.addEventListener("pointerdown", (e) => {
