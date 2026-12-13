@@ -3,7 +3,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import * as Mix from "./mix.js";
 import { castOf, certOf, isMature, keywordsOf, partsOf, seasonsOf, type Part } from "./meta.ts";
-import { betaSample, embed, fingerprintText, kmeans, mmrPick, parseVec, sampleIslands, scoreAll, unit } from "./rank.ts";
+import { betaSample, dot, embed, fingerprintText, kmeans, mmrPick, parseVec, sampleIslands, scoreAll, unit } from "./rank.ts";
 import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
 
 const cors = {
@@ -400,12 +400,73 @@ async function genreIds(media: "movie" | "tv") {
 }
 const themeIdCache = new Map<string, number | null>();
 
-async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv", count: number, moodKey: string | undefined) {
+// ---------- a room's own category → TMDB genres + keywords, when its name is clear enough ----------
+// "Heist", "Courtroom dramas", "Space thrillers" resolve; mood names ("Cozy rainy evening") or names TMDB has no keyword for
+// don't, and keep the Gemini path. Every word that carries meaning must map to a genre or a well-used keyword.
+type Cat = { id: string; label: string; genres: number[]; keywords: number[]; skip: { old?: boolean; foreign?: boolean } };
+const FILLER = new Set(["a", "an", "the", "and", "of", "with", "for", "in", "on", "to", "my", "our", "some", "movie", "movies", "film", "films",
+  "show", "shows", "series", "tv", "stuff", "type", "kind", "style", "genre", "picks", "pick", "list", "only", "ones", "good", "best", "great"]);
+const MOODY = new Set(["cozy", "cosy", "chill", "chilled", "chilling", "rainy", "evening", "evenings", "night", "nights", "tonight", "vibes", "vibe",
+  "mood", "feel", "feelgood", "feel-good", "comfort", "comforting", "lazy", "sunday", "weekend", "date", "cute", "sad", "happy", "warm", "late",
+  "binge", "light", "fun", "easy", "relaxing", "wholesome", "dark", "intense", "smart", "mindless", "background", "cry", "laugh", "sleepy", "brain",
+  // era and fame words aren't TMDB keywords: those categories stay on the AI path (which already lifts the bar for them)
+  "old", "older", "classic", "classics", "retro", "vintage", "new", "recent", "latest", "underrated", "hidden", "gems", "popular", "cult"]);
+const GENRE_WORDS: Record<string, string[]> = {
+  thriller: ["Thriller"], thrillers: ["Thriller"], comedy: ["Comedy"], comedies: ["Comedy"], romance: ["Romance"], romantic: ["Romance"],
+  romcom: ["Romance", "Comedy"], romcoms: ["Romance", "Comedy"], horror: ["Horror"], scifi: ["Science Fiction", "Sci-Fi & Fantasy"],
+  "sci-fi": ["Science Fiction", "Sci-Fi & Fantasy"], fantasy: ["Fantasy", "Sci-Fi & Fantasy"], animation: ["Animation"], animated: ["Animation"],
+  crime: ["Crime"], mystery: ["Mystery"], mysteries: ["Mystery"], drama: ["Drama"], dramas: ["Drama"], action: ["Action", "Action & Adventure"],
+  adventure: ["Adventure", "Action & Adventure"], adventures: ["Adventure", "Action & Adventure"], war: ["War", "War & Politics"],
+  documentary: ["Documentary"], documentaries: ["Documentary"], docs: ["Documentary"], family: ["Family"], musical: ["Music"], musicals: ["Music"],
+  western: ["Western"], westerns: ["Western"], historical: ["History"], history: ["History"],
+};
+const catCache = new Map<string, { at: number; v: { genres: number[]; keywords: number[]; clear: boolean } }>();
+async function resolveCategory(label: string, media: "movie" | "tv") {
+  const ck = `${media}|${label.toLowerCase()}`, hit = catCache.get(ck);
+  if (hit && hit.at > Date.now() - 6 * 3600_000) return hit.v;
+  const gmap = await genreIds(media);
+  const words = label.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, " ").split(/\s+/).filter((w) => w && !FILLER.has(w));
+  const none = { genres: [] as number[], keywords: [] as number[], clear: false };
+  if (!words.length || words.some((w) => MOODY.has(w))) { catCache.set(ck, { at: Date.now(), v: none }); return none; }
+  // a keyword only counts if it's an exact name match and TMDB has a fair number of titles under it
+  const keyword = async (phrase: string): Promise<number | null> => {
+    const forms = [...new Set([phrase, phrase.replace(/ies$/, "y"), phrase.replace(/s$/, "")])];
+    try {
+      const k = await tmdb(`/search/keyword`, { query: phrase });
+      const m = (k.results ?? []).find((x: any) => forms.includes(String(x.name).toLowerCase()));
+      if (!m) return null;
+      const d = await tmdb(`/discover/${media}`, { with_keywords: m.id, "vote_count.gte": 20 });
+      return (d.total_results ?? 0) >= 15 ? m.id : null;
+    } catch { return null; }
+  };
+  const genres = new Set<number>(), keywords = new Set<number>();
+  const whole = words.length > 1 ? await keyword(words.join(" ")) : null;
+  if (whole) keywords.add(whole);
+  else for (const w of words) {
+    const g = (GENRE_WORDS[w] ?? []).map((n) => gmap.get(n)).filter(Boolean) as number[];
+    if (g.length) { genres.add(g[0]); continue; }
+    const k = await keyword(w);
+    if (!k) { catCache.set(ck, { at: Date.now(), v: none }); return none; }
+    keywords.add(k);
+  }
+  const v = { genres: [...genres], keywords: [...keywords], clear: genres.size + keywords.size > 0 };
+  catCache.set(ck, { at: Date.now(), v });
+  return v;
+}
+
+// `cat`: fill one of the room's own categories the same way (its genres/keywords replace the genre draw; themes, cinemas,
+// sequels and topic chips are left out; taste comes from what the room loved inside the category)
+async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv", count: number, moodKey: string | undefined, cat: Cat | null = null) {
   const { ids, prefs, swipes } = await roomContext(admin, roomId);
-  const { data: deckRows } = await admin.from("room_deck").select("title_id, reason, added_at, titles(year,media_type,genres,original_language,runtime,votes,rating)").eq("room_id", roomId);
+  const { data: deckRows } = await admin.from("room_deck").select("title_id, reason, added_at, mood_tag, titles(year,media_type,genres,original_language,runtime,votes,rating)").eq("room_id", roomId);
   const swiped = new Set((swipes ?? []).map((s: any) => s.title_id));
   const seen = new Set<string>([...(deckRows ?? []).map((d: any) => d.title_id), ...swiped]);
-  const queued = (deckRows ?? []).filter((d: any) => !swiped.has(d.title_id) && d.titles?.media_type === media).map((d: any) => d.titles);
+  const queued = (deckRows ?? []).filter((d: any) => !swiped.has(d.title_id) && d.titles?.media_type === media && (!cat || d.mood_tag === cat.id)).map((d: any) => d.titles);
+  const skipBar = cat?.skip ?? {};
+  const catWhat: Record<string, string> = cat ? {
+    ...(cat.genres.length ? { with_genres: cat.genres.join(",") } : {}),
+    ...(cat.keywords.length ? { with_keywords: cat.keywords.join("|") } : {}),
+  } : {};
 
   // target mix: each person's (learned from their positive swipes of this media type), averaged for the room
   // learning is a like-rate per bucket: each person's positives against everything they swiped
@@ -454,7 +515,7 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   };
   // TMDB filters for "acclaimed enough for how far away it is": old and foreign titles need a high rating and many votes
   const barQ = (decade: string | null, region: string): Record<string, number> => {
-    const b = Mix.barFor(decade ? Mix.decadeBounds(decade) : null, region);
+    const b = Mix.barFor(decade ? Mix.decadeBounds(decade) : null, region, skipBar);
     return b.rating ? { "vote_average.gte": b.rating, "vote_count.gte": b.votes } : {};
   };
   // one query per sampled combination; loosen filters (length → fame → decade → genre) until something comes back.
@@ -469,21 +530,29 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
     const bar = barQ(decade, region);
     const [from, to] = Mix.decadeRange(decade);
     // animation / documentary nights replace the genre; live-action leaves both out
-    const what = force.keyword ? { with_keywords: force.keyword } : format === "animated" ? { with_genres: 16 } : format === "doc" ? { with_genres: 99 }
+    const what = cat ? catWhat : force.keyword ? { with_keywords: force.keyword } : format === "animated" ? { with_genres: 16 } : format === "doc" ? { with_genres: 99 }
       : { with_genres: gmap.get(genre), without_genres: [16, 99].filter((g) => g !== gmap.get(genre)).join(",") };
     const fameQ: Record<string, number> = Mix.fameRange(fame) ?? {};
     const fameOk = !bar["vote_count.gte"] || !fameQ["vote_count.lte"] || fameQ["vote_count.lte"] >= bar["vote_count.gte"];
-    const layers: Record<string, any>[] = [
+    // inside a category the language is loosened before the category itself (a Korean heist may not exist; a heist does)
+    const layers: Record<string, any>[] = cat ? [
+      what, { with_original_language: langQ },
+      { [`${dateKey}.gte`]: from, [`${dateKey}.lte`]: to },
+      fameOk ? fameQ : {},
+      len ? Mix.lengthRange(len) : {},
+    ] : [
       { ...what, with_original_language: langQ },
       { [`${dateKey}.gte`]: from, [`${dateKey}.lte`]: to },
       fameOk ? fameQ : {},
       len ? Mix.lengthRange(len) : {},
     ];
+    const langAt = cat ? 2 : 1, decadeAt = cat ? 3 : 2; // how many layers must be kept for language / decade to be in the query
     for (let keep = layers.length; keep >= 1; keep--) {
       const q = Object.assign({}, ...layers.slice(0, keep));
       // without the decade layer the bar can't know the era: fall back to the region's bar, and passesBar checks each title's own year
-      const got = await discover({ ...q, ...(keep >= 2 ? bar : barQ(null, region)) }, slot);
-      const ok = got.filter((c: Pick) => Mix.passesBar(c));
+      const filt = keep >= decadeAt ? bar : keep >= langAt ? barQ(null, region) : {};
+      const got = await discover({ ...q, ...filt }, slot);
+      const ok = got.filter((c: Pick) => Mix.passesBar(c, skipBar));
       if (ok.length >= 3 || keep === 1) return ok;
     }
     return [];
@@ -494,14 +563,19 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   const langOk = (l: string | null) => !l || langSets.every((s: string[]) => s.includes(l));
   const keep = (x: { genres: string[]; original_language: string | null; key: string }) => !seen.has(x.key) && !x.genres.some((g) => neverNames.has(g)) && langOk(x.original_language);
   // the bar applies to everything gathered for ✨ Any except sequels and what's in cinemas
-  const keepBar = (x: any) => keep(x) && Mix.passesBar(x);
-  const taste = await safeTaste(admin, roomId, ids, media, null, swipes ?? []);
+  const keepBar = (x: any) => keep(x) && Mix.passesBar(x, skipBar);
+  const taste = await safeTaste(admin, roomId, ids, media, cat?.id ?? null, swipes ?? []);
   const nNearby = Math.round(nFit * taste.nearbyShare);
   // taste islands: two picked with an equal voice for each person; each gathers titles near itself
-  const chosen = sampleIslands(taste.islands, taste.recent, 2);
+  const chosen = cat ? [] : sampleIslands(taste.islands, taste.recent, 2);
   const titleOf = new Map<string, string>((swipes ?? []).map((s: any) => [s.title_id, s.titles?.title]));
   let seeds = chosen.flatMap((isl) => [...isl.members].sort(() => Math.random() - 0.5).slice(0, 2)).map((id) => ({ id, title: titleOf.get(id) }));
-  if (!seeds.length) seeds = (swipes ?? []).filter((s: any) => s.titles?.media_type === media && (s.status === "want" || s.liked === true)).slice(0, 12)
+  // inside a category: seeds and the "close to" direction come from what the room loved there
+  let catCentroids: number[][] = [];
+  if (cat) {
+    seeds = [...new Set(taste.catLovedIds)].sort(() => Math.random() - 0.5).slice(0, 3).map((id) => ({ id, title: titleOf.get(id) }));
+    if (taste.catLoved.length >= 2) { const sum = new Array(taste.catLoved[0].length).fill(0); for (const v of taste.catLoved) for (let i = 0; i < sum.length; i++) sum[i] += v[i]; catCentroids = [unit(sum)]; }
+  } else if (!seeds.length) seeds = (swipes ?? []).filter((s: any) => s.titles?.media_type === media && (s.status === "want" || s.liked === true)).slice(0, 12)
     .sort(() => Math.random() - 0.5).slice(0, 2).map((s: any) => ({ id: s.title_id, title: s.titles?.title }));
   const since = new Date(Date.now() - 548 * 864e5).toISOString().slice(0, 10);
   // explore: mostly a theme the room hasn't been shown lately (heist, time loop, courtroom…), sometimes the region it has seen least
@@ -521,7 +595,7 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
     } catch { return null; }
   };
   const explore = async (): Promise<Pick[]> => {
-    if (Math.random() < 0.65) {
+    if (!cat && Math.random() < 0.65) {
       const id = await themeId(theme);
       if (id) {
         const got = await query("theme", { keyword: id, region: Math.random() < 0.7 ? "en" : rareRegion });
@@ -570,18 +644,21 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   };
   const [corePools, nearbyPool, freshPool, explorePool, trendPool, theatrePool, extraPicks, topicPool] = await Promise.all([
     Promise.all(Array.from({ length: 4 }, () => query("fit"))),
-    gatherNearby(admin, roomId, media, seeds, chosen.map((i) => i.centroid), nameById, keep),
+    gatherNearby(admin, roomId, media, seeds, cat ? catCentroids : chosen.map((i) => i.centroid), nameById, keep),
     // fresh: released in the last 18 months — any region; foreign new releases need a good early rating
     nFresh ? (async () => {
       const region = Mix.sampleBucket(target.region, current.region), far = region !== "en" && region !== "hi";
-      return discover({ [`${dateKey}.gte`]: since, "vote_count.gte": far ? 40 : 20, ...(far ? { "vote_average.gte": 7 } : {}), with_original_language: pickLang(region) }, "new");
+      const q = { ...catWhat, [`${dateKey}.gte`]: since, "vote_count.gte": far ? 40 : 20, ...(far && !skipBar.foreign ? { "vote_average.gte": 7 } : {}) };
+      const got = await discover({ ...q, with_original_language: pickLang(region) }, "new");
+      // a category's new releases in that language may not exist: try again in any language
+      return cat && got.length < 3 ? [...got, ...await discover(q, "new")] : got;
     })() : Promise.resolve([]),
     // explore (epsilon-greedy): a theme or region the room rarely sees — no longer the oldest decade
     nExplore ? explore() : Promise.resolve([]),
-    nFresh ? trending() : Promise.resolve([]),
-    moodKey && moodKey !== "any" && !moodGenres ? Promise.resolve([]) : theatres(),
-    !moodKey || moodKey === "any" ? followUps(admin, roomId, ids, media, seen) : Promise.resolve([] as Pick[]),
-    !moodKey || moodKey === "any" ? topicQuery() : Promise.resolve([] as Pick[]),
+    nFresh && !cat ? trending() : Promise.resolve([]),
+    cat || (moodKey && moodKey !== "any" && !moodGenres) ? Promise.resolve([]) : theatres(),
+    !cat && (!moodKey || moodKey === "any") ? followUps(admin, roomId, ids, media, seen) : Promise.resolve([] as Pick[]),
+    !cat && (!moodKey || moodKey === "any") ? topicQuery() : Promise.resolve([] as Pick[]),
   ]);
 
   const shuffle = <T,>(a: T[]) => a.map((x) => [Math.random(), x] as const).sort((p, q) => p[0] - q[0]).map((p) => p[1]);
@@ -593,11 +670,14 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   const theatreC = uniqP((theatrePool as Pick[]).filter(moodOk), 10), topicC = uniqP(barP(topicPool as Pick[]), 10);
   const everyone = [...coreC, ...nearC, ...freshC, ...exploreC, ...theatreC, ...topicC];
   try { await withVectors(everyone); } catch (e) { console.error("embed", e); }
+  // inside a category: also rank by closeness to what the category's name means (its fingerprint)
+  let catVec: number[] | null = null;
+  if (cat) { try { catVec = (await embed([`${cat.label} (${media === "tv" ? "series" : "films"})`]))[0]; } catch { /* rank without it */ } }
   // one ranker: close to the room's tastes, a light pull away from no's, likely-already-seen down, quality and the room's mix up a little
   scoreAll(everyone, {
-    islands: taste.islands, catLoved: [], nos: taste.nos,
+    islands: taste.islands, catLoved: cat ? taste.catLoved : [], nos: taste.nos,
     extra: (c: Pick) => 2 * Mix.balanceBonus({ ...c, runtime: null }, target, current) - 1.2 * taste.seenRate(c)
-      + Math.max(-0.4, Math.min(0.4, (c.rating - 6.5) / 2)) + 0.3 * Math.random(),
+      + Math.max(-0.4, Math.min(0.4, (c.rating - 6.5) / 2)) + 0.3 * Math.random() + (catVec && c.vec ? 2 * dot(c.vec, catVec) : 0),
   });
   const fit = mmrPick([...coreC, ...nearC], nFit, { core: nFit - nNearby, nearby: nNearby });
   const byScore = (a: Pick, b: Pick) => (b.score ?? 0) - (a.score ?? 0);
@@ -606,7 +686,7 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
     ...theatreC.sort(byScore).slice(0, 1), ...topicC.sort(byScore).slice(0, 1), ...(extraPicks as Pick[]).filter((c) => keep(c) && !taken.has(c.key))];
   // top up if a slot came back short
   for (const c of [...coreC, ...nearC].sort(byScore)) { if (all.length >= count) break; if (!all.includes(c)) all.push(c); }
-  const added = await storePicks(admin, roomId, all, null);
+  const added = await storePicks(admin, roomId, all, cat?.id ?? null);
   return { added, pools: { topic: topicC.length, theatres: theatreC.length, followups: (extraPicks as Pick[]).length, core: coreC.length, nearby: nearC.length, fresh: freshC.length, explore: exploreC.length },
     nearby: { share: Math.round(taste.nearbyShare * 100) / 100, picked: all.filter((c) => c.arm === "nearby").length, arms: taste.arms, islands: taste.islands.length },
     embedded: everyone.filter((c) => c.vec).length };
@@ -740,6 +820,20 @@ Deno.serve(async (req) => {
       const queued = (deck ?? []).filter((d: any) => !swipes.some((s: any) => s.title_id === d.title_id)).map((d: any) => d.titles).filter((t: any) => t?.media_type === media);
       const current = Mix.mixOf(queued);
 
+      // a clear category name ("Heist", "Space thrillers") is filled from TMDB with the same rules as ✨ Any — real new releases,
+      // nothing made up, no free-limit gaps. Vague mood names, or too few TMDB results, carry on to the Gemini path below.
+      let tmdbAdded = 0, resolved: any = null;
+      if (custom) {
+        resolved = await resolveCategory(custom.label, media).catch(() => null);
+        if (resolved?.clear) {
+          try {
+            const r = await balancedRefill(admin, roomId, media, count, undefined, { id: custom.id, label: custom.label, genres: resolved.genres, keywords: resolved.keywords, skip });
+            tmdbAdded = r.added;
+            if (r.added >= Math.ceil(count / 2)) return json({ ...r, source: "tmdb", resolved });
+          } catch (e) { console.error("category via tmdb", e); }
+        }
+      }
+
       // while the AI thinks: gather "nearby" titles from what the room loved in this category, and score how each way has been doing
       const seenIds = new Set<string>([...(deck ?? []).map((d: any) => d.title_id), ...swipes.map((s: any) => s.title_id)]);
       const nameById = new Map([...(await genreIds(media))].map(([n, i]) => [i, n]));
@@ -824,7 +918,7 @@ Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "n
       const nNearby = near.length ? Math.round(count * (taste?.nearbyShare ?? 0.25)) : 0;
       const list = mmrPick(everyone, count, { core: count - nNearby, nearby: nNearby });
       const added = list.length ? await storePicks(admin, roomId, list, custom?.id ?? null) : 0;
-      return json({ added, ai: picks.length, nearby: { share: taste ? Math.round(taste.nearbyShare * 100) / 100 : null, pool: near.length, picked: list.filter((c) => c.arm === "nearby").length, arms: taste?.arms } });
+      return json({ added: added + tmdbAdded, tmdb: tmdbAdded, resolved, ai: picks.length, nearby: { share: taste ? Math.round(taste.nearbyShare * 100) / 100 : null, pool: near.length, picked: list.filter((c) => c.arm === "nearby").length, arms: taste?.arms } });
     }
 
     // ---- calibration cards for a new room: well-known titles across genres ----
