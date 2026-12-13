@@ -260,3 +260,7 @@ on conflict (id) do nothing;
 -- trigger room_member_removed (after delete on room_members): if the room is now empty it is deleted;
 --   if its creator is gone, the longest-standing member becomes creator. Covers leave, kick and account deletion.
 -- leave_room(room) -> {deleted, new_creator}; delete_room(room): creator only, cascades deck/matches/moods/watched/tonight.
+
+-- nearby_titles(q text, room uuid, media text, n int): closest catalogue titles (pgvector, HNSW) to a taste vector that aren't
+-- in the room's deck yet. Service role only; used by the deck function's "nearby" source. See migration nearby_titles.
+-- user_prefs keys "taste:<title id>" hold answers to the once-a-day taste question (["yes"] / ["some"] / ["no"]).

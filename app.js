@@ -360,7 +360,8 @@ const MOODS = {
 const fitsMood = (t, mood) => mood.startsWith("c:") ? S.deckTags?.get(t.id) === mood.slice(2) : mood === "short" ? (t.media_type === "tv" || (t.runtime && t.runtime <= 115)) : !MOODS[mood] || (t.genres || []).some((g) => MOODS[mood].includes(g));
 S.mood = store.get("mood") || "any";
 // "no"/👎 teach strongly, ♥/? only nudge; everything fades over ~2 months
-const W = { want: 0.5, maybe: 0.25, liked: 0.6, seen: 0.2, disliked: -1, no: -0.8 };
+// a left swipe means "not tonight", not "never": it only leans away a little
+const W = { want: 0.5, maybe: 0.25, liked: 0.6, seen: 0.2, disliked: -1, no: -0.3 };
 const daysAgo = (ts) => (Date.now() - new Date(ts).getTime()) / 864e5;
 function swipesOf(uid) {
   return uid === S.user.id ? [...S.swipes.values()] : [...S.others.values()].flat().filter((o) => o.user_id === uid);
@@ -536,12 +537,14 @@ async function loadDeck(opt = {}) {
   sampleOrder(S.deck, sc);
   spaceVoted(S.deck);
   spreadOut(S.deck);
+  placeToday(sc, pin.length);
   for (const id of [...pin].reverse()) { const i = S.deck.findIndex((t) => t.id === id); if (i > 0) S.deck.unshift(S.deck.splice(i, 1)[0]); }
   for (let i = 5; i < S.deck.length - 1; i += 6) {
     const j = i + 1 + Math.floor(Math.random() * (S.deck.length - i - 1));
     const [w] = S.deck.splice(j, 1); S.deck.splice(i, 0, { ...w, wildcard: true });
   }
   if (S.qTop) S.deck.unshift(S.qTop);
+  prepareTasteQ();
   const moodKey = S.mood + S.media;
   const matching = S.mood === "any" ? -1 : S.deck.filter((t) => fitsMood(t, S.mood)).length;
   S.moodEmpty = false;
@@ -596,8 +599,8 @@ function cardHTML(t) {
   const waiting = !S.swipes.has(t.id) && (S.others.get(t.id) || []).some((o) => o.user_id !== S.user.id);
   const len = t.runtime ? (t.media_type === "movie" ? `${Math.floor(t.runtime / 60)}h ${t.runtime % 60}m` : `${t.runtime}m eps`) : "";
   // one tag at most, most useful first
-  const tag = t.back?.both ? ["gold", "🤔 You both said maybe"] : waiting ? ["wait", "⏳ Waiting on you"]
-    : t.back ? ["", "↺ Back again"] : t.source === "calibration" ? ["", "🎯 Calibration"] : t.source === "new" ? ["", "🆕 New"]
+  const tag = t.back?.both ? ["gold", "🤔 You both said maybe"] : t.today ? ["wait", `✨ Today's 5 · ${t.today}`] : waiting ? ["wait", "⏳ Waiting on you"]
+    : t.back ? ["", "↺ Back again"] : t.source === "calibration" ? ["", "🎯 Calibration"] : t.source === "new" ? ["", "🆕 New"] : t.source === "nearby" ? ["", "🧭 Near your likes"]
     : t.source === "throwback" ? ["", "🎞️ Throwback"] : t.wildcard || t.source === "explore" || t.source === "different" ? ["", "🃏 Wildcard"] : null;
   return `<div class="shade"></div>
     <div class="stamp want">WANT</div><div class="stamp no">NOPE</div><div class="stamp seen">SEEN IT</div><div class="stamp maybe">MAYBE</div>
@@ -787,10 +790,10 @@ document.querySelectorAll(".act[data-act]").forEach((b) => b.onclick = () => {
 });
 
 async function decide(t, status) {
-  if (t.qcard) { S.qTop = null; S.deck.shift(); renderDeck(); return skipQuestion(t.qcard); }
+  if (t.qcard) { S.qTop = null; S.deck.shift(); renderDeck(); return t.qcard === "taste" ? null : skipQuestion(t.qcard); }
   S.deck.shift(); S.session.sinceQ++; S.session.swipes++;
   maybeQuestion(); renderDeck();
-  if (S.session.swipes % 20 === 0) maybeLearn();
+  if (S.session.swipes % 50 === 0) maybeLearn();
   if (S.deck.length < 5) refill();
   await saveSwipe(t, status, null);
   if (status === "watched") askLiked(t);
@@ -1366,6 +1369,66 @@ function renderReviews() {
     obs.observe($(id), { attributes: true, attributeFilter: ["class"] });
 })();
 
+
+// ---------- Today's 5: a small daily set of titles someone else in the room liked, for you to weigh in on ----------
+// (Hinge-style: a few chosen cards a day rather than a pile; no notifications, and their vote stays hidden.)
+function dayKey() { return new Date().toLocaleDateString("en-CA"); } // YYYY-MM-DD in local time (a declaration, so it works before this line runs)
+function todaySet() {
+  const k = `today5-${S.user.id}-${S.room.id}-${S.media}`;
+  const saved = JSON.parse(store.get(k) || "null");
+  return { k, saved: saved?.day === dayKey() ? saved.ids : null };
+}
+function placeToday(sc, pinned) {
+  const { k, saved } = todaySet();
+  let ids = saved;
+  if (!ids) {
+    // others said want/maybe, you haven't swiped it; prefer the ones the app is least sure about for you
+    const cands = S.deck.filter((t) => !t.back && !S.swipes.has(t.id) && (S.others.get(t.id) || []).some((o) => o.user_id !== S.user.id && (o.status === "want" || o.status === "maybe")));
+    if (!cands.length) return;
+    const xs = cands.map((t) => sc.get(t.id)).sort((a, b) => a - b), mid = xs[Math.floor(xs.length / 2)];
+    const wanted = (t) => (S.others.get(t.id) || []).some((o) => o.status === "want") ? 0.3 : 0;
+    ids = cands.sort((a, b) => (Math.abs(sc.get(a.id) - mid) - wanted(a)) - (Math.abs(sc.get(b.id) - mid) - wanted(b))).slice(0, 5).map((t) => t.id);
+    store.set(k, JSON.stringify({ day: dayKey(), ids }));
+  }
+  const today = ids.map((id) => S.deck.find((t) => t.id === id && !S.swipes.has(id))).filter(Boolean);
+  if (!today.length) return;
+  for (const t of today) { t.today = `${ids.indexOf(t.id) + 1} of ${ids.length}`; S.deck.splice(S.deck.indexOf(t), 1); }
+  // spread them through the first dozen cards, never in front of the card being read
+  today.forEach((t, i) => S.deck.splice(Math.min(S.deck.length, pinned + 1 + i * 3), 0, t));
+}
+
+// ---------- one taste question a day: "Aakash has been loving films like A, B and C. Good for a movie night?" ----------
+var tasteQBusy = false;
+async function prepareTasteQ() {
+  if (tasteQBusy || S.tasteQ || store.get(`tasteQ-${S.user.id}`) === dayKey() || S.members.length < 2) return;
+  tasteQBusy = true;
+  try {
+    const mine = S.prefs.get(S.user.id) || {};
+    const others = S.members.filter((m) => m.id !== S.user.id).sort(() => Math.random() - 0.5);
+    for (const m of others) {
+      const loves = [...S.others.values()].flat().filter((o) => o.user_id === m.id && (o.status === "want" || (o.status === "watched" && o.liked === true)))
+        .map((o) => S.titles.get(o.title_id) || o.titles).filter((t) => t?.media_type === S.media && t.poster_path);
+      if (loves.length < 6) continue;
+      const lovedIds = new Set(loves.map((t) => t.id));
+      for (const seed of loves.sort(() => Math.random() - 0.5).slice(0, 4)) {
+        if (mine["taste:" + seed.id] || S.swipes.has(seed.id)) continue;
+        const { data } = await sb.rpc("similar_titles", { tid: seed.id, n: 30 });
+        const near = (data || []).filter((t) => lovedIds.has(t.id) && t.id !== seed.id).slice(0, 2);
+        if (near.length < 2) continue;
+        S.tasteQ = { owner: m.id, seed, near };
+        return;
+      }
+    }
+  } catch (e) { console.warn("taste question", e.message); } finally { tasteQBusy = false; }
+}
+function maybeTasteQ() {
+  if (!S.tasteQ || S.qTop || S.session.sinceQ < 10 || store.get(`tasteQ-${S.user.id}`) === dayKey()) return false;
+  store.set(`tasteQ-${S.user.id}`, dayKey()); S.session.sinceQ = 0;
+  S.qTop = { qcard: "taste", id: "q:taste", taste: S.tasteQ }; S.tasteQ = null;
+  S.deck.unshift(S.qTop);
+  return true;
+}
+
 // ---------- question cards: scheduling, answering, skipping ----------
 const QLADDER = [0, 3, 7, 30]; // days until a skipped question returns (0 = next session)
 function dueQuestion() {
@@ -1378,15 +1441,26 @@ function dueQuestion() {
   return null;
 }
 function maybeQuestion() {
-  if (S.qTop || S.session.qShown >= 2 || S.session.sinceQ < 10) return;
+  if (S.qTop || S.session.sinceQ < 10) return;
+  if (S.session.qShown >= 2) return maybeTasteQ();
   const calibLeft = S.deck.some((t) => t.source === "calibration");
   if (calibLeft && S.swipes.size < 10) return;
-  const q = dueQuestion(); if (!q) return;
+  const q = dueQuestion(); if (!q) return maybeTasteQ();
   S.session.asked.add(q.key); S.session.qShown++; S.session.sinceQ = 0;
   S.qTop = { qcard: q.key, id: "q:" + q.key };
   S.deck.unshift(S.qTop);
 }
+var TASTE_OPTS = [["yes", "Yes, count me in"], ["some", "Sometimes"], ["no", "Not my thing"]];
 function qcardHTML(t) {
+  if (t.qcard === "taste") {
+    const { owner, seed, near } = t.taste, kind = S.media === "movie" ? "films" : "series";
+    const names = [seed, ...near].map((x) => `<b>${esc(x.title)}</b>`);
+    return `<div class="qicon">🍿</div>
+    <div class="qsub">Quick question · once a day at most</div>
+    <div class="qtitle">${esc(nameOf(owner))} has been loving ${kind} like ${names[0]}, ${names[1]} and ${names[2]}. Good for a movie night?</div>
+    <div class="qopts">${TASTE_OPTS.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join("")}</div>
+    <div class="qsub">Swipe away to skip</div>`;
+  }
   const q = QUESTIONS.find((x) => x.key === t.qcard);
   const prev = ans(S.user.id, q.key) || [];
   const refresh = prev.length > 0;
@@ -1398,6 +1472,14 @@ function qcardHTML(t) {
     <div class="qsub">${q.multi ? "Pick any · " : ""}Swipe away to skip for now</div>`;
 }
 function bindQcard(el, t) {
+  if (t.qcard === "taste") {
+    el.querySelectorAll(".qopts button").forEach((b) => b.onclick = async () => {
+      S.qTop = null; S.deck.shift(); renderDeck();
+      await savePref("taste:" + t.taste.seed.id, { answer: [b.dataset.v], answered_at: new Date().toISOString(), skips: 0, next_ask_at: null });
+      toast(b.dataset.v === "no" ? "Got it, fewer of those for you 👍" : "Thanks, noted 👍");
+    });
+    return;
+  }
   const q = QUESTIONS.find((x) => x.key === t.qcard);
   const btns = [...el.querySelectorAll(".qopts button")], done = el.querySelector(".qdone");
   const sync = () => { done.textContent = btns.some((b) => b.classList.contains("on")) ? (ans(S.user.id, q.key) ? "Save" : "Done") : "Done"; };
@@ -1484,7 +1566,7 @@ let learning = false;
 async function maybeLearn(force) {
   if (learning || !S.room) return;
   const total = S.swipes.size + [...S.others.values()].reduce((a, x) => a + x.length, 0);
-  if (!force && (total < 10 || total - (S.room.learned_swipes || 0) < 20)) return;
+  if (!force && (total < 10 || total - (S.room.learned_swipes || 0) < 100)) return; // the summary is refreshed every 100 swipes
   learning = true; if (force) $("learned").textContent = "Thinking…";
   try {
     const r = await fn({ action: "learn", room_id: S.room.id });
