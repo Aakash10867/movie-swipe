@@ -463,13 +463,14 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
     const decade = force.decade ?? Mix.sampleBucket(target.decade, current.decade);
     const fame = Mix.sampleBucket(target.fame, current.fame), region = force.region ?? Mix.sampleBucket(target.region, current.region);
     const genre = Mix.sampleBucket(target.genre, current.genre), len = media === "movie" ? Mix.sampleBucket(target.length, current.length) : null;
-    const format = Mix.sampleBucket(target.format, current.format);
+    // inside a mood, keep to its genres: animation/documentary only when the mood itself is about them
+    const format = moodGenres ? (moodGenres.includes("Animation") && genre === "Animation" ? "animated" : "live") : Mix.sampleBucket(target.format, current.format);
     const langQ = pickLang(region);
     const bar = barQ(decade, region);
     const [from, to] = Mix.decadeRange(decade);
     // animation / documentary nights replace the genre; live-action leaves both out
     const what = force.keyword ? { with_keywords: force.keyword } : format === "animated" ? { with_genres: 16 } : format === "doc" ? { with_genres: 99 }
-      : { with_genres: gmap.get(genre), without_genres: [16, 99].join(",") };
+      : { with_genres: gmap.get(genre), without_genres: [16, 99].filter((g) => g !== gmap.get(genre)).join(",") };
     const fameQ: Record<string, number> = Mix.fameRange(fame) ?? {};
     const fameOk = !bar["vote_count.gte"] || !fameQ["vote_count.lte"] || fameQ["vote_count.lte"] >= bar["vote_count.gte"];
     const layers: Record<string, any>[] = [
@@ -570,7 +571,6 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   const [corePools, nearbyPool, freshPool, explorePool, trendPool, theatrePool, extraPicks, topicPool] = await Promise.all([
     Promise.all(Array.from({ length: 4 }, () => query("fit"))),
     gatherNearby(admin, roomId, media, seeds, chosen.map((i) => i.centroid), nameById, keep),
-    // fresh: released in the last 18 months
     // fresh: released in the last 18 months — any region; foreign new releases need a good early rating
     nFresh ? (async () => {
       const region = Mix.sampleBucket(target.region, current.region), far = region !== "en" && region !== "hi";
