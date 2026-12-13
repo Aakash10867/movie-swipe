@@ -502,8 +502,12 @@ async function embedMissing() {
   embedding = false;
 }
 
-async function loadDeck() {
-  if (S.loading && S.deck[0] && !S.deck[0].qcard) S.pinTop = S.deck[0].id;
+async function loadDeck(opt = {}) {
+  // keep what's on screen where it is: on first open the cached top card, and on a background refill
+  // the card being read plus the one peeking behind it (a fresh shuffle would otherwise bury them)
+  const front = S.deck.filter((t) => !t.qcard);
+  if (S.loading && front[0]) S.pinFront = [front[0].id];
+  else if (opt.keepFront && S.deckView === "cards" && !S.moodLoading) S.pinFront = front.slice(0, 2).map((t) => t.id);
   const { data } = await sb.from("room_deck").select(`reason, source, added_at, mood_tag, titles!inner(${TCOLS})`).eq("room_id", S.room.id)
     .eq("titles.media_type", S.media).order("added_at", { ascending: false }).limit(300);
   S.titles = S.titles || new Map();
@@ -528,11 +532,11 @@ async function loadDeck() {
   });
   computeMix(shown);
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
-  const pin = S.pinTop; S.pinTop = null;
+  const pin = S.pinFront || []; S.pinFront = null;
   sampleOrder(S.deck, sc);
   spaceVoted(S.deck);
   spreadOut(S.deck);
-  if (pin) { const i = S.deck.findIndex((t) => t.id === pin); if (i > 0) S.deck.unshift(S.deck.splice(i, 1)[0]); }
+  for (const id of [...pin].reverse()) { const i = S.deck.findIndex((t) => t.id === id); if (i > 0) S.deck.unshift(S.deck.splice(i, 1)[0]); }
   for (let i = 5; i < S.deck.length - 1; i += 6) {
     const j = i + 1 + Math.floor(Math.random() * (S.deck.length - i - 1));
     const [w] = S.deck.splice(j, 1); S.deck.splice(i, 0, { ...w, wildcard: true });
@@ -565,7 +569,7 @@ async function refill(force, urgent) {
   try {
     const r = await fn({ action: "refill", room_id: S.room.id, media_type: media, count: 12, mood: S.mood, custom_mood: S.mood.startsWith("c:") ? { id: S.mood.slice(2) } : undefined });
     if (media === S.media) {
-      const before = S.deck.length; S.refilling = false; await loadDeck(); embedMissing();
+      const before = S.deck.length; S.refilling = false; await loadDeck({ keepFront: true }); embedMissing();
       if (force && S.deck.length === before) toast("No new picks right now");
     }
   } catch (e) { failed = e; }
@@ -708,7 +712,10 @@ function renderDeckNow() {
   renderDeckCards();
 }
 function renderDeckCards() {
-  const d = $("deck"); d.innerHTML = "";
+  const d = $("deck");
+  const cur = d.querySelector(".card:not(.back):not(.skeleton)");
+  if (!S.sw && cur && S.deck[0] && cur.dataset.id === String(S.deck[0].id) && !cur.dataset.flung) return renderBackCard(d, cur);
+  d.innerHTML = "";
   if (!S.deck.length && S.loading) { d.innerHTML = `<div class="card skeleton"><div class="sk-info"><i></i><i></i><i class="short"></i></div></div>`; return; }
   if (!S.deck.length) {
     d.innerHTML = `<div class="empty">${S.refilling ? `<div class="spinner"></div><div>Finding ${S.media === "movie" ? "films" : "series"} you'll both like…</div>` : `<div style="font-size:40px">🎞️</div><div>You're all caught up.</div><button class="btn btn-red sm" id="btn-more">Get more picks</button>`}</div>`;
@@ -716,13 +723,26 @@ function renderDeckCards() {
     return;
   }
   const [top, next] = S.deck;
-  if (next && !next.qcard) { const c = document.createElement("div"); c.className = "card back"; c.style.backgroundImage = `url(${poster(next.poster_path)})`; c.innerHTML = cardHTML(next); d.appendChild(c); }
-  if (top.qcard) { const c = document.createElement("div"); c.className = "card qcard"; c.innerHTML = qcardHTML(top); d.appendChild(c); bindQcard(c, top); drag(c, top); return; }
-  const c = document.createElement("div"); c.className = "card"; c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(top);
+  if (next && !next.qcard) d.appendChild(backCard(next));
+  if (top.qcard) { const c = document.createElement("div"); c.className = "card qcard"; c.dataset.id = top.id; c.innerHTML = qcardHTML(top); d.appendChild(c); bindQcard(c, top); drag(c, top); return; }
+  const c = document.createElement("div"); c.className = "card"; c.dataset.id = top.id; c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(top);
   const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"); shown[top.id] = Date.now(); store.set("shown-" + S.user.id, JSON.stringify(shown));
   d.appendChild(c); drag(c, top);
   saveSnap();
   // preload
+  for (const t of S.deck.slice(2, 5)) { const i = new Image(); i.src = poster(t.poster_path); }
+}
+
+function backCard(t) {
+  const c = document.createElement("div"); c.className = "card back"; c.dataset.id = t.id;
+  c.style.backgroundImage = `url(${poster(t.poster_path)})`; c.innerHTML = cardHTML(t); return c;
+}
+// same card still on top (e.g. a refill landed while it was being read): leave it alone, only refresh the one behind
+function renderBackCard(d, cur) {
+  const next = S.deck[1], old = d.querySelector(".card.back");
+  if (old && next && old.dataset.id === String(next.id)) return;
+  old?.remove();
+  if (next && !next.qcard) d.insertBefore(backCard(next), cur);
   for (const t of S.deck.slice(2, 5)) { const i = new Image(); i.src = poster(t.poster_path); }
 }
 
@@ -754,6 +774,7 @@ const DIR_ACT = { right: "want", left: "no", up: "watched", down: "maybe" };
 const ACT_DIR = { want: "right", no: "left", watched: "up", maybe: "down" };
 
 function fling(el, dir, t) {
+  if (el) el.dataset.flung = 1;
   const x = { right: 600, left: -600, up: 0, down: 0 }[dir], y = { up: -900, down: 900, right: 60, left: 60 }[dir];
   el.style.transition = "transform .3s ease-out"; el.style.transform = `translate(${x}px, ${y}px) rotate(${x / 20}deg)`;
   const st = el.querySelector(`.stamp.${{ right: "want", left: "no", up: "seen", down: "maybe" }[dir]}`); if (st) st.style.opacity = 1;
