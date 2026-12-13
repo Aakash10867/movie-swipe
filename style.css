@@ -104,8 +104,8 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .spinner { width: 36px; height: 36px; border: 4px solid #333; border-top-color: var(--pink); border-radius: 50%; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* swipe legend: training wheels. Quiet labels on the card edges for the first ~20 swipes, fading out over the last few;
-   after that only the one you drag toward appears (Tinder/Bumble/Instagram: teach once, then get out of the way) */
+/* swipe legend: training wheels. Quiet labels on the card edges for the first 15 swipes, fading out by 20; after that
+   they're gone for good, even while dragging — the stamp on the card says it (Tinder: teach once, then get out of the way) */
 .deck-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 8px 0 18px; --o: .45; }
 .edge { position: absolute; z-index: 3; pointer-events: none; font-size: 10px; font-weight: 800; letter-spacing: 1.5px; padding: 3px 9px;
   border: 1.5px solid; border-radius: 999px; background: rgba(14,14,16,.45); white-space: nowrap; opacity: var(--o);
@@ -115,7 +115,7 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .edge.e-seen { left: 50%; top: 4px; --pos: translate(-50%, -50%); color: var(--blue); border-color: var(--blue); }
 .edge.e-maybe { left: 50%; bottom: 0; --pos: translate(-50%, 50%); color: var(--yellow); border-color: var(--yellow); }
 .deck-wrap[data-dir] .edge { opacity: calc(var(--o) * .5); }
-.deck-wrap[data-dir="left"] .e-no, .deck-wrap[data-dir="right"] .e-want, .deck-wrap[data-dir="up"] .e-seen, .deck-wrap[data-dir="down"] .e-maybe { opacity: .9; --s: 1.12; background: rgba(14,14,16,.75); }
+.deck-wrap[data-dir="left"] .e-no, .deck-wrap[data-dir="right"] .e-want, .deck-wrap[data-dir="up"] .e-seen, .deck-wrap[data-dir="down"] .e-maybe { opacity: calc(var(--o) * 2); --s: 1.12; background: rgba(14,14,16,.75); }
 .deck-wrap.no-legend .edge, .deck-wrap:has(.card:not(.back).open) .edge, .deck-wrap:has(.card.expanded) .edge,
 .deck-wrap:has(.undo-pill:not(.hidden)) .e-maybe { opacity: 0 !important; }
 /* undo floats on the card's bottom edge (where MAYBE sits), so it takes no height of its own */
@@ -367,7 +367,7 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .seenbar .sb-nope { color: var(--red); border-color: var(--red); }
 .seenbar .sb-meh { color: var(--blue); border-color: var(--blue); }
 .seenbar .sb-liked { color: var(--green); border-color: var(--green); }
-.deck-wrap[data-seen] .seenbar { opacity: 1; transform: none; }
+.deck-wrap[data-seen] .seenbar { opacity: var(--ob, 1); transform: none; }
 .deck-wrap[data-seen] .e-seen { opacity: 0 !important; }
 .deck-wrap[data-seen="nope"] .sb-nope, .deck-wrap[data-seen="meh"] .sb-meh, .deck-wrap[data-seen="liked"] .sb-liked { opacity: 1; transform: scale(1.08); }
 .deck-wrap[data-seen="nope"] .sb-nope { background: var(--red); color: #fff; }

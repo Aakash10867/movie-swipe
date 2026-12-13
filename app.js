@@ -973,9 +973,12 @@ function syncLegend() {
   // full (quiet) for the first 15 swipes, fading to nothing by 20; the dragged-toward label still shows after that
   const n = +(store.get("legendSwipes-" + S.user?.id) || 0), o = n < 15 ? 0.45 : n < 20 ? 0.45 * (20 - n) / 5 : 0;
   w.style.setProperty("--o", o.toFixed(2));
+  // the seen-it bar has its own count (up-swipes are rarer): full for the first 3, gone after 6
+  const u = +(store.get("seenSwipes-" + S.user?.id) || 0);
+  w.style.setProperty("--ob", (u < 3 ? 1 : u < 6 ? (6 - u) / 3 : 0).toFixed(2));
 }
 function replayTips() {
-  store.set("coached-" + S.user.id, null); store.set("legendSwipes-" + S.user.id, "0");
+  store.set("coached-" + S.user.id, null); store.set("legendSwipes-" + S.user.id, "0"); store.set("seenSwipes-" + S.user.id, "0");
   showTab("swipe"); syncLegend();
   const el = $("deck").querySelector(".card:not(.back):not(.skeleton):not(.qcard)");
   if (el) coach(el); else toast("Tips will show on the next card");
@@ -1056,6 +1059,7 @@ async function decide(t, status, liked = null) {
   if (t.qcard) { S.qTop = null; S.deck.shift(); renderDeck(); return t.qcard === "taste" ? null : skipQuestion(t.qcard); }
   S.coachStop?.(); S.coachStop = null;
   store.set("legendSwipes-" + S.user.id, String(+(store.get("legendSwipes-" + S.user.id) || 0) + 1));
+  if (status === "watched") store.set("seenSwipes-" + S.user.id, String(+(store.get("seenSwipes-" + S.user.id) || 0) + 1));
   const u = S.lastSwipe = { t, status, dir: ACT_DIR[status], media: S.media, prev: S.swipes.get(t.id), local: S.localSwipes.get(t.id) };
   offerUndo();
   S.deck.shift(); S.session.sinceQ++; S.session.swipes++;
