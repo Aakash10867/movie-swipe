@@ -1411,7 +1411,7 @@ async function prepareTasteQ() {
       if (loves.length < 6) continue;
       const lovedIds = new Set(loves.map((t) => t.id));
       for (const seed of loves.sort(() => Math.random() - 0.5).slice(0, 4)) {
-        if (mine["taste:" + seed.id] || S.swipes.has(seed.id)) continue;
+        if (mine["taste:" + seed.id] || S.swipes.get(seed.id)?.status === "no") continue; // already swiped it is fine: the question is about the kind of film, so the heavier swiper gets one too
         const { data } = await sb.rpc("similar_titles", { tid: seed.id, n: 30 });
         const near = (data || []).filter((t) => lovedIds.has(t.id) && t.id !== seed.id).slice(0, 2);
         if (near.length < 2) continue;
