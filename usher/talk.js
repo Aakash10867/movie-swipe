@@ -143,6 +143,9 @@ export class NoiseGate {
     else if (this.age < c.warmMs) this.floor = Math.min(c.maxFloor, this.floor + (level - this.floor) * 0.3);       // getting to know the room
     else if (level < this.floor) this.floor = this.floor + (level - this.floor) * 0.5;                                    // quieter: at once
     else this.floor = Math.min(c.maxFloor, this.floor + (level - this.floor) * Math.min(1, ms / c.riseMs));             // louder: slowly
+    if (this.age < c.warmMs) return (this.open = false);   // Movie Swipe: the warm-up only learns the room. It used to let loud chunks through, and the first
+                                                           // thing the microphone hears is the end of the intro recording in the room: Gemini answered it in a
+                                                           // sudden, sharper live voice right as "Listening" appeared (Dec 13 2026)
     const threshold = Math.max(c.minLevel, this.floor * c.ratio);
     if (level > threshold) this.lastOpen = this.age;
     this.open = this.age - this.lastOpen <= c.hangMs;
@@ -454,7 +457,7 @@ export function createTalk(opts) {
   // audio context is running, while everything else (microphone, login, token, socket) is still going on behind it.
   // The recap's guide has its own words ("what would you like to know about today's news?"), so its recordings are named intro-recap-<voice>-<lang>.m4a
   // (a voice without one is simply said by the guide itself, as for any missing recording).
-  const clipName = (voice, lang, kind) => `intro-${kind === "recap" ? "recap-" : ""}${safeVoice(voice)}-${lang === "hi" ? "hi" : "en"}.m4a`;
+  const clipName = (voice, lang, kind) => `intro2-${kind === "recap" ? "recap-" : ""}${safeVoice(voice)}-${lang === "hi" ? "hi" : "en"}.m4a`;
   const fillerName = (voice, lang, n) => `filler-${safeVoice(voice)}-${lang === "hi" ? "hi" : "en"}-${n}.m4a`;
   const safeVoice = (v) => (typeof v === "string" && /^[A-Za-z]{2,20}$/.test(v) ? v : "Kore");
   function fetchClip(name) {

@@ -49,8 +49,12 @@
   <section id="main" class="screen hidden">
     <header class="top">
       <div class="room-name" id="room-title">Movie night</div>
-      <button id="btn-usher" class="usher-btn" title="Ask Usher" aria-label="Ask Usher">🎤</button>
-      <button id="btn-music" class="music-btn" title="Mood music">🔈</button>
+      <button id="btn-usher" class="usher-btn" title="Ask Usher" aria-label="Ask Usher to help you find something to watch">
+        <span class="u-ic" aria-hidden="true">🎤</span>
+        <span class="u-tick" aria-hidden="true"><span class="u-reel">
+          <span>Ask Usher</span><span>Can't decide?</span><span>What to watch?</span><span>Tell your mood</span><span>Pick for all</span><span>Ask Usher</span>
+        </span></span>
+      </button>
       <div class="seg" id="media-seg">
         <button data-media="movie" class="on">Films</button>
         <button data-media="tv">Series</button>
@@ -164,7 +168,6 @@
       <div class="card-box">
         <h3>Sound</h3>
         <label class="toggle"><input type="checkbox" id="snd-jingle"> Play a little jingle on a match</label>
-        <div class="muted small">🔈 at the top plays AI mood music that follows the mood you're swiping. On by default — it starts on your first tap. Tap 🔈 to turn it off (it remembers).</div>
       </div>
       <div class="card-box">
         <h3>Account</h3>

@@ -1384,7 +1384,6 @@ function selectMood(mood) {
     chips[to]?.scrollIntoView({ behavior: RM.matches ? "auto" : "smooth", inline: "center", block: "nearest" });
     startDeckSwitch(from < 0 || to < 0 ? 0 : Math.sign(to - from), chips[to]?.textContent.trim() || moodLabel(mood));
   }
-  if (S.music) sound().then((m) => m.setMood(mood, moodLabel(mood)));
   if (mood.startsWith("c:")) sb.from("room_moods").update({ last_used_at: new Date().toISOString() }).eq("id", mood.slice(2)).then(() => {});
   loadDeck();
 }
@@ -1566,25 +1565,11 @@ async function decideForUs(pool) {
   $("pk-back").onclick = () => $("btn-tonight").onclick();
 }
 
-// ---------- sound: match jingle + mood music (sound.js loads only when first needed) ----------
+// ---------- sound: match jingle (sound.js loads only when first needed) ----------
 const SOUND_V = Date.now();
 const sound = () => import("./sound.js?v=" + SOUND_V);
-S.music = false;
-sb.auth.onAuthStateChange((_e, session) => { if (session?.access_token) S.musicJwt = session.access_token; }); // rolls reconnect with a fresh token
 $("snd-jingle").checked = store.get("jingle") !== "0";
 $("snd-jingle").onchange = (e) => { store.set("jingle", e.target.checked ? "1" : "0"); if (e.target.checked) sound().then((m) => m.jingle()); };
-$("btn-music").onclick = async () => {
-  const m = await sound(), b = $("btn-music");
-  if (S.music) { S.music = false; store.set("music", "0"); return m.stopMusic(); }
-  S.music = true; store.set("music", "1");
-  S.musicJwt = (await sb.auth.getSession()).data.session?.access_token || "";
-  m.startMusic(() => `${SUPABASE_URL.replace(/^http/, "ws")}/functions/v1/music?jwt=${encodeURIComponent(S.musicJwt)}&apikey=${SUPABASE_KEY}`,
-    S.mood, moodLabel(S.mood), (st, why) => {
-      b.classList.toggle("on", st === "playing" || st === "loading"); b.classList.toggle("loading", st === "loading");
-      b.textContent = st === "off" || st === "error" ? "🔈" : "🔊";
-      if (st === "error") { S.music = false; S.musicAuto = false; toast("Mood music isn't available right now" + (why ? ` (${why})` : "")); }
-    });
-};
 
 function bestFit(list, i) {
   const t = list[i].t;
@@ -2060,7 +2045,7 @@ $("u-lang").querySelectorAll("button").forEach((b) => {
 // recording exists (usher-intro makes it once) and fetch it, so the tap plays it at once while connecting happens behind it
 const INTRO_BASE = `${SUPABASE_URL}/storage/v1/object/public/usher/`;
 function warmUsher() {
-  const lang = U.lang === "hi" ? "hi" : "en", clip = `${INTRO_BASE}intro-Kore-${lang}.m4a`;
+  const lang = U.lang === "hi" ? "hi" : "en", clip = `${INTRO_BASE}intro2-Kore-${lang}.m4a`;
   fetch(`${SUPABASE_URL}/functions/v1/usher-token`, { method: "POST", headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY }, body: JSON.stringify({ warm: 1 }) }).catch(() => {});
   fetch(clip).then((r) => { if (!r.ok) fn({ voice: "Kore", lang }, "usher-intro").then(() => fetch(clip)).catch(() => {}); }).catch(() => {});
   import("./usher/brief.js?v=" + Date.now()).then((m) => { B = B || m; }).catch(() => {});
@@ -2078,7 +2063,6 @@ function setUState(s) {
 }
 
 async function startUsher(mode) {
-  if (S.music) { S.music = false; S.musicPaused = true; sound().then((m) => m.stopMusic()); } // pause mood music while Usher is on
   U.mode = mode; U.lines = []; U.shown = []; U.short = new Set(); U.votes = new Map(); U.joiners = new Map(); U.proposal = null; U.muted = false;
   B = B || await import("./usher/brief.js?v=" + Date.now());
   U.brief = loadBrief(); U.qs = null;
@@ -2090,7 +2074,7 @@ async function startUsher(mode) {
     U.talk = createTalk({
       tokenUrl: `${SUPABASE_URL}/functions/v1/usher-token`,
       getHeaders: async () => ({ apikey: SUPABASE_KEY, Authorization: `Bearer ${(await sb.auth.getSession()).data.session?.access_token}` }),
-      introBase: INTRO_BASE,   // intro-Kore-<lang>.m4a lives in Storage (usher-intro); no intro.json there, so without a clip the mic opens straight away
+      introBase: INTRO_BASE,   // intro2-Kore-<lang>.m4a lives in Storage (usher-intro); no intro.json there, so without a clip the mic opens straight away
       grantBody: ({ lang, style }) => ({ room_id: S.room.id, mode, lang, hinglish: U.lang === "hinglish", style }),
       onState: setUState,
       onTranscript: (lines) => { U.lines = lines; },
@@ -2106,7 +2090,6 @@ async function startUsher(mode) {
 }
 
 function usherEnded(reason, resetsAt) {
-  if (S.musicPaused) { S.musicPaused = false; $("btn-music").onclick(); } // resume after Usher
   const msg = {
     limit: `You've used your Usher talks for now${resetsAt ? " — back at " + new Date(resetsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}.`,
     busy: "Usher is busy with other people right now — try again in a minute.",
@@ -2120,19 +2103,7 @@ function usherEnded(reason, resetsAt) {
   setUState("ended");
   setTimeout(() => { if (!U.talk) $("usher").classList.add("hidden"); }, msg ? 1500 : 300);
 }
-// leaving the app (home, app switcher, screen off) stops the music; coming back starts it again
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { if (S.music) { S.music = false; S.musicAway = true; sound().then((m) => m.stopMusic()); } }
-  else if (S.musicAway) { S.musicAway = false; if (!U.talk && !S.musicPaused) $("btn-music").onclick(); else if (U.talk) S.musicPaused = true; }
-});
-// mood music is on by default, but phones only allow sound after a tap: start it on the first tap in a room
-S.musicAuto = store.get("music") !== "0";
-document.addEventListener("pointerdown", (e) => {
-  if (!S.musicAuto || S.music || !S.room || e.target.closest("#btn-music")) return;
-  S.musicAuto = false; $("btn-music").onclick();
-}, true);
 function closeUsher() {
-  if (S.musicPaused) { S.musicPaused = false; $("btn-music").onclick(); } // resume after Usher
   if (U.joinedHost) return leaveNight();
   try { U.talk?.stop(); } catch {}
   saveBrief(); U.talk = null; U.qs = null; if (B) renderQ(); endNightHost();

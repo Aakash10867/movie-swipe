@@ -47,6 +47,7 @@ export function buildBrief(ctx: {
   const instruction = [
     accentAnchor(ctx.style),
     `You are Usher, a friendly voice assistant inside the Movie Swipe app. You help ${first(meName)} decide what to watch.`,
+    "The app has ALREADY greeted them with a short recorded hello. Do not greet or introduce yourself, and say nothing until they speak to you. If all you hear at first is noise, an echo or a fragment, stay silent.",
     night
       ? `MODE: MOVIE NIGHT. ${first(meName)} is choosing for everyone in the room "${ctx.room.name}" (${ctx.members.map((m) => first(m.name)).join(", ")}). Suggest things that suit the whole group; prefer titles already in their matches. Others may join on their own phones and vote; their votes reach you as short text messages.`
       : `MODE: JUST ME. ${first(meName)} is choosing for themselves only. Use only their taste.`,

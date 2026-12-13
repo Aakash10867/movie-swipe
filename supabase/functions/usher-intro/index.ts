@@ -1,4 +1,4 @@
-// Usher's intro recording (Movie Swipe). usher/talk.js plays intro-<Voice>-<lang>.m4a the moment the person taps, while the
+// Usher's intro recording (Movie Swipe). usher/talk.js plays intro2-<Voice>-<lang>.m4a the moment the person taps, while the
 // login, the token and the socket happen behind it; without the file it waits for the socket and has the model say the intro
 // live (several seconds of nothing). This makes the file once with Gemini's TTS in the same voice, stores it in the public
 // "usher" bucket, and afterwards just says it exists. The bytes are WAV (browsers decode by content, not by name).
@@ -9,10 +9,17 @@ const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 const GEMINI = Deno.env.get("GEMINI_API_KEY") ?? "";
 const VOICES = ["Kore", "Orus", "Zephyr", "Autonoe", "Umbriel", "Erinome", "Laomedeia", "Schedar", "Achird", "Sadachbia"];
+// Only the words to be spoken go to TTS. The old prompts put the delivery note in front ("Say warmly and casually, in an Indian
+// English accent ...: Hi, I'm Usher!") and the model sometimes READ THAT NOTE ALOUD, so the intro opened with the instruction
+// itself (Dec 13 2026: 7.6 s file for a ~2.5 s line). The voice and the language of the text are enough; Hindi text comes out Hindi.
 const WORDS: Record<string, string> = {
-  en: "Say warmly and casually, in an Indian English accent, at a natural pace: Hi, I'm Usher! What are you in the mood for?",
-  hi: "Say warmly and casually, in natural everyday Hindi with an Indian accent: नमस्ते, मैं Usher हूँ! बताइए, आज क्या देखने का मन है?",
+  en: "Hi, I'm Usher! What are you in the mood for?",
+  hi: "नमस्ते, मैं Usher हूँ! बताइए, आज क्या देखने का मन है?",
 };
+// a guard as well: a clip much longer than its words could take means extra speech crept in, so that model's take is thrown away
+const maxSeconds = (text: string) => 1.5 + 0.5 * text.trim().split(/\s+/).length;
+// v2: a new file name, so phones stop playing the old recording with the instruction in it
+const FILE = (voice: string, lang: string) => `intro2-${voice}-${lang}.m4a`;
 
 function wav(pcm: Uint8Array, rate = 24000) {
   const h = new DataView(new ArrayBuffer(44));
@@ -35,7 +42,7 @@ Deno.serve(async (req) => {
   try {
     const b = await req.json().catch(() => ({}));
     const voice = VOICES.includes(b.voice) ? b.voice : "Kore", lang = b.lang === "hi" ? "hi" : "en";
-    const name = `intro-${voice}-${lang}.m4a`;
+    const name = FILE(voice, lang);
     const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
     const { data: have } = await admin.storage.from("usher").list("", { search: name });
     if ((have ?? []).some((f: any) => f.name === name)) return json({ ok: true, cached: true, name });
@@ -51,6 +58,8 @@ Deno.serve(async (req) => {
       if (!part) { last = `${m}: no audio`; continue; }
       const rate = Number(String(part.inlineData.mimeType || "").match(/rate=(\d+)/)?.[1]) || 24000;
       const pcm = Uint8Array.from(atob(part.inlineData.data), (c) => c.charCodeAt(0));
+      const secs = pcm.length / 2 / rate;
+      if (secs > maxSeconds(WORDS[lang])) { last = `${m}: ${secs.toFixed(1)} s, too long for the line`; continue; }
       const { error } = await admin.storage.from("usher").upload(name, wav(pcm, rate), { contentType: "audio/wav", upsert: true, cacheControl: "604800" });
       if (error) return json({ error: error.message }, 500);
       return json({ ok: true, made: true, name, model: m });

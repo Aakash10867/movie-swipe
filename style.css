@@ -32,7 +32,7 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 
 /* header */
 .top { display: flex; justify-content: space-between; align-items: center; padding: calc(env(safe-area-inset-top) + 10px) 14px 8px; }
-.room-name { font-weight: 700; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50%; }
+.room-name { font-weight: 700; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; min-width: 56px; }
 .tonight-row { display: flex; gap: 8px; }
 .tonight-row .tonight { flex: 1; }
 .tonight-row #btn-tonight { flex: 1.4; }
@@ -68,9 +68,6 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .card .info-btn { width: 34px; height: 34px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); background: rgba(0,0,0,.35); color: #fff; font-size: 17px; line-height: 1; }
 
 .card .kind.wait { background: rgba(59,130,246,.22); border-color: rgba(59,130,246,.6); color: #dbeafe; }
-.music-btn { margin-right: 8px; background: var(--panel); border: 0; border-radius: 999px; width: 36px; height: 36px; font-size: 17px; color: var(--text); flex: none; }
-.music-btn.on { background: var(--red); }
-.music-btn.loading { animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .45; } }
 .seg { background: var(--panel); border-radius: 999px; padding: 3px; display: flex; }
 .seg button { background: none; border: 0; color: var(--muted); padding: 7px 14px; border-radius: 999px; font-weight: 600; font-size: 14px; }
@@ -123,8 +120,20 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .undo-pill:active { transform: translate(-50%, 50%) scale(.94); }
 @keyframes popin { from { opacity: 0; } }
 /* Usher lives in the header, coloured like its own screen so it never reads as a vote button */
-.usher-btn { margin-left: auto; margin-right: 8px; border: 0; border-radius: 999px; width: 36px; height: 36px; font-size: 17px; flex: none;
+.usher-btn { margin: 0 6px 0 6px; border: 0; border-radius: 999px; height: 36px; padding: 0 11px 0 8px; flex: none; color: #fff;
+  display: flex; align-items: center; gap: 5px; font-family: inherit; font-size: 12px; font-weight: 600; line-height: 1;
   background: linear-gradient(135deg, #8b5cf6, var(--pink)); box-shadow: 0 0 14px rgba(139,92,246,.55); }
+.usher-btn .u-ic { font-size: 16px; }
+/* rotating hint (search-bar style): one line visible, the reel slides up a line every ~2.6 s and loops */
+.u-tick { display: block; height: 16px; line-height: 16px; overflow: hidden; width: 90px; text-align: left;
+  -webkit-mask-image: linear-gradient(transparent, #000 25%, #000 75%, transparent); mask-image: linear-gradient(transparent, #000 25%, #000 75%, transparent); }
+.u-reel { display: flex; flex-direction: column; animation: u-reel 13s cubic-bezier(.6,0,.2,1) infinite; }
+.u-reel > span { height: 16px; white-space: nowrap; }
+@keyframes u-reel {
+  0%, 16% { transform: translateY(0); } 20%, 36% { transform: translateY(-16px); } 40%, 56% { transform: translateY(-32px); }
+  60%, 76% { transform: translateY(-48px); } 80%, 96% { transform: translateY(-64px); } 100% { transform: translateY(-80px); } }
+@media (prefers-reduced-motion: reduce) { .u-reel { animation: none; } }
+@media (max-width: 359px) { .u-tick { display: none; } .usher-btn { padding: 0 10px; } } /* tiny screens: just the mic */
 .usher-btn:active { transform: scale(.92); }
 /* one-time coach */
 .coach { position: absolute; z-index: 4; left: 50%; top: 42%; transform: translate(-50%, -50%); width: 80%; max-width: 300px; text-align: center;
