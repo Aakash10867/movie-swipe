@@ -2031,21 +2031,17 @@ navigator.serviceWorker?.addEventListener("message", (e) => {
 // =====================================================================================================================
 // ---------- Usher: the voice assistant (live conversation code copied from Nishpaksh: usher/talk.js) ----------
 // =====================================================================================================================
-const U = { talk: null, mode: null, lang: store.get("usherLang") || "en", lines: [], shown: [], short: new Set(), votes: new Map(),
+const U = { talk: null, mode: null, lines: [], shown: [], short: new Set(), votes: new Map(),
   joiners: new Map(), proposal: null, beat: null, joinedHost: null, startedAt: 0 };
 const shortId = (id) => (id.startsWith("tv:") ? "t" : "m") + id.split(":")[1];
 const fromShort = (s) => { const m = String(s || "").trim().replace(/^\[|\]$/g, "").match(/^([mt])(\d+)$/i); return m ? `${m[1].toLowerCase() === "t" ? "tv" : "movie"}:${m[2]}` : null; };
 const uShow = (id) => ["u-start", "u-live", "u-join"].forEach((x) => $(x).classList.toggle("hidden", x !== id));
 
-$("u-lang").querySelectorAll("button").forEach((b) => {
-  b.classList.toggle("on", b.dataset.l === U.lang);
-  b.onclick = () => { U.lang = b.dataset.l; store.set("usherLang", U.lang); $("u-lang").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); warmUsher(); };
-});
 // a faster start: the moment the panel opens (before a mode is tapped) wake the token function, make sure the intro
 // recording exists (usher-intro makes it once) and fetch it, so the tap plays it at once while connecting happens behind it
 const INTRO_BASE = `${SUPABASE_URL}/storage/v1/object/public/usher/`;
 function warmUsher() {
-  const lang = U.lang === "hi" ? "hi" : "en", clip = `${INTRO_BASE}intro2-Kore-${lang}.m4a`;
+  const lang = "en", clip = `${INTRO_BASE}intro2-Kore-${lang}.m4a`;   // Usher starts in English, then follows whatever language you speak
   fetch(`${SUPABASE_URL}/functions/v1/usher-token`, { method: "POST", headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY }, body: JSON.stringify({ warm: 1 }) }).catch(() => {});
   fetch(clip).then((r) => { if (!r.ok) fn({ voice: "Kore", lang }, "usher-intro").then(() => fetch(clip)).catch(() => {}); }).catch(() => {});
   import("./usher/brief.js?v=" + Date.now()).then((m) => { B = B || m; }).catch(() => {});
@@ -2075,7 +2071,7 @@ async function startUsher(mode) {
       tokenUrl: `${SUPABASE_URL}/functions/v1/usher-token`,
       getHeaders: async () => ({ apikey: SUPABASE_KEY, Authorization: `Bearer ${(await sb.auth.getSession()).data.session?.access_token}` }),
       introBase: INTRO_BASE,   // intro2-Kore-<lang>.m4a lives in Storage (usher-intro); no intro.json there, so without a clip the mic opens straight away
-      grantBody: ({ lang, style }) => ({ room_id: S.room.id, mode, lang, hinglish: U.lang === "hinglish", style }),
+      grantBody: ({ style }) => ({ room_id: S.room.id, mode, lang: "auto", style }),
       onState: setUState,
       onTranscript: (lines) => { U.lines = lines; },
       onLevel: (l) => { $("u-orb").style.transform = `scale(${1 + Math.min(0.25, l * 4)})`; },
@@ -2085,7 +2081,7 @@ async function startUsher(mode) {
     });
     U.startedAt = Date.now();
     if (mode === "night") startNightHost();
-    await U.talk.start({ lang: U.lang === "hi" ? "hi" : "en", style: { voice: "Kore", accent: "indian", tone: "warm", pace: "natural" } });
+    await U.talk.start({ lang: "en", style: { voice: "Kore", accent: "indian", tone: "warm", pace: "natural" } });
   } catch (e) { toast("Usher couldn't start: " + e.message, 4000); closeUsher(); }
 }
 

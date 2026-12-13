@@ -6,7 +6,7 @@
 // Secrets: GEMINI_API_KEY (and optionally GEMINI_API_KEY_2..5, spread over), LIVE_MODEL (default gemini-3.8-live).
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { buildBrief, toolsFor } from "./brief.ts";
-import { cleanStyle, languageCode, thinkingConfig } from "./voice.ts";
+import { cleanStyle, thinkingConfig } from "./voice.ts";
 
 const URL_ = Deno.env.get("SUPABASE_URL")!;
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -146,7 +146,7 @@ Deno.serve(async (req) => {
     if (!ctx) { await admin.rpc("usher_cancel", { p_id: data.id }); return reply({ error: "unavailable", detail: "room data" }, 503); }
     const brief = buildBrief({ mode, lang, hinglish, style, me: user.id, ...ctx });
     const tools = toolsFor(mode);
-    const lc = Deno.env.get("LIVE_LANGUAGE_CODE") === "1" ? languageCode(lang, style.accent) : null;
+    const lc = null;   // never pin a language code: Usher follows whatever language the person speaks (Dec 13 2026)
     let token = "", last = "";
     for (let k = 0; k < KEYS.length && !token; k++) {
       try { token = await mint(KEYS[(Number(data.n) + k) % KEYS.length], brief.instruction, style.voice, tools, lc); }

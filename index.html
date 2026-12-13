@@ -199,11 +199,19 @@
   <div class="u-top"><div class="u-title">🎟️ Usher</div><button class="u-x" id="u-close" title="Close">✕</button></div>
   <div id="u-start" class="u-body">
     <div class="u-hello">What are we picking?</div>
-    <button class="u-mode" data-mode="night"><b>🍿 Movie Night</b><span>Find something for all of us. Everyone in the room gets a ping to join in.</span></button>
-    <button class="u-mode" data-mode="solo"><b>🎧 Just Me</b><span>Something for me, using only my taste. Nobody is notified.</span></button>
-    <div class="muted small" style="margin-top:6px">Usher speaks</div>
-    <div class="chips" id="u-lang"><button data-l="en">English</button><button data-l="hinglish">Hinglish</button><button data-l="hi">हिंदी</button></div>
-    <div class="muted small">Tip: say one thing and stop, or keep chatting till you decide. Usher only changes your lists when you ask.</div>
+    <div class="u-modes">
+      <button class="u-mode" data-mode="night">
+        <span class="u-mi night" aria-hidden="true">🍿</span>
+        <span class="u-mt"><b>Movie Night</b><span>Picks for the whole room</span><em>🔔 Everyone gets a ping to join</em></span>
+        <span class="u-chev" aria-hidden="true">›</span>
+      </button>
+      <button class="u-mode" data-mode="solo">
+        <span class="u-mi solo" aria-hidden="true">🎧</span>
+        <span class="u-mt"><b>Just Me</b><span>Picks from your taste only</span><em>🔕 Private · nobody is notified</em></span>
+        <span class="u-chev" aria-hidden="true">›</span>
+      </button>
+    </div>
+    <div class="muted small u-tip">Speak in any language — Usher answers in yours. Say one thing and stop, or keep chatting till you decide. Usher only changes your lists when you ask.</div>
   </div>
   <div id="u-live" class="u-body hidden">
     <div class="u-people" id="u-people"></div>

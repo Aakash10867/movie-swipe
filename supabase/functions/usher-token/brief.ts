@@ -42,7 +42,8 @@ export function buildBrief(ctx: {
     .map((m) => `- ${m.name}${m.id === ctx.me ? " (the person talking to you)" : ""}: ${describePrefs(m.prefs, m.note) || "no stated preferences"}`).join("\n");
   const mine = ctx.swipes.filter((s) => s.user_id === ctx.me);
   const listOf = (f: (s: any) => boolean, n: number) => mine.filter(f).slice(0, n).map((s) => line(s.title_id)).filter(Boolean).join("\n") || "(none)";
-  const language = ctx.lang === "hi" ? "Speak natural everyday Hindi." : ctx.hinglish ? "Speak Hinglish: a natural mix of Hindi and English, the way friends in India talk." : "Speak English.";
+  // no language picker (Dec 13 2026): start in English, then mirror whatever the person speaks
+  const language = "Start in English. From then on, always reply in the language the person is speaking — English, Hindi, Hinglish (a natural mix, the way friends in India talk) or any other — and switch the moment they switch.";
 
   const instruction = [
     accentAnchor(ctx.style),
