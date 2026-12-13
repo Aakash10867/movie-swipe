@@ -55,7 +55,6 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .sk-info { position: absolute; left: 22px; right: 22px; bottom: 26px; display: flex; flex-direction: column; gap: 10px; }
 .sk-info i { display: block; height: 16px; border-radius: 8px; background: rgba(255,255,255,.07); } .sk-info i:first-child { height: 30px; width: 70%; } .sk-info i.short { width: 45%; }
 @keyframes shimmer { to { background-position: -200% 0; } }
-.card.expanded .shade { background: linear-gradient(to bottom, rgba(14,14,16,.25) 0%, rgba(14,14,16,.92) 30%, #0e0e10 55%); }
 .card.expanded .info { top: 0; overflow-y: auto; padding-top: 38%; touch-action: pan-y; }
 .card.expanded .ov { -webkit-line-clamp: unset; display: block; }
 .card .more { display: none; } .card.expanded .more { display: block; } .card.expanded .pill:not(.trailer) { display: none; }
@@ -294,8 +293,14 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 @media (prefers-reduced-motion: reduce) { .bottom button.bump, .match-hint { animation: none; } }
 
 /* expanded card: the title's backdrop, blurred, behind the details */
-.card.expanded .shade { isolation: isolate; }
-.card.expanded .shade::before { content: ""; position: absolute; inset: -20px; z-index: -1; background: var(--bd, none) center top / cover no-repeat; filter: blur(16px) brightness(.55); }
+/* both layers always exist and fade in/out, so opening and closing the details cross-fades instead of snapping */
+.card .shade { isolation: isolate; }
+.card .shade::before, .card .shade::after { content: ""; position: absolute; opacity: 0; transition: opacity .3s cubic-bezier(.2,.8,.2,1); pointer-events: none; }
+.card .shade::before { inset: -20px; z-index: -1; background: var(--bd, none) center top / cover no-repeat; filter: blur(16px) brightness(.55); }
+.card .shade::after { inset: 0; z-index: -2; background: linear-gradient(to bottom, rgba(14,14,16,.25) 0%, rgba(14,14,16,.92) 30%, #0e0e10 55%); }
+.card.expanded .shade::before, .card.expanded .shade::after { opacity: 1; }
+.card:not(.expanded) .shade::before, .card:not(.expanded) .shade::after { transition-duration: .22s; }
+.card .info-btn { display: inline-grid; place-items: center; }
 /* details block: age rating, seasons, franchise, credits */
 .facts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 4px; font-size: 13px; color: #ddd; }
 .facts .cert { border: 1px solid rgba(255,255,255,.45); border-radius: 4px; padding: 0 5px; font-size: 11px; font-weight: 700; letter-spacing: .3px; }

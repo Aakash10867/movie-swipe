@@ -701,8 +701,79 @@ function cardHTML(t) {
       <div class="card-acts"><div class="pills"><button class="pill trailer" data-exp="trailer">▶ Trailer</button><button class="pill" data-exp="sim">🔗 More like this</button></div><button class="info-btn" data-exp="info" aria-label="Details">ⓘ</button></div>
     </div>`;
 }
-// tapping "More like this" on a card opens its detail sheet, which lists the closest titles by fingerprint
-// ⓘ expands the card in place (Tinder-style): full story, why, where to watch, More like this. Swipe buttons keep working.
+// ⓘ / "More like this" open the card in place (Tinder-style): full story, why, where to watch, More like this.
+// The opening is a "container transform" like Tinder's ⓘ and App Store cards: the title is the anchor and glides from where
+// it sat to its new spot (FLIP: measure before and after, animate the difference), the blurred backdrop fades in (CSS),
+// and the details rise in one after another. Springs + stagger come from the Motion library (motion.dev); if it can't
+// load, the browser's own Web Animations run the same moves with an ease-out curve.
+let Motion = null;
+import("https://cdn.jsdelivr.net/npm/motion@15.0.2/+esm").then((m) => { Motion = m; }).catch(() => {});
+const SPRING_OPEN = { type: "spring", visualDuration: 0.34, bounce: 0.16 }, SPRING_CLOSE = { type: "spring", visualDuration: 0.22, bounce: 0 };
+// anim(el | elements, { y, scale, rotate, opacity: [from, to] }, opts) → promise that settles when the move ends
+function anim(els, kf, opt = {}) {
+  els = (els instanceof Element ? [els] : [...els]).filter(Boolean); if (!els.length) return Promise.resolve();
+  const step = opt.step || 0, start = opt.startDelay || 0;
+  if (Motion) {
+    const { step: _s, startDelay: _d, ...o } = opt;
+    return Motion.animate(els, kf, { ...o, delay: step ? Motion.stagger(step, { startDelay: start }) : start }).finished.catch(() => {});
+  }
+  const frame = (i) => { const f = {}, tr = [];
+    if (kf.y) tr.push(`translateY(${kf.y[i]}px)`); if (kf.scale) tr.push(`scale(${kf.scale[i]})`); if (kf.rotate) tr.push(`rotate(${kf.rotate[i]}deg)`);
+    if (tr.length) f.transform = tr.join(" "); if (kf.opacity) f.opacity = kf.opacity[i]; return f; };
+  const ms = 1000 * (opt.visualDuration || opt.duration || 0.25) * (opt.type === "spring" ? 1.25 : 1);
+  return Promise.all(els.map((el, i) => el.animate([frame(0), frame(1)], { duration: ms, delay: 1000 * (start + i * step), easing: "cubic-bezier(.2,.8,.2,1)", fill: "both" })
+    .finished.then((a) => { try { a.commitStyles(); } catch {} a.cancel(); }).catch(() => {})));
+}
+const titleTop = (card) => card.querySelector(".t")?.getBoundingClientRect().top ?? 0;
+function spinIcon(btn, txt) {
+  btn.textContent = txt;
+  if (!RM.matches) anim(btn, { rotate: [txt === "✕" ? -90 : 90, 0], scale: [0.6, 1] }, SPRING_OPEN);
+}
+function fillDetails(card, t) {
+  const more = card.querySelector(".more"); if (more.dataset.done) return;
+  more.dataset.done = 1;
+  const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
+  if (t.backdrop_path) card.querySelector(".shade").style.setProperty("--bd", `url(${backdrop(t.backdrop_path)})`);
+  more.innerHTML = `${t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="why">✨ ${esc(t.reason)}</div>` : ""}
+    ${extraHTML(t)}
+    ${prov ? `<div class="prov">📺 ${esc(prov)}</div>` : ""}
+    <div class="muted small" style="margin:12px 0 6px">🔗 More like this</div><div class="morelike"><div class="muted small">Loading…</div></div>`;
+  sb.rpc("similar_titles", { tid: t.id, n: 12 }).then(({ data }) => {
+    const row = more.querySelector(".morelike");
+    if (!data?.length) { row.innerHTML = `<div class="muted small">Nothing similar yet.</div>`; return; }
+    for (const x of data) S.titles.set(x.id, x);
+    row.innerHTML = data.map((x) => tile(x)).join("");
+    // posters pop in left to right (only the ones on screen are worth animating)
+    const tiles = [...row.children].slice(0, 6);
+    anim(tiles, RM.matches ? { opacity: [0, 1] } : { opacity: [0, 1], scale: [0.92, 1], y: [8, 0] }, RM.matches ? { duration: 0.15 } : { ...SPRING_OPEN, step: 0.035 });
+  }).catch((err) => { console.error(err); const row = more.querySelector(".morelike"); if (row) row.innerHTML = `<div class="muted small">Couldn't load — tap ✕ and ⓘ to retry.</div>`; more.dataset.done = ""; });
+}
+function openDetails(card, t, toSimilar) {
+  const info = card.querySelector(".info"), more = card.querySelector(".more");
+  card._tok = (card._tok || 0) + 1;
+  const first = titleTop(card);
+  card.classList.add("expanded"); fillDetails(card, t); info.scrollTop = 0;
+  spinIcon(card.querySelector(".info-btn"), "✕");
+  if (navigator.vibrate) navigator.vibrate(8);
+  const scrollToSimilar = () => { // scroll only the card's own panel, never the page behind it
+    const label = toSimilar && more.querySelector(".morelike")?.previousElementSibling; if (!label) return;
+    info.scrollTo({ top: info.scrollTop + label.getBoundingClientRect().top - info.getBoundingClientRect().top - 90, behavior: RM.matches ? "auto" : "smooth" });
+  };
+  if (RM.matches) { anim(info, { opacity: [0.4, 1] }, { duration: 0.15 }); return scrollToSimilar(); }
+  const dy = first - titleTop(card);
+  anim(info, { y: [dy, 0] }, SPRING_OPEN).then(scrollToSimilar);
+  anim(more.children, { opacity: [0, 1], y: [14, 0] }, { ...SPRING_OPEN, step: 0.04, startDelay: 0.07 });
+}
+async function closeDetails(card) {
+  const info = card.querySelector(".info"), more = card.querySelector(".more"), tok = card._tok = (card._tok || 0) + 1;
+  spinIcon(card.querySelector(".info-btn"), "ⓘ");
+  if (!RM.matches) await anim(more.children, { opacity: [1, 0] }, { duration: 0.09 }); // details step back first
+  if (card._tok !== tok) return; // tapped again mid-close
+  const first = titleTop(card);
+  card.classList.remove("expanded"); info.scrollTop = 0;
+  if (RM.matches) return;
+  anim(info, { y: [first - titleTop(card), 0] }, SPRING_CLOSE);
+}
 $("deck").addEventListener("click", (e) => {
   const simTile = e.target.closest(".more .tile");
   if (simTile) { e.stopPropagation(); return titleSheet(S.titles.get(simTile.dataset.id)); }
@@ -710,26 +781,8 @@ $("deck").addEventListener("click", (e) => {
   e.stopPropagation();
   const card = b.closest(".card"), t = S.deck[0]; if (!card || !t) return;
   if (b.dataset.exp === "trailer") return playTrailer(t);
-  const open = card.classList.contains("expanded");
-  if (open && b.dataset.exp === "info") { card.classList.remove("expanded"); b.textContent = "ⓘ"; return; }
-  card.classList.add("expanded"); card.querySelector(".info-btn").textContent = "✕";
-  const more = card.querySelector(".more");
-  if (!more.dataset.done) {
-    more.dataset.done = 1;
-    const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
-    if (t.backdrop_path) card.querySelector(".shade").style.setProperty("--bd", `url(${backdrop(t.backdrop_path)})`);
-    more.innerHTML = `${t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="why">✨ ${esc(t.reason)}</div>` : ""}
-      ${extraHTML(t)}
-      ${prov ? `<div class="prov">📺 ${esc(prov)}</div>` : ""}
-      <div class="muted small" style="margin:12px 0 6px">🔗 More like this</div><div class="morelike"><div class="muted small">Loading…</div></div>`;
-    sb.rpc("similar_titles", { tid: t.id, n: 12 }).then(({ data }) => {
-      const row = more.querySelector(".morelike");
-      if (!data?.length) { row.innerHTML = `<div class="muted small">Nothing similar yet.</div>`; return; }
-      for (const x of data) S.titles.set(x.id, x);
-      row.innerHTML = data.map((x) => tile(x)).join("");
-    }).catch((err) => { console.error(err); const row = more.querySelector(".morelike"); if (row) row.innerHTML = `<div class="muted small">Couldn't load — tap ✕ and ⓘ to retry.</div>`; more.dataset.done = ""; });
-  }
-  if (b.dataset.exp === "sim") setTimeout(() => more.querySelector(".morelike")?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 50);
+  if (card.classList.contains("expanded")) { if (b.dataset.exp === "info") closeDetails(card); return; }
+  openDetails(card, t, b.dataset.exp === "sim");
 });
 
 // ---------- category switch transition ----------
