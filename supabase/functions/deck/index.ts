@@ -642,7 +642,19 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
       return (await discover(q, "topic")).map((c: Pick) => ({ ...c, reason: `From: ${topic}` }));
     } catch { return []; }
   };
-  const [corePools, nearbyPool, freshPool, explorePool, trendPool, theatrePool, extraPicks, topicPool] = await Promise.all([
+  // must-see (Netflix's "critically acclaimed" row): loved by many AND watched by many, one card per refill in ✨ Any and moods.
+  // From 2000 on, unless someone said they like classics; inside a mood, only that mood's genres.
+  const mustSee = async (): Promise<Pick[]> => {
+    if (cat) return [];
+    const classics = ids.some((uid: string) => (prefs[uid]?.era ?? []).some((e: string) => e === "classic" || e === "mix"));
+    const q: Record<string, any> = media === "movie"
+      ? { "vote_average.gte": 8, "vote_count.gte": 5000 } : { "vote_average.gte": 8.2, "vote_count.gte": 1500 };
+    if (!classics) q[`${dateKey}.gte`] = "2000-01-01";
+    if (moodGenres) q.with_genres = moodGenres.map((g) => gmap.get(g)).filter(Boolean).join("|");
+    const got = await discover(q, "mustsee");
+    return got.map((c: Pick) => ({ ...c, reason: "Must-see: loved by millions" }));
+  };
+  const [corePools, nearbyPool, freshPool, explorePool, trendPool, theatrePool, extraPicks, topicPool, mustPool] = await Promise.all([
     Promise.all(Array.from({ length: 4 }, () => query("fit"))),
     gatherNearby(admin, roomId, media, seeds, cat ? catCentroids : chosen.map((i) => i.centroid), nameById, keep),
     // fresh: released in the last 18 months — any region; foreign new releases need a good early rating
@@ -659,6 +671,7 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
     cat || (moodKey && moodKey !== "any" && !moodGenres) ? Promise.resolve([]) : theatres(),
     !cat && (!moodKey || moodKey === "any") ? followUps(admin, roomId, ids, media, seen) : Promise.resolve([] as Pick[]),
     !cat && (!moodKey || moodKey === "any") ? topicQuery() : Promise.resolve([] as Pick[]),
+    mustSee(),
   ]);
 
   const shuffle = <T,>(a: T[]) => a.map((x) => [Math.random(), x] as const).sort((p, q) => p[0] - q[0]).map((p) => p[1]);
@@ -668,7 +681,8 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   const coreC = uniqP(barP(corePools.flat() as Pick[]), 60), nearC = uniqP(barP(nearbyPool as Pick[]), 50);
   const freshC = uniqP(barP([...trendPool, ...freshPool] as Pick[]), 20), exploreC = uniqP(barP(explorePool as Pick[]), 15);
   const theatreC = uniqP((theatrePool as Pick[]).filter(moodOk), 10), topicC = uniqP(barP(topicPool as Pick[]), 10);
-  const everyone = [...coreC, ...nearC, ...freshC, ...exploreC, ...theatreC, ...topicC];
+  const mustC = uniqP(barP(mustPool as Pick[]), 10);
+  const everyone = [...coreC, ...nearC, ...freshC, ...exploreC, ...theatreC, ...topicC, ...mustC];
   try { await withVectors(everyone); } catch (e) { console.error("embed", e); }
   // inside a category: also rank by closeness to what the category's name means (its fingerprint)
   let catVec: number[] | null = null;
@@ -683,11 +697,11 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   const byScore = (a: Pick, b: Pick) => (b.score ?? 0) - (a.score ?? 0);
   // at most one cinema card per refill; sequels to films you finished ride along on top of the count
   const all = [...fit, ...freshC.sort(byScore).slice(0, nFresh), ...exploreC.sort(byScore).slice(0, nExplore),
-    ...theatreC.sort(byScore).slice(0, 1), ...topicC.sort(byScore).slice(0, 1), ...(extraPicks as Pick[]).filter((c) => keep(c) && !taken.has(c.key))];
+    ...theatreC.sort(byScore).slice(0, 1), ...topicC.sort(byScore).slice(0, 1), ...mustC.sort(byScore).slice(0, 1), ...(extraPicks as Pick[]).filter((c) => keep(c) && !taken.has(c.key))];
   // top up if a slot came back short
   for (const c of [...coreC, ...nearC].sort(byScore)) { if (all.length >= count) break; if (!all.includes(c)) all.push(c); }
   const added = await storePicks(admin, roomId, all, cat?.id ?? null);
-  return { added, pools: { topic: topicC.length, theatres: theatreC.length, followups: (extraPicks as Pick[]).length, core: coreC.length, nearby: nearC.length, fresh: freshC.length, explore: exploreC.length },
+  return { added, pools: { mustsee: mustC.length, topic: topicC.length, theatres: theatreC.length, followups: (extraPicks as Pick[]).length, core: coreC.length, nearby: nearC.length, fresh: freshC.length, explore: exploreC.length },
     nearby: { share: Math.round(taste.nearbyShare * 100) / 100, picked: all.filter((c) => c.arm === "nearby").length, arms: taste.arms, islands: taste.islands.length },
     embedded: everyone.filter((c) => c.vec).length };
 }

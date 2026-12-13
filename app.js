@@ -920,7 +920,7 @@ function deckScore(t, shown, recent) {
   const mine = predict(S.user.id, t);
   const mood = S.mood === "any" ? 0 : fitsMood(t, S.mood) ? 0.8 : -0.4;
   const variety = -0.15 * Math.min(3, (t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0));
-  const explore = ["different", "new", "throwback", "explore", "theme", "theatres"].includes(t.source) ? 0.3 : t.season ? 0.8 : t.source === "sequel" ? 0.4 : 0;
+  const explore = ["different", "new", "throwback", "explore", "theme", "theatres", "mustsee"].includes(t.source) ? 0.3 : t.season ? 0.8 : t.source === "sequel" ? 0.4 : 0;
   const balance = S.mixTarget ? Mix.balanceBonus(t, S.mixTarget, S.recentMix || {}) : 0; // fill gaps in what you've recently seen, ±0.3
   const calib = t.source === "calibration" ? (S.swipes.size < 10 ? 3 : 0) : 0;
   // old or foreign titles already queued that aren't acclaimed enough sink in ✨ Any (sequels, new seasons and your own adds are exempt)
