@@ -5,6 +5,7 @@ Swipe films and series together, see what you both want, and get AI picks that l
 - **Site:** static HTML/JS on GitHub Pages (`index.html`, `app.js`, `style.css`)
 - **Backend:** Supabase project `movie-swipe` (auth, Postgres, realtime) — schema in `supabase/schema.sql`
 - **Edge function `deck`:** Gemini recommendations + TMDB lookups (`supabase/functions/deck`)
+- **Edge function `labels`:** which of a room's own categories each title is in (many per title): fingerprint match, then one batched Gemini check. A category chip shows only its own cards; ✨ Any is unaffected; swipes never change labels
 - **Data:** TMDB (posters, details, where to stream in India)
 
 Swipe: → want · ← not interested · ↑ watched (then 👍/👎) · ↓ maybe (labels sit on the card edges; arrow keys work on a computer). Tap a card for the full summary. Undo appears for 8 s after each swipe; Usher is the 🎤 in the header.

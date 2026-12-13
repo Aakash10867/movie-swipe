@@ -281,3 +281,9 @@ alter table public.match_queue enable row level security; -- service role only
 -- <room id>/<time>.webp; any member of that room can add, replace or remove them. Sticker search: extras "stickers" (GIPHY_KEY).
 -- "Ours" (migration room_stickers): public.room_stickers {room_id, url, kind cutout|photo|gif, added_by, used_at}; members
 -- read/add/remove; trigger keeps the 50 most recently used/added per room. Files at room-icons/<room id>/ours/<time>.<ext> (GIF ok, 3 MB).
+
+-- category labels (migrations category_titles, room_deck_label_checked): a title can be in any number of a room's own
+-- categories. category_titles(category_id, room_id, title_id, confidence, via) — members read, only the "labels" edge
+-- function writes. room_moods gains meaning / embedding / cut_lo / cut_hi / labelled_at (the category's fingerprint and the
+-- similarity band for new titles); room_deck.label_checked_at marks rows already matched. label_candidates(q, media, n):
+-- nearest catalogue titles to a category (service role only). Swipes never change labels. room_deck.mood_tag is legacy.

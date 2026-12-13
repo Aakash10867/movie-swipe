@@ -1,0 +1,247 @@
+// Movie Swipe "labels" function: which of a room's own categories each title belongs to (a title can be in many).
+// How (the usual two-stage pattern): a cheap fingerprint match narrows the catalogue, then one batched Gemini check decides.
+// No learning from swipes: a label says "this fits the category", a fact about the title, not "we want it tonight".
+//   label_category { room_id, mood_id }        new category (or one made before labels existed): scan the whole catalogue,
+//                                               re-check its old refill labels, and set the similarity band for later titles
+//   label_new      { room_id, force_cat? }      deck rows not yet checked: match them against the room's categories.
+//                                               force_cat = the category a refill was for (its picks are always checked against it)
+// Secrets: GEMINI_API_KEY, optional GEMINI_MODEL.
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
+const URL_ = Deno.env.get("SUPABASE_URL")!;
+const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
+const GEMINI = Deno.env.get("GEMINI_API_KEY") ?? "";
+
+// ---------- Gemini: cheap "gets the job done" models first (yes/no checks are easy work); skip one that hit its limit ----------
+const ORDER = [/^gemini-3\.5-flash-lite/, /^gemini-3\.1-flash-lite/, /^gemini-2\.5-flash-lite/, /^gemini-3-flash/, /^gemini-3\.6-flash/, /^gemma-4-31b/];
+const STATIC_IDS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-3-flash", "gemini-3.6-flash", "gemma-4-31b-it"];
+let modelIds: string[] | null = null;
+const cooldown = new Map<string, number>();
+async function models(): Promise<string[]> {
+  if (!modelIds) {
+    try {
+      const ids: string[] = [];
+      let page = "";
+      do {
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
+        const d = await r.json();
+        for (const m of d.models ?? []) if ((m.supportedGenerationMethods ?? []).includes("generateContent")) ids.push(String(m.name).replace("models/", ""));
+        page = d.nextPageToken ?? "";
+      } while (page);
+      modelIds = ids.length ? ids : STATIC_IDS;
+    } catch { modelIds = STATIC_IDS; }
+  }
+  const out: string[] = [];
+  for (const re of ORDER) {
+    const hit = modelIds.filter((i) => re.test(i) && !/tts|image|live|audio|embedding/i.test(i) && !(re.source.includes("flash") && !re.source.includes("lite") && i.includes("lite")))
+      .sort((a, b) => Number(/preview|exp/.test(a)) - Number(/preview|exp/.test(b)) || a.length - b.length)[0];
+    if (hit) out.push(hit);
+  }
+  const custom = Deno.env.get("GEMINI_MODEL");
+  return [...new Set([...out, custom].filter(Boolean) as string[])];
+}
+function parseJson(text: string) {
+  try { return JSON.parse(text); } catch { /* fall through */ }
+  const m = text.match(/[\[{][\s\S]*[\]}]/);
+  if (m) return JSON.parse(m[0]);
+  throw new Error("bad json");
+}
+async function gemini(prompt: string, temp = 0.1): Promise<any> {
+  const errors: string[] = [];
+  for (const m of await models()) {
+    if ((cooldown.get(m) ?? 0) > Date.now()) continue;
+    const gemma = m.startsWith("gemma");
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt + (gemma ? "\nReply with the JSON only." : "") }] }],
+        generationConfig: gemma ? { temperature: temp } : { responseMimeType: "application/json", temperature: temp },
+      }),
+    });
+    if (!r.ok) {
+      const body = (await r.text()).slice(0, 200);
+      if (r.status === 429) cooldown.set(m, Date.now() + (/day|daily|PerDay/i.test(body) ? 3600_000 : 60_000));
+      if (r.status === 404) cooldown.set(m, Date.now() + 24 * 3600_000);
+      errors.push(`${m}: ${r.status}`); continue;
+    }
+    const d = await r.json();
+    const text = d.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("") ?? "";
+    try { return parseJson(text); } catch { errors.push(`${m}: bad json`); }
+  }
+  throw new Error("Gemini failed: " + errors.join(" | "));
+}
+
+// ---------- embeddings: same model and settings as the deck/extras functions, so vectors are comparable ----------
+let embedModel: string | null = null;
+async function pickEmbedModel() {
+  if (embedModel) return embedModel;
+  const ids: string[] = [];
+  try {
+    let page = "";
+    do {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
+      const d = await r.json();
+      for (const m of d.models ?? []) if ((m.supportedGenerationMethods ?? []).includes("embedContent")) ids.push(String(m.name).replace("models/", ""));
+      page = d.nextPageToken ?? "";
+    } while (page);
+  } catch { /* fallback below */ }
+  const pref = [/embedding-2/, /embedding-1|embedding-001/, /embedding/];
+  for (const re of pref) { const hit = ids.filter((i) => re.test(i) && !/exp|preview/.test(i))[0] ?? ids.find((i) => re.test(i)); if (hit) return (embedModel = hit); }
+  return (embedModel = "gemini-embedding-001");
+}
+const unit = (v: number[]) => { const n = Math.hypot(...v) || 1; return v.map((x) => x / n); };
+async function embedOne(text: string): Promise<number[] | null> {
+  const model = await pickEmbedModel();
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:batchEmbedContents?key=${GEMINI}`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ requests: [{ model: `models/${model}`, content: { parts: [{ text }] }, taskType: "SEMANTIC_SIMILARITY", outputDimensionality: 768 }] }),
+  });
+  if (!r.ok) { console.error("embed", model, r.status, (await r.text()).slice(0, 200)); return null; }
+  const v = (await r.json()).embeddings?.[0]?.values;
+  return v?.length ? unit(v) : null;
+}
+const parseVec = (e: any): number[] | null => { if (!e) return null; if (Array.isArray(e)) return e.map(Number); try { return JSON.parse(e); } catch { return null; } };
+const cosine = (a: number[] | null, b: number[] | null) => {
+  if (!a || !b || a.length !== b.length) return null;
+  let d = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  return na && nb ? d / Math.sqrt(na * nb) : null;
+};
+const quantile = (xs: number[], q: number) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; };
+
+// ---------- the check: one Gemini call per ~60 (category, title) pairs. null = that batch failed (never read as "no") ----------
+type Cat = { id: string; label: string; meaning?: string | null };
+type FitItem = { cat: Cat; t: any };
+async function checkFit(items: FitItem[]): Promise<(boolean | null)[]> {
+  const out: (boolean | null)[] = items.map(() => null);
+  const starts: number[] = [];
+  for (let i = 0; i < items.length; i += 60) starts.push(i);
+  await Promise.all(starts.map(async (i) => {
+    const chunk = items.slice(i, i + 60);
+    const cats = [...new Map(chunk.map((x) => [x.cat.id, x.cat])).values()].map((c) => `- "${c.label}"${c.meaning ? `: ${c.meaning}` : ""}`).join("\n");
+    const lines = chunk.map((x, j) => `${j}. [${x.cat.label}] ${x.t.title} (${x.t.year ?? "?"}, ${x.t.media_type === "tv" ? "series" : "film"}) — genres: ${(x.t.genres ?? []).join(", ") || "?"}; themes: ${(x.t.keywords ?? []).slice(0, 10).join(", ") || "?"}; age rating: ${x.t.cert ?? "?"}; ${String(x.t.overview ?? "").slice(0, 160)}`);
+    const prompt = `A couple made their own categories for picking what to watch together:
+${cats}
+
+For each numbered title below, decide whether it genuinely belongs in the category in [brackets]: would someone who tapped that category be happy to get it? Judge the title as a whole (its main genre, tone and content), not a passing element. Be strict: loosely related or only partly fitting means no.
+
+${lines.join("\n")}
+
+Return JSON: {"yes": [the numbers of the titles that fit]}`;
+    try {
+      const g = await gemini(prompt);
+      const yes = new Set((Array.isArray(g) ? g : g.yes ?? []).map((n: any) => Number(n)));
+      chunk.forEach((_, j) => (out[i + j] = yes.has(j)));
+    } catch (e) { console.error("checkFit", e); }
+  }));
+  return out;
+}
+
+const LCOLS = "id,title,year,genres,keywords,cert,overview,media_type,embedding";
+
+// ---------- a category: meaning → fingerprint → nearest titles in the whole catalogue (films and series) → Gemini check ----------
+async function labelCategory(admin: any, mood: { id: string; room_id: string; label: string }) {
+  let meaning = mood.label;
+  try {
+    const g = await gemini(`A couple created a category in their app for picking films and series, in their own words: "${mood.label}".
+In one sentence (max 30 words), describe what belongs in it: genre, tone, content. Return JSON: {"meaning": string}`, 0.2);
+    if (g?.meaning) meaning = String(g.meaning).slice(0, 300);
+  } catch (e) { console.error("meaning", e); }
+  const vec = await embedOne(`${mood.label}. ${meaning}`);
+  if (!vec) throw new Error("couldn't fingerprint the category");
+  const q = JSON.stringify(vec);
+  const cands = (await Promise.all((["movie", "tv"] as const).map(async (m) => {
+    const { data, error } = await admin.rpc("label_candidates", { q, media: m, n: 60 });
+    if (error) throw error;
+    return (data ?? []).map((r: any) => ({ ...r, media_type: m }));
+  }))).flat();
+  // the category's old labels (from refills before this existed) get the same check
+  const candIds = new Set(cands.map((c: any) => c.id));
+  const { data: old } = await admin.from("category_titles").select("title_id").eq("category_id", mood.id);
+  const oldIds = (old ?? []).map((o: any) => o.title_id as string).filter((id: string) => !candIds.has(id));
+  const oldT: any[] = [];
+  for (let i = 0; i < oldIds.length; i += 150) {
+    const { data } = await admin.from("titles").select(LCOLS).in("id", oldIds.slice(i, i + 150));
+    for (const t of data ?? []) oldT.push({ ...t, sim: cosine(vec, parseVec(t.embedding)), embedding: undefined });
+  }
+  const all = [...cands, ...oldT];
+  const cat = { id: mood.id, label: mood.label, meaning };
+  const verdict = await checkFit(all.map((t) => ({ cat, t })));
+  const yes = all.filter((_, i) => verdict[i] === true), no = all.filter((_, i) => verdict[i] === false);
+  if (yes.length) await admin.from("category_titles").upsert(yes.map((t) => ({ category_id: mood.id, room_id: mood.room_id, title_id: t.id, confidence: t.sim ?? null, via: "check" })), { onConflict: "category_id,title_id" });
+  const drop = no.map((t) => t.id);
+  for (let i = 0; i < drop.length; i += 150) await admin.from("category_titles").delete().eq("category_id", mood.id).in("title_id", drop.slice(i, i + 150));
+  // band for titles that arrive later: ≥ cut_hi → labelled straight away; cut_lo..cut_hi → Gemini checks; below → skipped
+  const ys = yes.map((t) => t.sim).filter((x: any) => typeof x === "number") as number[];
+  const ns = no.map((t) => t.sim).filter((x: any) => typeof x === "number") as number[];
+  const cut_lo = ys.length ? Math.min(...ys) - 0.02 : (cands.map((c: any) => c.sim as number).sort((a, b) => b - a)[9] ?? 0.7);
+  const cut_hi = ys.length >= 4 ? Math.max(quantile(ys, 0.75), ns.length ? Math.max(...ns) + 0.01 : 0) : 2;
+  const failed = verdict.filter((v) => v === null).length;
+  await admin.from("room_moods").update({ meaning, embedding: q, cut_lo, cut_hi, labelled_at: failed > all.length / 2 ? null : new Date().toISOString() }).eq("id", mood.id);
+  return { meaning, checked: all.length, yes: yes.length, removed: drop.length, failed, cut_lo, cut_hi };
+}
+
+// ---------- new arrivals: deck rows not yet checked, matched against the room's categories ----------
+async function labelNew(admin: any, roomId: string, forceCat: string | null) {
+  const { data: rows } = await admin.from("room_deck").select(`title_id, titles!inner(${LCOLS})`).eq("room_id", roomId)
+    .is("label_checked_at", null).not("titles.embedding", "is", null).limit(120);
+  if (!rows?.length) return { checked: 0, labelled: 0 };
+  const ids = rows.map((r: any) => r.title_id as string);
+  const [{ data: cats }, { data: have }] = await Promise.all([
+    admin.from("room_moods").select("id,label,meaning,embedding,cut_lo,cut_hi").eq("room_id", roomId),
+    admin.from("category_titles").select("category_id,title_id").eq("room_id", roomId).in("title_id", ids),
+  ]);
+  const usable = (cats ?? []).filter((c: any) => c.embedding || c.id === forceCat);
+  const has = new Set((have ?? []).map((h: any) => h.category_id + "|" + h.title_id));
+  const auto: any[] = [], gray: FitItem[] = [], graySim: (number | null)[] = [];
+  for (const c of usable) {
+    const cv = parseVec(c.embedding);
+    for (const r of rows) {
+      const t = r.titles;
+      if (has.has(c.id + "|" + t.id)) continue;
+      const sim = cosine(cv, parseVec(t.embedding));
+      if (sim != null && c.cut_hi != null && sim >= c.cut_hi) auto.push({ category_id: c.id, room_id: roomId, title_id: t.id, confidence: sim, via: "auto" });
+      else if (c.id === forceCat || (sim != null && c.cut_lo != null && sim >= c.cut_lo)) { gray.push({ cat: c, t: { ...t, embedding: undefined } }); graySim.push(sim); }
+    }
+  }
+  const verdict = gray.length ? await checkFit(gray) : [];
+  const add = [...auto, ...gray.flatMap((g, i) => verdict[i] === true ? [{ category_id: g.cat.id, room_id: roomId, title_id: g.t.id, confidence: graySim[i], via: "check" }] : [])];
+  if (add.length) await admin.from("category_titles").upsert(add, { onConflict: "category_id,title_id", ignoreDuplicates: true });
+  // a row whose check failed stays unchecked, so it's tried again next time
+  const failedIds = new Set(gray.filter((_, i) => verdict[i] === null).map((g) => g.t.id));
+  const done = ids.filter((id: string) => !failedIds.has(id));
+  if (done.length) await admin.from("room_deck").update({ label_checked_at: new Date().toISOString() }).eq("room_id", roomId).in("title_id", done);
+  return { checked: done.length, labelled: add.length };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  try {
+    const userClient = createClient(URL_, ANON, { global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } } });
+    const { data: { user } } = await userClient.auth.getUser();
+    if (!user) return json({ error: "not signed in" }, 401);
+    const admin = createClient(URL_, SERVICE);
+    const body = await req.json();
+    const roomId = body.room_id as string;
+    const { data: isMem } = await userClient.rpc("is_member", { r: roomId });
+    if (!isMem) return json({ error: "not a member" }, 403);
+
+    if (body.action === "label_category") {
+      const { data: mood } = await admin.from("room_moods").select("id,room_id,label").eq("id", body.mood_id).eq("room_id", roomId).maybeSingle();
+      if (!mood) return json({ error: "no such category" }, 404);
+      return json(await labelCategory(admin, mood));
+    }
+    if (body.action === "label_new") return json(await labelNew(admin, roomId, body.force_cat ?? null));
+    return json({ error: "unknown action" }, 400);
+  } catch (e) {
+    console.error(e);
+    return json({ error: String((e as Error).message ?? e) }, 500);
+  }
+});

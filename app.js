@@ -13,6 +13,8 @@ const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZ
 const IMG = "https://image.tmdb.org/t/p/";
 // every title column except the 768-number fingerprint (embedding), which only the server needs
 const TCOLS = "id,tmdb_id,media_type,title,year,overview,poster_path,backdrop_path,rating,genres,runtime,providers,updated_at,original_language,votes,seasons,show_status,next_air,season_air,cast_names,directors,collection_id,collection_name,collection_part,cert,mature,keywords";
+const MOOD_COLS = "id,room_id,label,created_at,last_used_at,labelled_at";
+const labelling = new Set(); // categories being labelled right now
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const $ = (id) => document.getElementById(id);
@@ -808,11 +810,22 @@ const MOOD_KW = {
 };
 // "Nothing awkward": no adult rating and no explicit-scene keywords; titles we know nothing about stay out
 const isClean = (t) => !t.mature && t.cert !== "A" && t.cert !== "S" && (!!t.cert || (t.keywords || []).length > 0);
-const fitsMood = (t, mood) => mood.startsWith("c:") ? S.deckTags?.get(t.id) === mood.slice(2)
+const fitsMood = (t, mood) => mood.startsWith("c:") ? !!S.labels?.get(t.id)?.has(mood.slice(2))
   : mood === "short" ? (t.media_type === "tv" || (t.runtime && t.runtime <= 115))
   : mood === "clean" ? isClean(t)
   : !MOODS[mood] || (t.genres || []).some((g) => MOODS[mood].includes(g)) || (MOOD_KW[mood] || []).some((k) => (t.keywords || []).includes(k));
 S.mood = store.get("mood") || "any";
+// A chip is a filter, not a nudge: with one on, the deck holds only that category's cards (taste still sets their order).
+// ✨ Any is untouched. "Swipe other cards meanwhile" on the loading screen (moodBypass) lifts it until the category has cards.
+const catMode = () => S.mood !== "any" && !S.moodBypass;
+// swiped cards that may come back inside a category: an unmatched want/maybe straight away, a single left swipe after 2 days.
+// Never a title someone has seen, and never one passed on twice.
+function comesBackInCategory(id) {
+  const s = S.swipes.get(id); if (!s) return false;
+  if (s.status === "want" || s.status === "maybe") return S.members.length < 2 || S.members.some((m) => !swipeOf(m.id, id));
+  if (s.status === "no") return (s.rounds || 1) === 1 && daysAgo(s.updated_at) >= 2;
+  return false;
+}
 // "no"/👎 teach strongly, ♥/? only nudge; everything fades over ~2 months
 // a left swipe means "not tonight", not "never": it only leans away a little
 const W = { want: 0.5, maybe: 0.25, liked: 0.6, seen: 0.2, disliked: -1, no: -0.3 };
@@ -987,10 +1000,15 @@ async function loadDeck(opt = {}) {
   const front = S.deck.filter((t) => !t.qcard);
   if (S.loading && front[0]) S.pinFront = front.slice(0, 2).map((t) => t.id); // cached cards on screen stay put; fresh ones go behind
   else if (opt.keepFront && S.deckView === "cards" && !S.moodLoading) S.pinFront = front.slice(0, 2).map((t) => t.id);
-  const { data } = await sb.from("room_deck").select(`reason, source, added_at, mood_tag, titles!inner(${TCOLS})`).eq("room_id", S.room.id)
-    .eq("titles.media_type", S.media).order("added_at", { ascending: false }).limit(300);
+  const [{ data }, { data: lab }] = await Promise.all([
+    sb.from("room_deck").select(`reason, source, added_at, titles!inner(${TCOLS})`).eq("room_id", S.room.id)
+      .eq("titles.media_type", S.media).order("added_at", { ascending: false }).limit(300),
+    sb.from("category_titles").select("category_id,title_id").eq("room_id", S.room.id),
+  ]);
   S.titles = S.titles || new Map();
-  S.deckTags = new Map((data || []).filter((d) => d.mood_tag).map((d) => [d.titles.id, d.mood_tag]));
+  // which of the room's own categories each title is in (a title can be in several)
+  S.labels = new Map(); for (const r of lab || []) (S.labels.get(r.title_id) || S.labels.set(r.title_id, new Set()).get(r.title_id)).add(r.category_id);
+  if (S.moodBypass && S.mood !== "any" && (data || []).filter((d) => !S.swipes.has(d.titles.id) && fitsMood(d.titles, S.mood)).length >= 4) S.moodBypass = false; // the category's cards have arrived
   const now = Date.now();
   const asked = JSON.parse(store.get("bothMaybe") || "{}");
   const bothMaybe = (id) => { const s = S.swipes.get(id), t = S.titles.get(id); return s?.status === "maybe" && !asked[id] && daysAgo(s.updated_at) >= 1 && t && groupTier(t)?.tier === "maybe"; };
@@ -999,19 +1017,33 @@ async function loadDeck(opt = {}) {
   // a show you rated comes back once when a new season starts (left swipe just dismisses it, your 👍 stays)
   const gone = JSON.parse(store.get("seasonGone") || "{}");
   const seasonBack = (d) => { const s = S.swipes.get(d.titles.id); return d.source === "season" && s && new Date(d.added_at) > new Date(s.updated_at) && !gone[d.titles.id + "@" + d.added_at.slice(0, 10)]; };
-  const rows = (data || []).filter((d) => (!S.swipes.has(d.titles.id) && !(shown0[d.titles.id] && now - shown0[d.titles.id] > 30 * 864e5 && now - new Date(d.added_at).getTime() > 30 * 864e5)) || due(d.titles.id) || seasonBack(d));
+  const rows = (data || []).filter((d) => (!S.swipes.has(d.titles.id) && !(shown0[d.titles.id] && now - shown0[d.titles.id] > 30 * 864e5 && now - new Date(d.added_at).getTime() > 30 * 864e5)) || due(d.titles.id) || seasonBack(d)
+    || (catMode() && fitsMood(d.titles, S.mood) && comesBackInCategory(d.titles.id)));
   for (const d of rows) S.titles.set(d.titles.id, d.titles);
   // titles you swiped that are due to come back but aren't in this room's deck (e.g. added via search)
   const inDeck = new Set(rows.map((d) => d.titles.id));
-  for (const s of S.swipes.values()) if (due(s.title_id) && !inDeck.has(s.title_id) && s.titles?.media_type === S.media) rows.push({ titles: s.titles, reason: null, source: null });
+  for (const s of S.swipes.values()) if (due(s.title_id) && !inDeck.has(s.title_id) && s.titles?.media_type === S.media) { rows.push({ titles: s.titles, reason: null, source: null }); inDeck.add(s.title_id); }
+  if (catMode() && S.mood.startsWith("c:")) {
+    const cat = S.mood.slice(2);
+    // a category spans the whole catalogue, not just this room's deck: bring in its titles from outside the deck too
+    for (const s of S.swipes.values()) if (!inDeck.has(s.title_id) && s.titles?.media_type === S.media && fitsMood(s.titles, S.mood) && comesBackInCategory(s.title_id)) { rows.push({ titles: s.titles, reason: null, source: "category" }); inDeck.add(s.title_id); }
+    const missing = [...S.labels].filter(([id, c]) => c.has(cat) && !inDeck.has(id) && !S.swipes.has(id)).map(([id]) => id);
+    for (let i = 0; i < missing.length; i += 150) {
+      const { data: ex } = await sb.from("titles").select(TCOLS).in("id", missing.slice(i, i + 150)).eq("media_type", S.media);
+      for (const t of ex || []) { rows.push({ titles: t, reason: null, source: "category" }); inDeck.add(t.id); }
+    }
+    for (const d of rows) S.titles.set(d.titles.id, d.titles);
+  }
   tasteCache.clear();
   await loadTasteScores(rows.map((d) => d.titles.id));
   const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"), recent = recentGenres();
   S.deck = rows.map((d) => {
     const s = S.swipes.get(d.titles.id), season = seasonBack(d) ? d.reason || "New season" : null;
     const back = s && !season ? { status: s.status, liked: s.liked, days: Math.max(1, Math.round(daysAgo(s.updated_at))), both: bothMaybe(d.titles.id) } : null;
-    return { ...d.titles, reason: d.reason, source: d.source, added_at: d.added_at, back, season, seasonKey: season ? d.titles.id + "@" + d.added_at.slice(0, 10) : null };
+    return { ...d.titles, reason: d.reason, source: d.source, added_at: d.added_at, back, season, seasonKey: season ? d.titles.id + "@" + d.added_at?.slice(0, 10) : null };
   });
+  // inside a category: only its cards; calibration cards there are just ordinary cards (no pinning, no badge)
+  if (catMode()) S.deck = S.deck.filter((t) => fitsMood(t, S.mood)).map((t) => t.source === "calibration" ? { ...t, source: "category", reason: null } : t);
   computeMix(shown);
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
   const pin = S.pinFront || []; S.pinFront = null;
@@ -1025,7 +1057,7 @@ async function loadDeck(opt = {}) {
     const j = i + 1 + Math.floor(Math.random() * (S.deck.length - i - 1));
     const [w] = S.deck.splice(j, 1); S.deck.splice(i, 0, { ...w, wildcard: true });
   }
-  if (S.qTop) S.deck.unshift(S.qTop);
+  if (S.qTop && !catMode()) S.deck.unshift(S.qTop); // question cards wait for ✨ Any
   prepareTasteQ();
   const moodKey = S.mood + S.media;
   const matching = S.mood === "any" ? -1 : S.deck.filter((t) => fitsMood(t, S.mood)).length;
@@ -1053,6 +1085,8 @@ async function refill(force, urgent) {
   const media = S.media;
   try {
     const r = await fn({ action: "refill", room_id: S.room.id, media_type: media, count: 12, mood: S.mood, custom_mood: S.mood.startsWith("c:") ? { id: S.mood.slice(2) } : undefined });
+    // label the new cards: a category refill waits for it (its cards only show once labelled); otherwise it runs in the background
+    if (S.mood.startsWith("c:")) await labelNew(S.mood.slice(2)); else if (S.customMoods.length) labelNew(null);
     if (media === S.media) {
       const before = S.deck.length; S.refilling = false; await loadDeck({ keepFront: true }); embedMissing();
       if (force && S.deck.length === before) toast("No new picks right now");
@@ -1087,7 +1121,7 @@ function likedBy(t) {
   for (const a of (t.cast_names || []).slice(0, 3)) { const n = count(a, "cast_names"); if (n >= 2) return `💡 You've liked ${n} with ${a}`; }
   return "";
 }
-function extraHTML(t) {
+function extraHTML(t, opt = {}) {
   const out = [];
   const facts = [t.cert ? `<span class="cert">${esc(t.cert)}</span>` : ""];
   if (t.media_type === "tv" && t.seasons) {
@@ -1096,6 +1130,9 @@ function extraHTML(t) {
   }
   if (t.collection_name && t.collection_part) facts.push(`Part ${t.collection_part} of ${esc(t.collection_name)}`);
   if (facts.filter(Boolean).length) out.push(`<div class="facts">${facts.filter(Boolean).join(" ")}</div>`);
+  // every genre, then the room's own categories this title is in (tap one to open it)
+  const genres = opt.genres === false ? [] : t.genres || [], cats = (S.customMoods || []).filter((m) => S.labels?.get(t.id)?.has(m.id));
+  if (genres.length || cats.length) out.push(`<div class="tagrow">${genres.map((g) => `<span class="gtag">${esc(g)}</span>`).join("")}${cats.map((m) => `<button class="ctag" data-jump="c:${m.id}">🏷 ${esc(m.label)}</button>`).join("")}</div>`);
   const by = (t.directors || []).length ? `${t.media_type === "tv" ? "Created by" : "Directed by"} ${esc(t.directors.join(", "))}` : "";
   const cast = (t.cast_names || []).length ? `With ${esc(t.cast_names.slice(0, 4).join(", "))}` : "";
   if (by || cast) out.push(`<div class="credits">🎬 ${[by, cast].filter(Boolean).join(" · ")}</div>`);
@@ -1269,7 +1306,7 @@ function renderDeckNow() {
   if (S.moodLoading) {
     d.innerHTML = `<div class="empty"><div class="spinner"></div><div>Finding <b>${esc(S.moodLoading)}</b> ${S.media === "movie" ? "films" : "series"} for you…</div><div class="muted small">${S.moodTries ? "Still looking…" : S.mood.startsWith("c:") ? "Usually takes 10–20 seconds" : "A few seconds"}</div>
       <button class="btn btn-dark sm" id="btn-mood-any">Swipe other cards meanwhile</button></div>`;
-    $("btn-mood-any").onclick = () => { S.moodLoading = null; S.moodBypass = true; renderDeckCards(); };
+    $("btn-mood-any").onclick = () => { S.moodLoading = null; S.moodBypass = true; loadDeck(); };
     return;
   }
   if (S.moodEmpty && !S.moodBypass) {
@@ -1700,7 +1737,7 @@ function titleSheet(t, opt = {}) {
       ${prov ? `<div class="small muted" style="margin-top:6px">${esc(prov)}</div>` : ""}</div></div>
     ${t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="small" style="margin:6px 0;color:#ffd1e2">✨ ${esc(t.reason)}</div>` : ""}
     <div class="ov">${esc(t.overview)}</div>
-    ${extraHTML(t)}
+    ${extraHTML(t, { genres: false })}
     <button class="btn btn-dark" id="sh-trailer">▶ Watch trailer</button>
     <div id="morelike-wrap" class="hidden"><div class="muted small" style="margin-bottom:6px">🔗 More like this</div><div class="morelike" id="morelike"></div></div>
     <div class="muted small">Move to:</div>
@@ -1837,12 +1874,36 @@ function renderMoodChips() {
   requestAnimationFrame(() => moveChipPill(false));
 }
 async function loadCustomMoods() {
-  const { data } = await sb.from("room_moods").select("*").eq("room_id", S.room.id).order("last_used_at", { ascending: false });
+  const { data } = await sb.from("room_moods").select(MOOD_COLS).eq("room_id", S.room.id).order("last_used_at", { ascending: false });
   const stale = (data || []).filter((m) => daysAgo(m.last_used_at) > 30);
   if (stale.length) sb.from("room_moods").delete().in("id", stale.map((m) => m.id)).then(() => {});
   S.customMoods = (data || []).filter((m) => daysAgo(m.last_used_at) <= 30);
   renderMoodChips();
+  for (const m of S.customMoods) if (!m.labelled_at) labelCategory(m.id); // categories made before labels existed
+  if (S.customMoods.length) labelNew(null); // anything that arrived (or got its fingerprint) since last time
 }
+// match freshly added deck cards against the room's categories; cat = the category a refill was for
+async function labelNew(cat) {
+  try { const r = await fn({ action: "label_new", room_id: S.room.id, force_cat: cat }, "labels"); return r?.labelled || 0; }
+  catch (e) { console.warn("labelNew", e.message); return 0; }
+}
+// find every title in the catalogue that fits a category (server: fingerprint match + one Gemini check); runs once per category
+async function labelCategory(id) {
+  if (labelling.has(id)) return; labelling.add(id);
+  try {
+    await fn({ action: "label_category", room_id: S.room.id, mood_id: id }, "labels");
+    const m = S.customMoods.find((x) => x.id === id); if (m) m.labelled_at = new Date().toISOString();
+    if (S.mood === "c:" + id) loadDeck({ keepFront: true });
+  } catch (e) { console.warn("label", e.message); labelling.delete(id); }
+}
+// 🏷 chips in a card's details jump straight into that category
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-jump]"); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const card = b.closest(".card.expanded"); if (card) closeDetails(card);
+  $("sheet").classList.add("hidden");
+  showTab("swipe"); selectMood(b.dataset.jump);
+}, true);
 function addCustomMood() {
   openSheet(`<h3>Add your own category</h3>
     <div class="muted small">Anything, in your words. It's saved for everyone in this room.</div>
@@ -1859,8 +1920,9 @@ function addCustomMood() {
   };
 }
 async function createCategory(label, select = true) {
-  const { data, error } = await sb.from("room_moods").insert({ room_id: S.room.id, label: label.slice(0, 40) }).select().single();
+  const { data, error } = await sb.from("room_moods").insert({ room_id: S.room.id, label: label.slice(0, 40) }).select(MOOD_COLS).single();
   if (error) { toast(error.message); return null; }
+  labelCategory(data.id);
   S.customMoods.unshift(data);
   if (S.customMoods.length > 5) { const old = S.customMoods.pop(); sb.from("room_moods").delete().eq("id", old.id).then(() => {}); }
   renderMoodChips(); if (select) selectMood("c:" + data.id);
@@ -2183,7 +2245,7 @@ async function prepareTasteQ() {
   } catch (e) { console.warn("taste question", e.message); } finally { tasteQBusy = false; }
 }
 function maybeTasteQ() {
-  if (!S.tasteQ || S.qTop || S.session.sinceQ < 10 || store.get(`tasteQ-${S.user.id}`) === dayKey()) return false;
+  if (!S.tasteQ || S.qTop || catMode() || S.session.sinceQ < 10 || store.get(`tasteQ-${S.user.id}`) === dayKey()) return false;
   store.set(`tasteQ-${S.user.id}`, dayKey()); S.session.sinceQ = 0;
   S.qTop = { qcard: "taste", id: "q:taste", taste: S.tasteQ }; S.tasteQ = null;
   S.deck.unshift(S.qTop);
@@ -2202,7 +2264,7 @@ function dueQuestion() {
   return null;
 }
 function maybeQuestion() {
-  if (S.qTop || S.session.sinceQ < 10) return;
+  if (S.qTop || catMode() || S.session.sinceQ < 10) return;
   if (S.session.qShown >= 2) return maybeTasteQ();
   const calibLeft = S.deck.some((t) => t.source === "calibration");
   if (calibLeft && S.swipes.size < 10) return;

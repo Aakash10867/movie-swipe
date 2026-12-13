@@ -464,3 +464,7 @@ emoji-picker { width: 100%; height: 320px; --background: var(--panel); --border-
 .ip-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
 .ip-opts .btn { border-radius: 14px; display: flex; flex-direction: column; gap: 3px; padding: 12px; }
 .ip-opts .btn span { font-size: 12px; font-weight: 400; color: var(--muted); }
+/* details: every genre, then the room's own categories (dashed like the category chips; tap to open) */
+.tagrow { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+.tagrow .gtag { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.1); color: #ddd; }
+.tagrow .ctag { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px dashed rgba(255,255,255,.45); background: transparent; color: #fff; cursor: pointer; }
