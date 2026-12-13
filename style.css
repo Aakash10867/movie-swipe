@@ -105,7 +105,7 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* swipe legend: one bold label on each edge of the card (Tinder/Bumble teach the 4 ways on the card itself, not in a footnote) */
-.deck-wrap { position: relative; flex: 1; display: flex; flex-direction: column; margin-top: 8px; }
+.deck-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 8px; }
 .edge { position: absolute; z-index: 3; pointer-events: none; font-size: 11px; font-weight: 900; letter-spacing: 1.5px; padding: 4px 10px;
   border: 2px solid; border-radius: 999px; background: rgba(14,14,16,.9); white-space: nowrap; opacity: .95;
   transform: var(--pos) scale(var(--s, 1)); transition: transform .15s ease-out, opacity .15s; }
@@ -116,8 +116,8 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .deck-wrap[data-dir] .edge { opacity: .3; }
 .deck-wrap[data-dir="left"] .e-no, .deck-wrap[data-dir="right"] .e-want, .deck-wrap[data-dir="up"] .e-seen, .deck-wrap[data-dir="down"] .e-maybe { opacity: 1; --s: 1.18; }
 .deck-wrap.no-legend .edge, .deck-wrap:has(.card:not(.back).open) .edge, .deck-wrap:has(.card.expanded) .edge { opacity: 0; }
-.undo-slot { height: 52px; display: flex; align-items: center; justify-content: center; padding-top: 18px; }
-.undo-pill { background: var(--panel2); color: var(--text); border: 1px solid #3a3a44; border-radius: 999px; padding: 6px 16px; font-weight: 700; font-size: 14px; animation: popin .2s ease-out; }
+.undo-slot { flex: none; height: 58px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 6px; }
+.undo-pill { margin: 0; background: var(--panel2); color: var(--text); border: 1px solid #3a3a44; border-radius: 999px; padding: 6px 16px; font-weight: 700; font-size: 14px; animation: popin .2s ease-out; }
 .undo-pill:active { transform: scale(.94); }
 @keyframes popin { from { opacity: 0; transform: translateY(6px); } }
 /* Usher lives in the header, coloured like its own screen so it never reads as a vote button */
