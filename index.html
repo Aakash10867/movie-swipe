@@ -48,7 +48,11 @@
   <!-- Main -->
   <section id="main" class="screen hidden">
     <header class="top">
-      <div class="room-name" id="room-title">Movie night</div>
+      <!-- the room is just its icon (Slack/Notion-style switcher): tap for the room sheet. The name peeks out on a room switch. -->
+      <button id="room-btn" class="room-btn" aria-haspopup="dialog" aria-label="Room">
+        <span class="ri" id="room-ico"></span><span class="rb-chev" id="room-chev" aria-hidden="true">▾</span>
+        <span class="room-peek" id="room-peek" aria-hidden="true"><span class="ri" id="peek-ico"></span><b id="room-title">Movie night</b></span>
+      </button>
       <button id="btn-usher" class="usher-btn" title="Ask Usher" aria-label="Ask Usher to help you find something to watch">
         <span class="u-ic" aria-hidden="true">🎤</span>
         <span class="u-tick" aria-hidden="true"><span class="u-reel">
@@ -110,7 +114,10 @@
 
     <div class="tab hidden" id="tab-room">
       <div class="card-box">
-        <h3 id="room-name2"></h3>
+        <div class="room-head">
+          <button class="ri ri-lg" id="room-ico2" title="Change the room icon" aria-label="Change the room icon"></button>
+          <div><h3 id="room-name2"></h3><div class="muted small" id="icon-by"></div></div>
+        </div>
         <div class="code-row">Code <b id="room-code"></b> <button id="btn-invite" class="btn btn-red sm">Invite</button></div>
         <div id="members" class="members"></div>
       </div>

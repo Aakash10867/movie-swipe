@@ -5,6 +5,8 @@ const Mix = await import("./mix.js?v=" + Date.now());
 const Topics = await import("./topics.js?v=" + Date.now());
 // swipe directions + the three-way "seen it" split (see gesture.js)
 const G = await import("./gesture.js?v=" + Date.now());
+// room icons: defaults, Noto animated emoji list, "changed 2h ago" (see roomicon.js)
+const RI = await import("./roomicon.js?v=" + Date.now());
 
 const SUPABASE_URL = "https://ahqnlsefgledacliljxa.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFocW5sc2VmZ2xlZGFjbGlsanhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwNzY0MTYsImV4cCI6MjExMjY1MjQxNn0.EmxVbK_VHBy_PK-_KAIBdwOSchAlSGobbYfCQdOI7f0";
@@ -139,11 +141,14 @@ $("btn-new-room").onclick = () => show("setup");
 
 let channel;
 async function openRoom(room) {
+  const switched = !!S.room?.id && S.room.id !== room.id;
   if (S.room?.id !== room.id) S.deck = [];
   S.room = room; store.set("room", room.id);
   S.loading = true; show("main");
   if (!S.deck.length) renderDeck();
   $("room-title").textContent = room.name; $("room-name2").textContent = room.name;
+  renderRoomIcons(); countRoomHint();
+  if (switched) peekRoomName();
   $("room-code").textContent = room.code; $("taste").value = room.taste_notes || "";
   await loadMembers(room);
   renderRoomList();
@@ -177,8 +182,10 @@ async function refreshRoom() {
   if (!S.room) return;
   const { data } = await sb.from("rooms").select("*").eq("id", S.room.id).maybeSingle();
   if (!data) return roomGone(S.room.id, `You're no longer in “${S.room.name}”`);
+  const iconChanged = JSON.stringify(S.room.icon || null) !== JSON.stringify(data.icon || null);
   Object.assign(S.room, data);
   const i = S.rooms.findIndex((r) => r.id === data.id); if (i >= 0) S.rooms[i] = S.room;
+  if (iconChanged) { renderRoomIcons(true); renderRoomList(); }
   await loadMembers();
 }
 
@@ -275,8 +282,267 @@ function kickMember(uid) {
 }
 function renderRoomList() {
   $("room-list").innerHTML = S.rooms.map((r) =>
-    `<div class="room-item"><span>${esc(r.name)} <span class="muted">· ${r.code}</span></span>${r.id === S.room?.id ? '<span class="muted">current</span>' : `<button class="btn btn-dark sm" data-room="${r.id}">Open</button>`}</div>`).join("");
+    `<div class="room-item"><span class="rl"><span class="ri ri-sm" data-ico="${r.id}"></span><span>${esc(r.name)} <span class="muted">· ${r.code}</span></span></span>${r.id === S.room?.id ? '<span class="muted">current</span>' : `<button class="btn btn-dark sm" data-room="${r.id}">Open</button>`}</div>`).join("");
   $("room-list").querySelectorAll("[data-room]").forEach((b) => b.onclick = () => openRoom(S.rooms.find((r) => r.id === b.dataset.room)));
+  $("room-list").querySelectorAll("[data-ico]").forEach((el) => paintIcon(el, S.rooms.find((r) => r.id === el.dataset.ico)));
+}
+// ---------- room icon (Slack/Notion-style: the room is its icon; tap it for the room sheet) ----------
+// paintIcon draws a room's icon into a .ri tile. Stickers play once (when the app opens or the icon changes), then
+// settle on their still frame, like Discord's animated server icons. A broken image falls back to the room's initial.
+function paintIcon(el, room, animate = false, force = false) {
+  if (!el || !room) return;
+  const key = room.id + JSON.stringify(room.icon || null);
+  if (el._key === key && !force) return;
+  el._key = key; clearTimeout(el._t);
+  const r = RI.resolve(room);
+  el.style.setProperty("--tile", r.kind === "img" && !r.sticker ? "var(--panel2)" : r.bg);
+  const letter = `<span class="ri-l">${esc(RI.initial(room.name))}</span>`;
+  const img = (src) => `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer" draggable="false">`;
+  const char = room.icon?.char ? `<span>${esc(room.icon.char)}</span>` : letter;
+  const still = () => (r.still ? img(r.still) : char);
+  const set = (html, fallback) => {
+    el.innerHTML = html;
+    const i = el.querySelector("img");
+    if (i) i.onerror = () => { el.innerHTML = fallback; if (fallback === letter) el.style.setProperty("--tile", r.bg); };
+  };
+  if (r.kind === "emoji") return set(`<span>${esc(r.v)}</span>`);
+  if (!r.sticker) return set(img(r.v), letter);
+  if (!animate || RM.matches) return set(still(), char);
+  set(img(r.v), char);
+  el._t = setTimeout(() => set(still(), char), 3200);
+}
+// a new icon lands: old one shrinks away, new one springs in with a ring that ripples out once
+async function swapIcon(el, room) {
+  if (!el) return;
+  if (RM.matches) return paintIcon(el, room, false, true);
+  await anim(el, { scale: [1, 0.5], opacity: [1, 0] }, { duration: 0.12 });
+  paintIcon(el, room, true, true);
+  el.classList.remove("ripple"); void el.offsetWidth; el.classList.add("ripple");
+  await anim(el, { scale: [0.5, 1], opacity: [0, 1], rotate: [-18, 0] }, { type: "spring", visualDuration: 0.45, bounce: 0.45 });
+}
+function renderRoomIcons(changed = false) {
+  const r = S.room; if (!r) return;
+  for (const id of ["room-ico", "room-ico2"]) changed ? swapIcon($(id), r) : paintIcon($(id), r, true);
+  paintIcon($("peek-ico"), r, false, changed);
+  $("room-btn").setAttribute("aria-label", `Room: ${r.name}. Open the room menu`);
+  $("icon-by").textContent = r.icon?.by && r.icon?.at
+    ? `${r.icon.by === S.user?.id ? "You" : nameOf(r.icon.by)} changed the icon · ${RI.ago(r.icon.at)}`
+    : "Tap the icon to change it";
+}
+// the room name grows out of the icon for a moment when you switch rooms, then tucks back in
+function peekRoomName() {
+  const b = $("room-btn"); clearTimeout(b._peek);
+  b.classList.remove("peek"); void b.offsetWidth; b.classList.add("peek");
+  b._peek = setTimeout(() => b.classList.remove("peek"), 2200);
+}
+// the ▾ hint: shown for the first ~20 app opens (fading from 15), or until you've opened the room menu 3 times
+function countRoomHint() {
+  if (!S.user?.id) return;
+  const k = "roomOpens-" + S.user.id;
+  if (!S.hintCounted) { S.hintCounted = true; store.set(k, String(+(store.get(k) || 0) + 1)); }
+  const taps = +(store.get("roomTaps-" + S.user.id) || 0);
+  const o = taps >= 3 ? 0 : RI.hintOpacity(+(store.get(k) || 0));
+  $("room-btn").style.setProperty("--hint", o);
+  $("room-btn").classList.toggle("no-hint", o === 0);
+}
+$("room-btn").onclick = () => {
+  if (S.user?.id) store.set("roomTaps-" + S.user.id, String(+(store.get("roomTaps-" + S.user.id) || 0) + 1));
+  if (navigator.vibrate) navigator.vibrate(8);
+  clearTimeout($("room-btn")._peek); $("room-btn").classList.remove("peek");
+  openRoomSheet(); countRoomHint();
+};
+$("room-ico2").onclick = () => openIconPicker();
+
+// room sheet: the room, large (full name, faces, code), then your other rooms to switch to (Notion's workspace sheet)
+function openRoomSheet() {
+  const r = S.room; if (!r) return;
+  const faces = S.members.slice(0, 6).map((m) => m.avatar ? `<img src="${esc(m.avatar)}" referrerpolicy="no-referrer" alt="">` : `<span>${esc(RI.initial(m.name))}</span>`).join("");
+  const others = S.rooms.filter((x) => x.id !== r.id);
+  openSheet(`<div class="rs-top">
+      <button class="rs-edit" id="rs-edit" aria-label="Change the room icon"><span class="ri ri-xl" id="rs-ico"></span><i aria-hidden="true">✏️</i></button>
+      <h3>${esc(r.name)}</h3>
+      <div class="rs-faces">${faces}</div>
+      <div class="muted small">${S.members.length} ${S.members.length === 1 ? "member" : "members"} · code <b>${esc(r.code)}</b></div>
+    </div>
+    ${others.length ? `<div class="rs-label">Switch room</div>` + others.map((x) => `<button class="rs-row" data-room="${x.id}"><span class="ri ri-sm" data-ico="${x.id}"></span><span>${esc(x.name)}</span></button>`).join("") : ""}
+    <button class="rs-row" id="rs-new"><span class="ri ri-sm plus">＋</span><span>New or join a room</span></button>
+    <button class="rs-row" id="rs-settings"><span class="ri ri-sm plus">⚙️</span><span>Room settings</span><em>invite, members, notes</em></button>`);
+  paintIcon($("rs-ico"), r, true);
+  $("sheet-body").querySelectorAll("[data-ico]").forEach((el) => paintIcon(el, S.rooms.find((x) => x.id === el.dataset.ico)));
+  if (!RM.matches) {
+    anim($("rs-ico"), { scale: [0.6, 1] }, { type: "spring", visualDuration: 0.4, bounce: 0.4 });
+    anim($("sheet-body").querySelectorAll(".rs-row"), { y: [10, 0], opacity: [0, 1] }, { ...SPRING_OPEN, step: 0.04, startDelay: 0.06 });
+  }
+  $("rs-edit").onclick = openIconPicker;
+  $("sheet-body").querySelectorAll("[data-room]").forEach((b) => b.onclick = () => { closeSheet(); openRoom(S.rooms.find((x) => x.id === b.dataset.room)); });
+  $("rs-new").onclick = () => { closeSheet(); show("setup"); };
+  $("rs-settings").onclick = () => { closeSheet(); showTab("room"); };
+}
+
+// ---- icon picker: Emoji · Photo · Stickers, with a live preview at header size (iMessage group photo editor) ----
+// Libraries, loaded only when the picker opens: emoji-picker-element (full emoji keyboard with search + recents),
+// Cropper.js (pinch/drag a photo under a fixed square, WhatsApp-style), GIPHY stickers via the extras function,
+// and Google's Noto animated emoji (no key needed).
+const IP = { draft: null, tab: "emoji", cropper: null, blobUrl: null };
+let emojiP, cropperP;
+const loadEmojiPicker = () => (emojiP ||= import("https://cdn.jsdelivr.net/npm/emoji-picker-element@1.30.0/index.js").catch((e) => { emojiP = null; throw e; }));
+const loadCropper = () => (cropperP ||= new Promise((ok, no) => {
+  const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/dist/cropper.min.css"; document.head.appendChild(l);
+  const sc = document.createElement("script"); sc.src = "https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/dist/cropper.min.js";
+  sc.onload = () => ok(window.Cropper); sc.onerror = () => { cropperP = null; no(new Error("couldn't load the photo cropper")); };
+  document.head.appendChild(sc);
+}));
+const draftRoom = () => ({ ...S.room, icon: IP.draft });
+function ipPreview(pop = false) {
+  if (!$("ip-big")) return;
+  paintIcon($("ip-big"), draftRoom(), true, true); paintIcon($("ip-small"), draftRoom(), true, true);
+  if (pop && !RM.matches) anim($("ip-big"), { scale: [0.82, 1] }, { type: "spring", visualDuration: 0.3, bounce: 0.5 });
+}
+function ipCleanup() {
+  try { IP.cropper?.destroy(); } catch {} IP.cropper = null;
+  if (IP.blobUrl) { URL.revokeObjectURL(IP.blobUrl); IP.blobUrl = null; }
+  if (IP.srcUrl) { URL.revokeObjectURL(IP.srcUrl); IP.srcUrl = null; }
+}
+function openIconPicker() {
+  const r = S.room; if (!r) return;
+  ipCleanup();
+  IP.draft = r.icon ? { ...r.icon } : null;
+  IP.tab = r.icon?.type === "photo" ? "photo" : r.icon?.type === "sticker" ? "sticker" : "emoji";
+  openSheet(`<h3 style="text-align:center;margin:0">Room icon</h3>
+    <div class="ip-prev"><span class="ri ri-xl" id="ip-big"></span><div class="hdr"><span class="ri" id="ip-small"></span><small>in the header</small></div></div>
+    <div class="ip-tabs" id="ip-tabs"><button data-t="emoji">😀 Emoji</button><button data-t="photo">🖼️ Photo</button><button data-t="sticker">✨ Stickers</button><button data-t="dice" title="Surprise me" aria-label="Surprise me" style="flex:.45">🎲</button></div>
+    <div class="ip-pane" id="ip-pane"></div>
+    <button class="btn btn-red" id="ip-save">Save</button>
+    <button class="btn btn-ghost" id="ip-cancel" style="margin:0">Cancel</button>`);
+  ipPreview();
+  $("ip-tabs").querySelectorAll("button").forEach((b) => b.onclick = () => b.dataset.t === "dice" ? ipSurprise() : ipTab(b.dataset.t));
+  $("ip-cancel").onclick = () => { ipCleanup(); closeSheet(); };
+  $("ip-save").onclick = ipSave;
+  ipTab(IP.tab);
+}
+// 🎲: a random animated emoji (Notion's "Random" icon button)
+function ipSurprise() {
+  const code = RI.NOTO[Math.floor(Math.random() * RI.NOTO.length)];
+  IP.draft = { type: "sticker", v: RI.notoUrl(code), still: RI.notoUrl(code).replace("512.webp", "512.png"), char: RI.notoChar(code) };
+  ipPreview(true);
+  if (navigator.vibrate) navigator.vibrate(8);
+}
+async function ipTab(t) {
+  IP.tab = t;
+  $("ip-tabs").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.t === t));
+  try { IP.cropper?.destroy(); } catch {} IP.cropper = null;
+  const pane = $("ip-pane");
+  const skeleton = `<div class="ip-grid">${"<i></i>".repeat(12)}</div>`;
+  if (t === "emoji") {
+    pane.innerHTML = skeleton;
+    try { await loadEmojiPicker(); } catch { pane.innerHTML = `<div class="muted small">Couldn't load the emoji keyboard — check your connection.</div>`; return; }
+    if (IP.tab !== "emoji") return;
+    pane.innerHTML = `<emoji-picker class="dark"></emoji-picker>`;
+    pane.querySelector("emoji-picker").addEventListener("emoji-click", (e) => { IP.draft = { type: "emoji", v: e.detail.unicode }; ipPreview(true); });
+  } else if (t === "photo") {
+    pane.innerHTML = `<label class="ip-drop"><b>🖼️</b><span>Pick a photo</span><span class="small">Then pinch and drag to frame it</span><input type="file" accept="image/*" hidden id="ip-file"></label>`;
+    $("ip-file").onchange = (e) => e.target.files[0] && ipCrop(e.target.files[0]);
+  } else {
+    pane.innerHTML = `<div class="rs-label" style="margin-top:0">Animated emoji</div>
+      <div class="ip-grid" id="ip-noto">${RI.NOTO.map((c) => `<button data-code="${c}" aria-label="${RI.notoChar(c)}"><img loading="lazy" src="${RI.notoUrl(c)}" alt=""></button>`).join("")}</div>
+      <div id="ip-giphy-box"><div class="rs-label">Search stickers</div>
+        <input class="input" id="ip-q" placeholder="Search stickers — popcorn, cats, party…" autocomplete="off">
+        <div class="ip-grid" id="ip-giphy" style="margin-top:8px">${"<i></i>".repeat(8)}</div>
+        <div class="muted small" style="text-align:right;margin-top:6px">Powered by GIPHY</div></div>`;
+    pane.querySelectorAll("#ip-noto button").forEach((b) => {
+      const c = b.dataset.code;
+      b.querySelector("img").onerror = () => { b.textContent = RI.notoChar(c); };
+      b.onclick = () => {
+        IP.draft = { type: "sticker", v: RI.notoUrl(c), still: RI.notoUrl(c).replace("512.webp", "512.png"), char: RI.notoChar(c) };
+        pane.querySelectorAll(".ip-grid button").forEach((x) => x.classList.toggle("on", x === b)); ipPreview(true);
+      };
+    });
+    let qT; $("ip-q").oninput = (e) => { clearTimeout(qT); qT = setTimeout(() => ipGiphy(e.target.value), 350); };
+    ipGiphy("");
+  }
+}
+let giphySeq = 0;
+async function ipGiphy(q) {
+  const box = $("ip-giphy"); if (!box) return;
+  const seq = ++giphySeq;
+  box.innerHTML = "<i></i>".repeat(8);
+  let d; try { d = await fn({ action: "stickers", room_id: S.room.id, q }, "extras"); } catch { d = { items: [], failed: true }; }
+  d ||= { items: [] };
+  if (seq !== giphySeq || !$("ip-giphy")) return;
+  if (d.off) { $("ip-giphy-box").innerHTML = `<div class="muted small" style="margin-top:10px">More sticker search turns on once a GIPHY key is added.</div>`; return; }
+  if (!d.items?.length) { box.innerHTML = `<div class="muted small">${d.failed ? "Couldn't reach GIPHY right now." : "No stickers for that — try another word."}</div>`; return; }
+  box.innerHTML = d.items.map((g, i) => `<button data-i="${i}"><img loading="lazy" src="${esc(g.url)}" alt=""></button>`).join("");
+  box.querySelectorAll("button").forEach((b) => b.onclick = () => {
+    const g = d.items[+b.dataset.i];
+    IP.draft = { type: "sticker", v: g.url, still: g.still };
+    $("ip-pane").querySelectorAll(".ip-grid button").forEach((x) => x.classList.toggle("on", x === b)); ipPreview(true);
+  });
+}
+// photo: a fixed square crop box; you move and pinch-zoom the photo under it. The preview updates as you let go.
+async function ipCrop(file) {
+  const pane = $("ip-pane");
+  pane.innerHTML = `<div class="ip-grid">${"<i></i>".repeat(4)}</div>`;
+  let Cropper; try { Cropper = await loadCropper(); } catch (e) { pane.innerHTML = `<div class="muted small">Sorry — ${esc(e.message)}.</div>`; return; }
+  if (IP.tab !== "photo") return;
+  try { IP.cropper?.destroy(); } catch {} IP.cropper = null;
+  if (IP.srcUrl) URL.revokeObjectURL(IP.srcUrl);
+  const src = IP.srcUrl = URL.createObjectURL(file); // kept until the picker closes: Cropper re-reads it
+  pane.innerHTML = `<div class="ip-crop"><img id="ip-img" alt=""></div>
+    <label class="btn btn-dark sm" style="display:block;text-align:center;margin-top:8px">Choose another photo<input type="file" accept="image/*" hidden id="ip-file"></label>`;
+  $("ip-file").onchange = (e) => e.target.files[0] && ipCrop(e.target.files[0]);
+  const imgEl = $("ip-img");
+  let t;
+  const update = () => { clearTimeout(t); t = setTimeout(() => {
+    const c = IP.cropper?.getCroppedCanvas({ width: 256, height: 256, imageSmoothingQuality: "high", fillColor: "#24242b" });
+    c?.toBlob((b) => {
+      if (!b) return;
+      if (IP.blobUrl) URL.revokeObjectURL(IP.blobUrl);
+      IP.blobUrl = URL.createObjectURL(b);
+      IP.draft = { type: "photo", v: IP.blobUrl, blob: b }; ipPreview();
+    }, "image/webp", 0.85);
+  }, 120); };
+  imgEl.onload = () => {
+    IP.cropper = new Cropper(imgEl, {
+      aspectRatio: 1, viewMode: 1, dragMode: "move", autoCropArea: 0.86, background: false, guides: false, center: false,
+      highlight: false, cropBoxMovable: false, cropBoxResizable: false, toggleDragModeOnDblclick: false,
+      ready: () => { update(); if (!RM.matches) anim(pane.querySelector(".ip-crop"), { opacity: [0, 1], scale: [0.97, 1] }, SPRING_OPEN); },
+      cropend: update, zoom: update,
+    });
+  };
+  imgEl.src = src;
+}
+async function ipSave() {
+  const d = IP.draft, r = S.room;
+  if (!d || !r) { ipCleanup(); return closeSheet(); }
+  const btn = $("ip-save"); btn.disabled = true; btn.textContent = "Saving…"; $("ip-big").classList.add("busy");
+  const old = r.icon;
+  try {
+    const ic = { type: d.type, v: d.v };
+    if (d.still) ic.still = d.still;
+    if (d.char) ic.char = d.char;
+    if (d.blob) {
+      const ext = d.blob.type === "image/webp" ? "webp" : d.blob.type === "image/jpeg" ? "jpg" : "png";
+      const path = `${r.id}/${Date.now()}.${ext}`;
+      const { error } = await sb.storage.from("room-icons").upload(path, d.blob, { contentType: d.blob.type, cacheControl: "31536000" });
+      if (error) throw error;
+      ic.v = sb.storage.from("room-icons").getPublicUrl(path).data.publicUrl;
+    }
+    ic.by = S.user.id; ic.at = new Date().toISOString();
+    const { error } = await sb.from("rooms").update({ icon: ic }).eq("id", r.id);
+    if (error) throw error;
+    r.icon = ic;
+    const i = S.rooms.findIndex((x) => x.id === r.id); if (i >= 0) S.rooms[i].icon = ic;
+    nightChan?.send({ type: "broadcast", event: "room-icon", payload: { from: S.user.id, icon: ic } });
+    // the old uploaded photo is no longer used anywhere: tidy it away (best effort)
+    const m = old?.type === "photo" && String(old.v).match(/\/room-icons\/(.+)$/);
+    if (m) sb.storage.from("room-icons").remove([decodeURIComponent(m[1])]).catch(() => {});
+    ipCleanup(); closeSheet();
+    if (navigator.vibrate) navigator.vibrate([12, 40, 18]);
+    renderRoomIcons(true); renderRoomList(); saveSnap();
+  } catch (e) {
+    toast("Couldn't save the icon: " + (e.message || e), 4000);
+    btn.disabled = false; btn.textContent = "Save"; $("ip-big")?.classList.remove("busy");
+  }
 }
 $("btn-invite").onclick = async () => {
   const url = `${location.origin}${location.pathname}?join=${S.room.code}`;
@@ -2454,6 +2720,8 @@ function subscribeNight() {
   on("room-deleted", (p) => { closeSheet(); roomGone(room.id, `${(p.name || "The creator").split(" ")[0]} deleted “${room.name}”`); });
   on("kicked", (p) => { if (p.uid === S.user.id) { closeSheet(); roomGone(room.id, `You were removed from “${room.name}”`); } else refreshRoom(); });
   on("room-left", () => refreshRoom());
+  // someone changed the room icon: it lands in everyone's header with the same pop
+  on("room-icon", (p) => { if (!S.room || room.id !== S.room.id || !p.icon) return; S.room.icon = p.icon; renderRoomIcons(true); renderRoomList(); });
   nightChan.subscribe();
 }
 
@@ -2617,6 +2885,6 @@ function saveSnap() {
   S.members = snap.members; S.media = snap.media; S.customMoods = snap.customMoods;
   document.querySelectorAll("#media-seg button").forEach((b) => b.classList.toggle("on", b.dataset.media === S.media));
   S.deck = deck; for (const t of S.deck) S.titles.set(t.id, t);
-  $("room-title").textContent = snap.room.name;
+  $("room-title").textContent = snap.room.name; renderRoomIcons();
   renderMoodChips(); show("main"); renderDeck();
 })();

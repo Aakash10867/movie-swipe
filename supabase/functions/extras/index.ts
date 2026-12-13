@@ -7,6 +7,7 @@
 //   unqueue_match { room_id, title_id }       take it back out (the swipe was undone)
 //   flush_matches (cron, x-cron secret)        every 5 min: one push per swiper once they have stopped for 10 min
 //   roundup (cron, x-cron secret)               8:30 pm IST: "N new things you're both up for" to people who opted in
+//   stickers { room_id, q }                     GIPHY sticker search for room icons (trending when q is empty); {off:true} without GIPHY_KEY
 // The VAPID key pair is generated here the first time and kept in public.server_keys (RLS, service role only).
 import { createClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
@@ -161,6 +162,24 @@ Deno.serve(async (req) => {
     const roomId = body.room_id as string;
     const { data: isMem } = await userClient.rpc("is_member", { r: roomId });
     if (!isMem) return json({ error: "not a member" }, 403);
+
+    // ---- room icon stickers: GIPHY (Tenor's API closed in June 2026). The key stays here, not in the page. ----
+    if (body.action === "stickers") {
+      const key = Deno.env.get("GIPHY_KEY");
+      if (!key) return json({ off: true, items: [] });
+      const q = String(body.q ?? "").trim().slice(0, 50);
+      const u = q
+        ? `https://api.giphy.com/v1/stickers/search?api_key=${key}&q=${encodeURIComponent(q)}&limit=24&rating=pg-13`
+        : `https://api.giphy.com/v1/stickers/trending?api_key=${key}&limit=24&rating=pg-13`;
+      const r = await fetch(u);
+      if (!r.ok) return json({ error: `giphy ${r.status}` }, 502);
+      const d = await r.json();
+      const items = (d.data ?? []).map((g: any) => {
+        const im = g.images ?? {};
+        return { id: g.id, url: im.fixed_width?.webp || im.fixed_width?.url, still: im.fixed_width_still?.url || im.fixed_width?.url };
+      }).filter((x: any) => x.url);
+      return json({ items });
+    }
 
     if (body.action === "notify") {
       const type = String(body.type);
