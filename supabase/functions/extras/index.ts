@@ -4,6 +4,7 @@
 //   embed  { room_id }                          give fingerprints (Gemini embeddings) to the room's titles that lack one
 //   decide { room_id, ids, mood }               "Just decide for us": Gemini Decisions API (gemini-decision-1) picks one title
 //   queue_match { room_id, title_id }         a match to tell the others about, grouped (see flush_matches)
+//   unqueue_match { room_id, title_id }       take it back out (the swipe was undone)
 //   flush_matches (cron, x-cron secret)        every 5 min: one push per swiper once they have stopped for 10 min
 //   roundup (cron, x-cron secret)               8:30 pm IST: "N new things you're both up for" to people who opted in
 // The VAPID key pair is generated here the first time and kept in public.server_keys (RLS, service role only).
@@ -180,6 +181,13 @@ Deno.serve(async (req) => {
       if (!/^(movie|tv):\d+$/.test(tid)) return json({ error: "bad title" }, 400);
       await admin.from("match_queue").upsert({ room_id: roomId, from_user: user.id, title_id: tid }, { onConflict: "room_id,from_user,title_id", ignoreDuplicates: true });
       return json({ queued: true });
+    }
+    // an undone swipe takes its match back out before the grouped push goes
+    if (body.action === "unqueue_match") {
+      const tid = String(body.title_id ?? "");
+      if (!/^(movie|tv):\d+$/.test(tid)) return json({ error: "bad title" }, 400);
+      await admin.from("match_queue").delete().eq("room_id", roomId).eq("from_user", user.id).eq("title_id", tid);
+      return json({ unqueued: true });
     }
 
     if (body.action === "embed") {

@@ -781,7 +781,7 @@ function renderDeck() {
   const sw = S.sw;
   if (sw && !sw.ready) { sw.pending = true; return; } // let the old deck finish leaving first
   const before = S.deckView;
-  renderDeckNow();
+  renderDeckNow(); syncLegend();
   const d = $("deck");
   S.deckView = d.querySelector(".card:not(.skeleton)") ? "cards" : "other";
   if (sw) { S.sw = null; clearTimeout(sw.skel); clearTimeout(sw.safety); dealIn(d, sw.dir); }
@@ -821,6 +821,7 @@ function renderDeckCards() {
   const c = document.createElement("div"); c.className = "card"; c.dataset.id = top.id; c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(top);
   const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"); shown[top.id] = Date.now(); store.set("shown-" + S.user.id, JSON.stringify(shown));
   d.appendChild(c); drag(c, top);
+  if (!$("tab-swipe").classList.contains("hidden")) coach(c);
   saveSnap();
   // preload
   for (const t of S.deck.slice(2, 5)) { const i = new Image(); i.src = poster(t.poster_path); }
@@ -849,11 +850,13 @@ function drag(el, t) {
     el.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx / 18}deg)`;
     const dir = dirOf(dx, dy, 0);
     for (const [k, s] of Object.entries(stamps)) if (s) s.style.opacity = k === dir ? Math.min(1, Math.max(Math.abs(dx), Math.abs(dy)) / 110) : 0;
+    legendDir(dirOf(dx, dy, 25));
   });
   const end = () => {
     if (!down) return; down = false;
     if (!moved) { el.classList.toggle("open"); return; }
     const dir = dirOf(dx, dy, 100);
+    legendDir(null);
     if (dir) return fling(el, dir, t);
     el.style.transition = "transform .25s"; el.style.transform = ""; Object.values(stamps).forEach((s) => s && (s.style.opacity = 0));
   };
@@ -874,20 +877,98 @@ function fling(el, dir, t) {
   setTimeout(() => decide(t, DIR_ACT[dir]), 220);
 }
 
-document.querySelectorAll(".act[data-act]").forEach((b) => b.onclick = () => {
-  const top = S.deck[0]; if (!top) return;
-  const el = $("deck").querySelector(".card:not(.back)"); fling(el, ACT_DIR[b.dataset.act], top);
+function legendDir(dir) { const w = $("deck-wrap"); if (dir) w.dataset.dir = dir; else delete w.dataset.dir; }
+// the legend only means something on a normal title card (not question cards, loading or empty)
+function syncLegend() {
+  const top = $("deck").querySelector(".card:not(.back):not(.skeleton)");
+  $("deck-wrap").classList.toggle("no-legend", !top || top.classList.contains("qcard"));
+}
+// arrow keys on a computer stand in for the old buttons; Ctrl/Cmd+Z undoes
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest?.("input, textarea, [contenteditable]") || $("tab-swipe").classList.contains("hidden") || !$("sheet").classList.contains("hidden") || !$("usher").classList.contains("hidden")) return;
+  if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); return undoSwipe(); }
+  const dir = { ArrowRight: "right", ArrowLeft: "left", ArrowUp: "up", ArrowDown: "down" }[e.key];
+  const top = S.deck[0], el = $("deck").querySelector(".card:not(.back):not(.skeleton)");
+  if (!dir || !top || !el || el.dataset.flung) return;
+  e.preventDefault(); fling(el, dir, top);
 });
+
+// ---------- undo the last swipe (Tinder's rewind): one step back, offered for a few seconds ----------
+let undoT;
+function offerUndo() {
+  const b = $("btn-undo"); b.classList.remove("hidden");
+  b.style.animation = "none"; void b.offsetWidth; b.style.animation = "";
+  clearTimeout(undoT); undoT = setTimeout(() => { b.classList.add("hidden"); S.lastSwipe = null; }, 8000);
+}
+$("btn-undo").onclick = () => undoSwipe();
+async function undoSwipe() {
+  const u = S.lastSwipe; clearTimeout(undoT); $("btn-undo").classList.add("hidden");
+  if (!u || u.media !== S.media) { S.lastSwipe = null; return; }
+  S.lastSwipe = null; u.undone = true;
+  const t = u.t, id = t.id;
+  if (u.status === "watched") $("sheet").classList.add("hidden"); // the "did you like it?" sheet
+  S.deck = S.deck.filter((x) => x.id !== id); S.deck.unshift(t);
+  S.session.swipes = Math.max(0, S.session.swipes - 1); S.session.sinceQ = Math.max(0, S.session.sinceQ - 1);
+  renderDeck();
+  const el = $("deck").querySelector(".card:not(.back)");
+  if (el && !RM.matches) {
+    const x = { right: 600, left: -600, up: 0, down: 0 }[u.dir], y = { up: -900, down: 900, right: 60, left: 60 }[u.dir];
+    el.animate([{ transform: `translate(${x}px, ${y}px) rotate(${x / 20}deg)` }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
+  }
+  if (u.seasonKey) { const g = JSON.parse(store.get("seasonGone") || "{}"); delete g[u.seasonKey]; store.set("seasonGone", JSON.stringify(g)); return; }
+  await u.saving?.catch(() => {}); // let the swipe land first, so the undo can't be overtaken by it
+  const box = outbox(); delete box[id]; saveOutbox(box);
+  if (u.prev) {
+    S.swipes.set(id, u.prev); if (u.local) S.localSwipes.set(id, u.local); else S.localSwipes.delete(id);
+    const { titles, ...row } = u.prev; const { error } = await sb.from("swipes").upsert(row);
+    if (error) { box[id] = u.prev; saveOutbox(box); }
+  } else {
+    S.swipes.delete(id); S.localSwipes.delete(id);
+    await sb.from("swipes").delete().eq("user_id", S.user.id).eq("title_id", id);
+  }
+  if (!u.prev && u.status !== "no") { // a match this swipe made goes back too: no pop-up memory, no push to the others
+    const popped = JSON.parse(store.get("popped") || "{}");
+    if (popped[id]) { delete popped[id]; store.set("popped", JSON.stringify(popped)); }
+    if (S.room) fn({ action: "unqueue_match", room_id: S.room.id, title_id: id }, "extras").catch(() => {});
+  }
+  tasteCache.clear(); updateBadge();
+}
+
+// ---------- one-time coach: the top card nudges each way once, with its stamp and edge label lit ----------
+function coach(el) {
+  const key = "coached-" + S.user.id; if (store.get(key)) return;
+  store.set(key, "1");
+  const w = $("deck-wrap"), tip = document.createElement("div"); tip.className = "coach";
+  tip.innerHTML = `<b>Swipe any of 4 ways</b>→ want · ← nope · ↑ seen it · ↓ maybe<br><span class="muted small">Tap the card for more. Changed your mind? Undo appears below.</span><br><button class="btn btn-red sm">Got it</button>`;
+  w.appendChild(tip);
+  const timers = [], stop = () => { timers.forEach(clearTimeout); legendDir(null); tip.remove(); };
+  tip.querySelector("button").onclick = stop; el.addEventListener("pointerdown", stop, { once: true });
+  S.coachStop = stop;
+  if (RM.matches) return;
+  const moves = { right: [50, 0], left: [-50, 0], up: [0, -45], down: [0, 45] }, st = { right: "want", left: "no", up: "seen", down: "maybe" };
+  Object.keys(moves).forEach((d, i) => timers.push(setTimeout(() => {
+    if (!el.isConnected || el.dataset.flung) return;
+    const [x, y] = moves[d]; legendDir(d);
+    el.animate([{ transform: "none" }, { transform: `translate(${x}px, ${y}px) rotate(${x / 18}deg)`, offset: 0.45 }, { transform: "none" }], { duration: 900, easing: "ease-in-out" });
+    el.querySelector(`.stamp.${st[d]}`)?.animate([{ opacity: 0 }, { opacity: 0.8, offset: 0.45 }, { opacity: 0 }], { duration: 900 });
+    timers.push(setTimeout(() => legendDir(null), 900));
+  }, 700 + i * 1100)));
+}
 
 async function decide(t, status) {
   if (t.qcard) { S.qTop = null; S.deck.shift(); renderDeck(); return t.qcard === "taste" ? null : skipQuestion(t.qcard); }
+  S.coachStop?.(); S.coachStop = null;
+  const u = S.lastSwipe = { t, status, dir: ACT_DIR[status], media: S.media, prev: S.swipes.get(t.id), local: S.localSwipes.get(t.id) };
+  offerUndo();
   S.deck.shift(); S.session.sinceQ++; S.session.swipes++;
   saveSnap(); // the saved cards drop this one straight away, whatever shows next (question card, empty screen, loading)
   maybeQuestion(); renderDeck();
   if (S.session.swipes % 50 === 0) maybeLearn();
   if (S.deck.length < 5) refill();
-  if (t.season && status === "no") { const g = JSON.parse(store.get("seasonGone") || "{}"); g[t.seasonKey] = 1; store.set("seasonGone", JSON.stringify(g)); return; }
-  await saveSwipe(t, status, null);
+  if (t.season && status === "no") { const g = JSON.parse(store.get("seasonGone") || "{}"); g[t.seasonKey] = 1; store.set("seasonGone", JSON.stringify(g)); u.seasonKey = t.seasonKey; return; }
+  u.saving = saveSwipe(t, status, null);
+  await u.saving;
+  if (u.undone) return; // undone while it was saving
   if (status === "watched") askLiked(t);
 }
 

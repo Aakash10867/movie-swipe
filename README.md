@@ -7,7 +7,7 @@ Swipe films and series together, see what you both want, and get AI picks that l
 - **Edge function `deck`:** Gemini recommendations + TMDB lookups (`supabase/functions/deck`)
 - **Data:** TMDB (posters, details, where to stream in India)
 
-Swipe: → want · ← not interested · ↑ watched (then 👍/👎) · ↓ maybe. Tap a card for the full summary.
+Swipe: → want · ← not interested · ↑ watched (then 👍/👎) · ↓ maybe (labels sit on the card edges; arrow keys work on a computer). Tap a card for the full summary. Undo appears for 8 s after each swipe; Usher is the 🎤 in the header.
 
 Secrets on the edge function: `TMDB_TOKEN`, `GEMINI_API_KEY` (optional `GEMINI_MODEL`).
 

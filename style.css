@@ -69,7 +69,7 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .card .info-btn { width: 34px; height: 34px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); background: rgba(0,0,0,.35); color: #fff; font-size: 17px; line-height: 1; }
 
 .card .kind.wait { background: rgba(59,130,246,.22); border-color: rgba(59,130,246,.6); color: #dbeafe; }
-.music-btn { margin-left: auto; margin-right: 8px; background: var(--panel); border: 0; border-radius: 999px; width: 36px; height: 36px; font-size: 17px; color: var(--text); flex: none; }
+.music-btn { margin-right: 8px; background: var(--panel); border: 0; border-radius: 999px; width: 36px; height: 36px; font-size: 17px; color: var(--text); flex: none; }
 .music-btn.on { background: var(--red); }
 .music-btn.loading { animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .45; } }
@@ -104,12 +104,32 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .spinner { width: 36px; height: 36px; border: 4px solid #333; border-top-color: var(--pink); border-radius: 50%; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.actions { display: flex; justify-content: center; gap: 18px; padding: 14px 0 4px; }
-.act { width: 58px; height: 58px; border-radius: 50%; border: 0; background: var(--panel); font-size: 24px; font-weight: 800; box-shadow: 0 4px 14px rgba(0,0,0,.4); cursor: pointer; }
-.act:active { transform: scale(.9); }
-.act.no { color: var(--red); } .act.maybe { color: var(--yellow); width: 48px; height: 48px; margin-top: 5px; font-size: 20px; }
-.act.seen { color: var(--blue); width: 48px; height: 48px; margin-top: 5px; font-size: 18px; } .act.want { color: var(--green); }
-.hint { text-align: center; color: #5d5d66; font-size: 11px; padding-bottom: 6px; }
+/* swipe legend: one bold label on each edge of the card (Tinder/Bumble teach the 4 ways on the card itself, not in a footnote) */
+.deck-wrap { position: relative; flex: 1; display: flex; flex-direction: column; margin-top: 8px; }
+.edge { position: absolute; z-index: 3; pointer-events: none; font-size: 11px; font-weight: 900; letter-spacing: 1.5px; padding: 4px 10px;
+  border: 2px solid; border-radius: 999px; background: rgba(14,14,16,.9); white-space: nowrap; opacity: .95;
+  transform: var(--pos) scale(var(--s, 1)); transition: transform .15s ease-out, opacity .15s; }
+.edge.e-no { left: 2px; top: 34%; --pos: translate(-50%, -50%) rotate(-90deg); color: var(--red); border-color: var(--red); }
+.edge.e-want { right: 2px; top: 34%; --pos: translate(50%, -50%) rotate(90deg); color: var(--green); border-color: var(--green); }
+.edge.e-seen { left: 50%; top: 4px; --pos: translate(-50%, -50%); color: var(--blue); border-color: var(--blue); }
+.edge.e-maybe { left: 50%; bottom: 0; --pos: translate(-50%, 50%); color: var(--yellow); border-color: var(--yellow); }
+.deck-wrap[data-dir] .edge { opacity: .3; }
+.deck-wrap[data-dir="left"] .e-no, .deck-wrap[data-dir="right"] .e-want, .deck-wrap[data-dir="up"] .e-seen, .deck-wrap[data-dir="down"] .e-maybe { opacity: 1; --s: 1.18; }
+.deck-wrap.no-legend .edge, .deck-wrap:has(.card:not(.back).open) .edge, .deck-wrap:has(.card.expanded) .edge { opacity: 0; }
+.undo-slot { height: 52px; display: flex; align-items: center; justify-content: center; padding-top: 18px; }
+.undo-pill { background: var(--panel2); color: var(--text); border: 1px solid #3a3a44; border-radius: 999px; padding: 6px 16px; font-weight: 700; font-size: 14px; animation: popin .2s ease-out; }
+.undo-pill:active { transform: scale(.94); }
+@keyframes popin { from { opacity: 0; transform: translateY(6px); } }
+/* Usher lives in the header, coloured like its own screen so it never reads as a vote button */
+.usher-btn { margin-left: auto; margin-right: 8px; border: 0; border-radius: 999px; width: 36px; height: 36px; font-size: 17px; flex: none;
+  background: linear-gradient(135deg, #8b5cf6, var(--pink)); box-shadow: 0 0 14px rgba(139,92,246,.55); }
+.usher-btn:active { transform: scale(.92); }
+/* one-time coach */
+.coach { position: absolute; z-index: 4; left: 50%; top: 42%; transform: translate(-50%, -50%); width: 80%; max-width: 300px; text-align: center;
+  background: rgba(14,14,16,.92); border: 1px solid #3a3a44; border-radius: 16px; padding: 14px 16px; font-size: 15px; line-height: 1.4; animation: popin .25s ease-out; pointer-events: none; }
+.coach button { pointer-events: auto; }
+.coach b { display: block; font-size: 17px; margin-bottom: 4px; }
+.coach button { margin-top: 10px; }
 
 /* grids */
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding-bottom: 20px; }

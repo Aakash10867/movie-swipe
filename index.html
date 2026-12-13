@@ -49,6 +49,7 @@
   <section id="main" class="screen hidden">
     <header class="top">
       <div class="room-name" id="room-title">Movie night</div>
+      <button id="btn-usher" class="usher-btn" title="Ask Usher" aria-label="Ask Usher">🎤</button>
       <button id="btn-music" class="music-btn" title="Mood music">🔈</button>
       <div class="seg" id="media-seg">
         <button data-media="movie" class="on">Films</button>
@@ -72,15 +73,12 @@
         <button data-mood="short">⏱ Under 2h</button>
         <button data-mood="clean">🙈 Nothing awkward</button>
       </div>
-      <div class="deck" id="deck"></div>
-      <div class="actions">
-        <button class="act no" data-act="no" title="Not interested">✕</button>
-        <button class="act maybe" data-act="maybe" title="Maybe">?</button>
-        <button class="act seen" data-act="watched" title="Already watched">👁</button>
-        <button class="act want" data-act="want" title="Want to watch">♥</button>
-        <button class="act mic" id="btn-usher" title="Ask Usher">🎤</button>
+      <div class="deck-wrap" id="deck-wrap">
+        <div class="deck" id="deck"></div>
+        <div class="edge e-no">NOPE</div><div class="edge e-want">WANT</div>
+        <div class="edge e-seen">SEEN IT</div><div class="edge e-maybe">MAYBE</div>
       </div>
-      <div class="hint">← nope · ↓ maybe · ↑ seen it · want →</div>
+      <div class="undo-slot"><button id="btn-undo" class="undo-pill hidden" title="Undo last swipe">↶ Undo</button></div>
     </div>
 
     <div class="tab hidden" id="tab-matches">
