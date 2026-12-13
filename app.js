@@ -924,7 +924,8 @@ function deckScore(t, shown, recent) {
   const balance = S.mixTarget ? Mix.balanceBonus(t, S.mixTarget, S.recentMix || {}) : 0; // fill gaps in what you've recently seen, ±0.3
   const calib = t.source === "calibration" ? (S.swipes.size < 10 ? 3 : 0) : 0;
   // old or foreign titles already queued that aren't acclaimed enough sink in ✨ Any (sequels, new seasons and your own adds are exempt)
-  const bar = S.mood === "any" && !t.season && !["sequel", "manual", "calibration", "theatres"].includes(t.source) && !Mix.passesBar(t) ? -0.8 : 0;
+  // inside a category the same holds, except where the category's own name asks for old or foreign titles
+  const bar = !t.season && !["sequel", "manual", "calibration", "theatres"].includes(t.source) && !Mix.passesBar(t, S.barSkip || {}) ? -0.8 : 0;
   const myNever = neverVeto(S.user.id, t) ? -1.2 : 0;
   const seenPenalty = shown[t.id] && !t.back ? -2 : 0;
   const lift = t.back?.both ? 1.5 : !S.swipes.has(t.id) && (S.others.get(t.id) || []).length ? 0.3 : 0;
@@ -1043,6 +1044,7 @@ async function loadDeck(opt = {}) {
   // inside a category: only its cards; calibration cards there are just ordinary cards (no pinning, no badge)
   if (catMode()) S.deck = S.deck.filter((t) => fitsMood(t, S.mood)).map((t) => t.source === "calibration" ? { ...t, source: "category", reason: null } : t);
   computeMix(shown);
+  S.barSkip = S.mood.startsWith("c:") ? Mix.barSkipFor(S.customMoods.find((m) => "c:" + m.id === S.mood)?.label) : {};
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
   const pin = S.pinFront || []; S.pinFront = null;
   sampleOrder(S.deck, sc);

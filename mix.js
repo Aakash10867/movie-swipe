@@ -65,8 +65,11 @@ export const formatOf = (t) => (t.genres || []).includes("Documentary") ? "doc" 
 
 // ---------- the bar: the further a title is from home (old, or not English/Hindi), the more acclaimed it must be ----------
 // The Godfather (9.0, 20k votes) and Spirited Away (8.5, 17k) pass; an average 1974 drama or so-so foreign film doesn't.
-export function barFor(year, region) {
+// `skip` lifts parts of the bar for a category that asks for them ("Old classics" → old: true, "K-dramas" → foreign: true)
+export function barFor(year, region, skip = {}) {
   let rating = 0, votes = 0;
+  if (skip.old) year = null;
+  if (skip.foreign) region = null;
   if (year && year < 1980) { rating = 8.0; votes = 3000; }
   else if (year && year < 2000) { rating = 7.6; votes = 2000; }
   else if (year && year < 2010) { rating = 6.8; votes = 500; }
@@ -74,13 +77,17 @@ export function barFor(year, region) {
   else if (region && region !== "en" && region !== "hi") { rating = Math.max(rating, 7.2); votes = Math.max(votes, 300); }
   return { rating, votes };
 }
-export function passesBar(t) {
-  const b = barFor(t.year, regionOf(t));
+export function passesBar(t, skip = {}) {
+  const b = barFor(t.year, regionOf(t), skip);
   if (!b.rating) return true;
   // brand-new foreign releases haven't had time to collect votes: judge them on rating with a small floor
   const fresh = t.year && t.year >= new Date().getFullYear() - 1;
   return (t.rating ?? 0) >= b.rating && (t.votes ?? 0) >= (fresh ? Math.min(b.votes, 60) : b.votes);
 }
+// does a category's own name ask for old or foreign titles? then that part of the bar doesn't apply inside it
+const OLD_WORDS = /\b(classic|classics|old|older|retro|vintage|golden age|noir|black and white|b&w|[1-9]0s|19\d\d|nostalgi\w*)\b/i;
+const FOREIGN_WORDS = /\b(anime|k-?drama|korean|japanese|chinese|cantonese|thai|french|spanish|italian|german|turkish|european|world cinema|foreign|international|subtitled|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|south indian|tollywood|kollywood|mollywood|bollywood|regional|asian)\b/i;
+export const barSkipFor = (label) => ({ old: OLD_WORDS.test(label || ""), foreign: FOREIGN_WORDS.test(label || "") });
 export const decadeBounds = (d) => ({ pre80: 1979, "80s": 1989, "90s": 1999, "00s": 2009, "10s": 2019, "20s": 2099 }[d]);
 
 // a title's share in each attribute: one bucket gets 1, genres share 1 between them

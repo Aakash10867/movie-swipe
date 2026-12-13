@@ -34,4 +34,10 @@ const deck = [t({ id: 1, genres: ["Thriller"] }), t({ id: 2, genres: ["Thriller"
   t({ id: 5, genres: ["Science Fiction"] }), t({ id: 6, genres: ["Romance"], directors: ["X"] }), t({ id: 7, genres: ["Drama"], directors: ["X"] }), t({ id: 8, genres: ["Fantasy"] })];
 M.spread(deck);
 for (let i = 1; i < deck.length; i++) assert.notEqual(deck[i].genres[0], deck[i - 1].genres[0]);
+// categories that ask for old or foreign titles lift that part of the bar
+assert.deepEqual(M.barSkipFor("Old classics"), { old: true, foreign: false });
+assert.deepEqual(M.barSkipFor("Cozy anime nights"), { old: false, foreign: true });
+assert.deepEqual(M.barSkipFor("Heist"), { old: false, foreign: false });
+assert.ok(M.passesBar(t({ year: 1974, rating: 7.1, votes: 900 }), { old: true }));
+assert.ok(!M.passesBar(t({ year: 1974, rating: 7.1, votes: 900, original_language: "ja" }), { old: true }));
 console.log("mix: all good");

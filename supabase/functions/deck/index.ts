@@ -712,7 +712,7 @@ Deno.serve(async (req) => {
 
       if (!body.custom_mood?.id) return json(await balancedRefill(admin, roomId, media, count, body.mood as string | undefined));
       const { room, nameOf, prefText, swipes, ids, prefs } = await roomContext(admin, roomId);
-      const { data: deck } = await admin.from("room_deck").select("title_id,titles(title,year)").eq("room_id", roomId);
+      const { data: deck } = await admin.from("room_deck").select("title_id,titles(title,year,media_type,genres,original_language,runtime,votes,rating)").eq("room_id", roomId);
       const history = (swipes ?? []).filter((s: any) => s.titles)
         .map((s: any) => `- ${s.titles.title} (${s.titles.year ?? "?"}, ${s.titles.media_type}) — ${nameOf(s.user_id)}: ${label(s)}`)
         .join("\n");
@@ -730,6 +730,15 @@ Deno.serve(async (req) => {
         custom = cm ?? null;
       }
       const mood = custom ? custom.label : moods[body.mood as string];
+      // the variety rules apply inside a category too: the acclaim bar (minus what the category's name asks for) and the room's mix
+      const skip = Mix.barSkipFor(custom?.label);
+      const people = ids.map((uid: string) => {
+        const mine = swipes.filter((s: any) => s.user_id === uid && s.titles?.media_type === media);
+        return Mix.personTarget(mine.filter((s: any) => Mix.isPositive(s)).map((s: any) => s.titles), prefs[uid] ?? {}, media, mine.map((s: any) => s.titles));
+      });
+      const target = Mix.roomTarget(people);
+      const queued = (deck ?? []).filter((d: any) => !swipes.some((s: any) => s.title_id === d.title_id)).map((d: any) => d.titles).filter((t: any) => t?.media_type === media);
+      const current = Mix.mixOf(queued);
 
       // while the AI thinks: gather "nearby" titles from what the room loved in this category, and score how each way has been doing
       const seenIds = new Set<string>([...(deck ?? []).map((d: any) => d.title_id), ...swipes.map((s: any) => s.title_id)]);
@@ -766,7 +775,7 @@ Suggest ${count + 6} ${kind} as a deliberate mix:
 - ${nFit} with kind "fit": likely to suit all of them.
 - ${nDiff} with kind "different": serendipity — a genre, country or mood they haven't been watching lately, well-rated and accessible; something they wouldn't have thought of.
 - ${nNew} with kind "new": recent releases (from the last 18 months — it is now ${new Date().toISOString().slice(0, 7)}) that suit them.
-Mix well-known titles with lesser-known gems. Languages: follow their stated language preferences; if none are given, mostly English with some Hindi, and other languages only if widely available with English subtitles.
+Mix well-known titles with lesser-known gems, and vary tone, setting and era. Anything from before 2000, or not in English/Hindi, should be highly acclaimed${skip.old || skip.foreign ? " (unless the category itself asks for it)" : ""}. Languages: follow their stated language preferences; if none are given, mostly English with some Hindi, and other languages only if widely available with English subtitles.
 Do NOT suggest anything already in their history or this list: ${[...seen].slice(0, 300).join("; ")}.
 Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "new", "reason": string}] where reason is one short, friendly line (max 15 words) on why it fits them.`;
 
@@ -802,12 +811,15 @@ Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "n
       if (aiFailed && custom && nearbyRaw.length < 4) return json({ error: "AI busy, retrying", retry: true }, 503);
       const taken = new Set<string>();
       const uniq = (arr: Pick[], cap: number) => arr.filter((c) => !taken.has(c.key) && (taken.add(c.key), true)).slice(0, cap);
-      const core = uniq(found, 30), near = uniq(nearbyRaw.sort(() => Math.random() - 0.5), 40);
+      const passes = (c: Pick) => c.slot === "sequel" || Mix.passesBar(c, skip);
+      // too few clear the bar? keep the rest, ranked lower, so a niche category never comes back empty
+      const ok = found.filter(passes), below = found.filter((c) => !passes(c)).map((c) => ({ ...c, base: c.base - 0.8 }));
+      const core = uniq(ok.length >= Math.ceil(count / 2) ? ok : [...ok, ...below], 30), near = uniq(nearbyRaw.filter(passes).sort(() => Math.random() - 0.5), 40);
       const everyone = [...core, ...near];
       try { await withVectors(everyone); } catch (e) { console.error("embed", e); }
       scoreAll(everyone, {
         islands: taste?.islands ?? [], catLoved: taste?.catLoved ?? [], nos: taste?.nos ?? [],
-        extra: (c: Pick) => -1.2 * (taste?.seenRate(c) ?? 0) + Math.max(-0.4, Math.min(0.4, (c.rating - 6.5) / 2)) + 0.2 * Math.random(),
+        extra: (c: Pick) => Mix.balanceBonus({ ...c, runtime: null }, target, current) - 1.2 * (taste?.seenRate(c) ?? 0) + Math.max(-0.4, Math.min(0.4, (c.rating - 6.5) / 2)) + 0.2 * Math.random(),
       });
       const nNearby = near.length ? Math.round(count * (taste?.nearbyShare ?? 0.25)) : 0;
       const list = mmrPick(everyone, count, { core: count - nNearby, nearby: nNearby });
