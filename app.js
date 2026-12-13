@@ -543,6 +543,7 @@ async function loadDeck(opt = {}) {
     const j = i + 1 + Math.floor(Math.random() * (S.deck.length - i - 1));
     const [w] = S.deck.splice(j, 1); S.deck.splice(i, 0, { ...w, wildcard: true });
   }
+  if (!S.qTop && S.recapRoom !== S.room.id) { S.recapRoom = S.room.id; S.qTop = takeRecap(); } // a recap from the last sitting, once per visit
   if (S.qTop) S.deck.unshift(S.qTop);
   prepareTasteQ();
   const moodKey = S.mood + S.media;
@@ -790,7 +791,7 @@ document.querySelectorAll(".act[data-act]").forEach((b) => b.onclick = () => {
 });
 
 async function decide(t, status) {
-  if (t.qcard) { S.qTop = null; S.deck.shift(); renderDeck(); return t.qcard === "taste" ? null : skipQuestion(t.qcard); }
+  if (t.qcard) { S.qTop = null; S.deck.shift(); renderDeck(); if (t.qcard === "recap") return clearRecap(); return t.qcard === "taste" ? null : skipQuestion(t.qcard); }
   S.deck.shift(); S.session.sinceQ++; S.session.swipes++;
   maybeQuestion(); renderDeck();
   if (S.session.swipes % 50 === 0) maybeLearn();
@@ -829,15 +830,82 @@ async function saveSwipe(t, status, liked, opts = {}) {
   if (status === "watched" && liked != null) revealRatings(t);
 }
 
+// The first match of a sitting gets the full pop-up (perfect) or banner (good); later ones fly into the Matches tab
+// (Tinder: one big "It's a match", the rest wait in the list; Amazon/Duolingo: the item flies into its counter).
 function checkPop(t, fromRemote = false) {
-  const g = groupTier(t);
-  if (g?.tier === "perfect") matchPop(t, "perfect", fromRemote);
-  else if (g?.tier === "good") matchBanner(t);
+  const g = groupTier(t), kind = g?.tier;
+  if (kind !== "perfect" && kind !== "good") return;
+  const popped = JSON.parse(store.get("popped") || "{}");
+  if (popped[t.id] === kind || (kind === "good" && popped[t.id])) return;
+  popped[t.id] = kind; store.set("popped", JSON.stringify(popped));
+  if (!fromRemote && kind === "perfect") queueMatchPush(t);
+  const grouped = S.session.matchShown;
+  S.session.matchShown = true; noteMatch(t, grouped);
+  if (grouped) flyToMatches(t); else if (kind === "perfect") matchPop(t); else matchBanner(t);
 }
+// the others hear once, after this sitting: the server sends one push 10 minutes after the swiping stops
+function queueMatchPush(t) {
+  if (!S.room || S.members.length < 2) return;
+  fn({ action: "queue_match", room_id: S.room.id, title_id: t.id }, "extras").catch((e) => console.warn("queue match", e.message));
+}
+function flyToMatches(t) {
+  const btn = document.querySelector('.bottom button[data-tab="matches"]');
+  const bump = () => { btn.classList.remove("bump"); void btn.offsetWidth; btn.classList.add("bump"); if (navigator.vibrate) navigator.vibrate(25); matchHint(btn); };
+  const deck = $("deck").getBoundingClientRect(), to = btn.getBoundingClientRect();
+  if (RM.matches || !deck.width || $("tab-swipe").classList.contains("hidden")) return bump();
+  const f = document.createElement("div"); f.className = "fly";
+  f.innerHTML = `${t.poster_path ? `<img src="${poster(t.poster_path, "w185")}" alt="">` : ""}<b>💞</b>`;
+  const x0 = deck.left + deck.width / 2 - 45, y0 = deck.top + deck.height / 3 - 67;
+  f.style.left = x0 + "px"; f.style.top = y0 + "px"; document.body.appendChild(f);
+  const dx = to.left + to.width / 2 - (x0 + 45), dy = to.top + to.height / 2 - (y0 + 67);
+  const a = f.animate([
+    { transform: "translate(0,0) scale(.6)", opacity: 0 },
+    { transform: "translate(0,-14px) scale(1)", opacity: 1, offset: 0.25 },
+    { transform: `translate(${dx}px, ${dy}px) scale(.12)`, opacity: 0.85 },
+  ], { duration: 700, easing: "cubic-bezier(.5,0,.3,1)" });
+  a.onfinish = () => { f.remove(); bump(); };
+}
+// first time a match is grouped: say once where they go
+function matchHint(btn) {
+  if (store.get("matchHint")) return;
+  store.set("matchHint", "1");
+  const r = btn.getBoundingClientRect(), h = document.createElement("div");
+  h.className = "match-hint"; h.textContent = "More matches collect here 💞";
+  h.style.bottom = (innerHeight - r.top + 10) + "px"; document.body.appendChild(h);
+  h.style.left = Math.max(10, Math.min(innerWidth - h.offsetWidth - 10, r.left + r.width / 2 - h.offsetWidth / 2)) + "px";
+  h.style.setProperty("--ax", (r.left + r.width / 2 - parseFloat(h.style.left)) + "px");
+  setTimeout(() => h.remove(), 4000);
+}
+// ---------- the recap card: "4 new matches tonight", shown when the person comes back after a break ----------
+const recapKey = () => `recap-${S.user.id}-${S.room.id}`;
+function noteMatch(t, grouped) {
+  const r = JSON.parse(store.get(recapKey()) || "null") || { items: [], grouped: 0 };
+  if (!r.items.some((x) => x.id === t.id)) r.items.push({ id: t.id, title: t.title, poster_path: t.poster_path });
+  if (grouped) r.grouped++;
+  r.at = Date.now(); store.set(recapKey(), JSON.stringify(r));
+}
+function clearRecap() { if (S.user && S.room) store.set(recapKey(), null); }
+function takeRecap() {
+  if (!S.user || !S.room) return null;
+  const r = JSON.parse(store.get(recapKey()) || "null"); clearRecap();
+  if (!r || !r.grouped || r.items.length < 2 || Date.now() - r.at > 3 * 864e5) return null;
+  const sameDay = new Date(r.at).toLocaleDateString("en-CA") === dayKey();
+  return { qcard: "recap", id: "q:recap", items: r.items, when: !sameDay ? "since last time" : new Date().getHours() >= 17 ? "tonight" : "today" };
+}
+// back after 2+ minutes away: show the recap on top; after 30+ minutes it's a new sitting, so the next match pops again
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  const away = hiddenAt ? Date.now() - hiddenAt : 0; hiddenAt = 0;
+  if (away < 120e3 || !S.room) return;
+  if (away > 1800e3) S.session.matchShown = false;
+  if (S.qTop) return;
+  const c = takeRecap(); if (!c) return;
+  S.qTop = c; S.deck.unshift(c); S.session.matchShown = false;
+  if (!$("tab-swipe").classList.contains("hidden")) renderDeck();
+});
 // 👍 matches: a small tappable banner at the top for 3 s, no sound (Gmail-snackbar style)
 function matchBanner(t) {
-  const popped = JSON.parse(store.get("popped") || "{}"); if (popped[t.id]) return;
-  popped[t.id] = "good"; store.set("popped", JSON.stringify(popped));
   const b = $("match-banner");
   b.innerHTML = `${t.poster_path ? `<img src="${poster(t.poster_path, "w92")}">` : ""}<div><b>👍 You're all in</b><span>${esc(t.title)}</span></div>`;
   b.classList.remove("hidden"); b.onclick = () => { b.classList.add("hidden"); titleSheet(t); };
@@ -879,10 +947,7 @@ function sheet(html, onPick) {
 }
 $("sheet").onclick = (e) => { if (e.target.id === "sheet") { $("sheet").classList.add("hidden"); $("sheet-body").querySelector("iframe")?.remove(); } };
 
-function matchPop(t, kind = "perfect", fromRemote = false) {
-  const popped = JSON.parse(store.get("popped") || "{}"); if (popped[t.id] === kind) return;
-  popped[t.id] = kind; store.set("popped", JSON.stringify(popped));
-  if (!fromRemote && kind === "perfect") notify("match", "💞 New match", `${t.title} — open Movie Swipe to see your matches`);
+function matchPop(t, kind = "perfect") {
   document.querySelector(".mp-title").textContent = kind === "perfect" ? "It's a match! 💞" : "You're all up for this 👍";
   $("mp-img").src = poster(t.poster_path, "w342"); $("mp-name").textContent = t.title; $("match-pop").classList.remove("hidden");
   if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
@@ -1027,7 +1092,10 @@ function showTab(name) {
   document.querySelectorAll(".bottom button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
   for (const t of ["swipe", "matches", "library", "room"]) $("tab-" + t).classList.toggle("hidden", t !== name);
   if (name === "swipe") requestAnimationFrame(() => moveChipPill(false));
-  if (name === "matches") renderMatches();
+  if (name === "matches") {
+    renderMatches(); clearRecap();
+    if (S.qTop?.qcard === "recap") { S.deck = S.deck.filter((x) => x !== S.qTop); S.qTop = null; renderDeck(); }
+  }
   if (name === "library") renderLibrary();
 }
 document.querySelectorAll(".bottom button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
@@ -1452,6 +1520,14 @@ function maybeQuestion() {
 }
 var TASTE_OPTS = [["yes", "Yes, count me in"], ["some", "Sometimes"], ["no", "Not my thing"]];
 function qcardHTML(t) {
+  if (t.qcard === "recap") {
+    return `<div class="qicon">💞</div>
+    <div class="qsub">While you were swiping</div>
+    <div class="qtitle">${t.items.length} new matches ${t.when}</div>
+    <div class="recap-row">${t.items.slice(0, 5).map((x) => x.poster_path ? `<img src="${poster(x.poster_path, "w185")}" alt="${esc(x.title)}">` : "").join("")}</div>
+    <button class="btn btn-red qdone">See matches</button>
+    <div class="qsub">Swipe away to keep swiping</div>`;
+  }
   if (t.qcard === "taste") {
     const { owner, seed, near } = t.taste, kind = S.media === "movie" ? "films" : "series";
     const names = [seed, ...near].map((x) => `<b>${esc(x.title)}</b>`);
@@ -1472,6 +1548,10 @@ function qcardHTML(t) {
     <div class="qsub">${q.multi ? "Pick any · " : ""}Swipe away to skip for now</div>`;
 }
 function bindQcard(el, t) {
+  if (t.qcard === "recap") {
+    el.querySelector(".qdone").onclick = () => { clearRecap(); S.qTop = null; S.deck.shift(); renderDeck(); showTab("matches"); };
+    return;
+  }
   if (t.qcard === "taste") {
     el.querySelectorAll(".qopts button").forEach((b) => b.onclick = async () => {
       S.qTop = null; S.deck.shift(); renderDeck();

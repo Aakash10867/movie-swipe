@@ -3,6 +3,8 @@
 //   notify { room_id, type, title, body, url }  push to the other members of a room
 //   embed  { room_id }                          give fingerprints (Gemini embeddings) to the room's titles that lack one
 //   decide { room_id, ids, mood }               "Just decide for us": Gemini Decisions API (gemini-decision-1) picks one title
+//   queue_match { room_id, title_id }         a match to tell the others about, grouped (see flush_matches)
+//   flush_matches (cron, x-cron secret)        every 5 min: one push per swiper once they have stopped for 10 min
 //   roundup (cron, x-cron secret)               8:30 pm IST: "N new things you're both up for" to people who opted in
 // The VAPID key pair is generated here the first time and kept in public.server_keys (RLS, service role only).
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -108,15 +110,48 @@ async function roundup() {
   return { sent };
 }
 
+// ---------- grouped match pushes ----------
+// Matches made in one sitting go out as one push ("Preety matched 4 with you"), once that person has stopped swiping for 10 minutes.
+async function flushMatches() {
+  const { data: rows } = await admin.from("match_queue").select("room_id,from_user,title_id,created_at");
+  if (!rows?.length) return { sent: 0, flushed: 0 };
+  await getVapid();
+  const groups = new Map<string, any[]>();
+  for (const r of rows) { const k = `${r.room_id}|${r.from_user}`; (groups.get(k) ?? groups.set(k, []).get(k)!).push(r); }
+  const quiet = Date.now() - 10 * 60e3;
+  let sent = 0, flushed = 0;
+  for (const [k, list] of groups) {
+    const [roomId, from] = k.split("|");
+    if (Math.max(...list.map((r) => Date.parse(r.created_at))) > quiet) continue;
+    const { data: last } = await admin.from("swipes").select("updated_at").eq("user_id", from).order("updated_at", { ascending: false }).limit(1).maybeSingle();
+    if (last && Date.parse(last.updated_at) > quiet) continue; // still swiping
+    const { data: mem } = await admin.from("room_members").select("user_id").eq("room_id", roomId).neq("user_id", from);
+    const ids = (mem ?? []).map((m: any) => m.user_id);
+    const { data: profs } = await admin.from("profiles").select("id, name, notify").in("id", [...ids, from]);
+    const to = (profs ?? []).filter((p: any) => ids.includes(p.id) && p.notify?.match).map((p: any) => p.id);
+    const who = String((profs ?? []).find((p: any) => p.id === from)?.name ?? "Someone").split(" ")[0];
+    const { data: ts } = await admin.from("titles").select("title").in("id", list.slice(0, 2).map((r) => r.title_id));
+    const names = (ts ?? []).map((t: any) => t.title).join(", "), n = list.length;
+    const payload = JSON.stringify({
+      title: n === 1 ? `💞 New match with ${who}` : `💞 ${who} matched ${n} with you`,
+      body: `${names}${n > 2 ? " and more" : ""}. Tap to see your matches`, url: "./?tab=matches", tag: `match-${roomId}`, urgent: true,
+    });
+    if (to.length) sent += await pushTo(to, payload, true);
+    await admin.from("match_queue").delete().eq("room_id", roomId).eq("from_user", from).in("title_id", list.map((r) => r.title_id));
+    flushed++;
+  }
+  return { sent, flushed };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const body = await req.json();
     if (body.action === "vapid") return json({ publicKey: (await getVapid()).publicKey });
-    if (body.action === "roundup") {
+    if (body.action === "roundup" || body.action === "flush_matches") {
       const { data: sec } = await admin.from("server_keys").select("value").eq("name", "cron").maybeSingle();
       if (!sec?.value?.secret || req.headers.get("x-cron") !== sec.value.secret) return json({ error: "forbidden" }, 403);
-      return json(await roundup());
+      return json(body.action === "roundup" ? await roundup() : await flushMatches());
     }
 
     const userClient = createClient(URL_, ANON, { global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } } });
@@ -138,6 +173,13 @@ Deno.serve(async (req) => {
       if (!ids.length) return json({ sent: 0 });
       const payload = JSON.stringify({ title: String(body.title ?? "Movie Swipe").slice(0, 80), body: String(body.body ?? "").slice(0, 200), url: body.url ?? "./", tag: `${type}-${roomId}`, urgent: URGENT.has(type) });
       return json({ sent: await pushTo(ids, payload, URGENT.has(type)) });
+    }
+
+    if (body.action === "queue_match") {
+      const tid = String(body.title_id ?? "");
+      if (!/^(movie|tv):\d+$/.test(tid)) return json({ error: "bad title" }, 400);
+      await admin.from("match_queue").upsert({ room_id: roomId, from_user: user.id, title_id: tid }, { onConflict: "room_id,from_user,title_id", ignoreDuplicates: true });
+      return json({ queued: true });
     }
 
     if (body.action === "embed") {

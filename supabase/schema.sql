@@ -264,3 +264,14 @@ on conflict (id) do nothing;
 -- nearby_titles(q text, room uuid, media text, n int): closest catalogue titles (pgvector, HNSW) to a taste vector that aren't
 -- in the room's deck yet. Service role only; used by the deck function's "nearby" source. See migration nearby_titles.
 -- user_prefs keys "taste:<title id>" hold answers to the once-a-day taste question (["yes"] / ["some"] / ["no"]).
+
+-- grouped match pushes: the app queues a match here; cron job "match-flush" (every 5 min) calls extras flush_matches,
+-- which sends one push per swiper once they have stopped swiping for 10 minutes, then clears their rows
+create table if not exists public.match_queue (
+  room_id uuid not null references public.rooms(id) on delete cascade,
+  from_user uuid not null references auth.users(id) on delete cascade,
+  title_id text not null,
+  created_at timestamptz not null default now(),
+  primary key (room_id, from_user, title_id)
+);
+alter table public.match_queue enable row level security; -- service role only
