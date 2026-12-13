@@ -114,8 +114,21 @@ async function boot() {
     await openRoom(S.rooms.find((r) => r.id === want) || S.rooms[0]);
   }
   // opened from a notification: go straight to the right place
-  if (params.get("tab")) showTab(params.get("tab"));
-  if (params.get("night")) window.dispatchEvent(new CustomEvent("movienight-open", { detail: params.get("night") }));
+  openLink(params);
+}
+
+// a notification link (?room=…&tab=…&review=…&night=…): switch to its room if needed, then go to the right place
+async function openLink(q) {
+  const room = q.get("room");
+  if (room && room !== S.room?.id) {
+    if (!S.rooms.some((r) => r.id === room)) await loadRooms();
+    const r = S.rooms.find((x) => x.id === room);
+    if (r) await openRoom(r);
+  }
+  const review = q.get("review");
+  if (review) await focusReview(review);
+  else if (q.get("tab")) showTab(q.get("tab"));
+  if (q.get("night")) window.dispatchEvent(new CustomEvent("movienight-open", { detail: q.get("night") }));
 }
 
 async function loadRooms() {
@@ -1480,7 +1493,7 @@ async function saveSwipe(t, status, liked, opts = {}) {
   // marking a match as watched = "we watched it": no pop-up, everyone else gets asked (politely) to review
   if (status === "watched" && !opts.review && (opts.together || MATCHED.has(before)) && prev?.status !== "watched") {
     await sb.from("room_watched").upsert({ room_id: S.room.id, title_id: t.id, marked_by: S.user.id }, { onConflict: "room_id,title_id", ignoreDuplicates: true });
-    notify("rate", "🍿 Watched it?", `${nameOf(S.user.id)} marked ${t.title} as watched. Did you watch it together?`);
+    notify("rate", "🍿 Watched it?", `${nameOf(S.user.id)} marked ${t.title} as watched. Did you watch it together?`, `./?room=${S.room.id}&tab=matches&review=${encodeURIComponent(t.id)}`);
   } else if (status === "watched" && MATCHED.has(before)) { /* a rating on a film we watched: no alert */ }
   // a liked "seen it" can make a match; meh / not for me can't on their own
   else if (status === "want" || status === "maybe" || (status === "watched" && liked === true)) checkPop(t);
@@ -2048,6 +2061,17 @@ async function pendingRatings() {
   updateBadge();
   if (!$("tab-matches").classList.contains("hidden")) renderReviews();
 }
+// tapped "Watched it?" notification: put that title's question on top of the Matches tab (even if "Later" was picked)
+async function focusReview(titleId) {
+  const st = JSON.parse(store.get("rev-" + S.user.id) || "{}");
+  if (st[titleId]?.later) { delete st[titleId]; store.set("rev-" + S.user.id, JSON.stringify(st)); }
+  await pendingRatings();
+  const i = (S.reviews || []).findIndex((r) => r.title_id === titleId);
+  if (i > 0) S.reviews.unshift(...S.reviews.splice(i, 1));
+  showTab("matches");
+  if (i < 0) { const mine = S.swipes.get(titleId); if (mine?.status === "watched" && mine.liked != null) toast("You've already rated this one 👍"); }
+  requestAnimationFrame(() => $("review-box").scrollIntoView({ behavior: "smooth", block: "start" }));
+}
 function renderReviews() {
   const r = (S.reviews || [])[0], box = $("review-box");
   if (!r?.titles) return (box.innerHTML = "");
@@ -2488,10 +2512,8 @@ function notify(type, title, body, url = "./") {
 }
 // a tapped notification focuses the open app and goes to the right place
 navigator.serviceWorker?.addEventListener("message", (e) => {
-  if (e.data?.type !== "open") return;
-  const u = new URL(e.data.url);
-  if (u.searchParams.get("tab")) showTab(u.searchParams.get("tab"));
-  if (u.searchParams.get("night")) window.dispatchEvent(new CustomEvent("movienight-open", { detail: u.searchParams.get("night") }));
+  if (e.data?.type !== "open" || !S.user) return;
+  openLink(new URL(e.data.url).searchParams).catch((err) => console.warn("open link", err));
 });
 
 // =====================================================================================================================
