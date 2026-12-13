@@ -920,14 +920,16 @@ function deckScore(t, shown, recent) {
   const mine = predict(S.user.id, t);
   const mood = S.mood === "any" ? 0 : fitsMood(t, S.mood) ? 0.8 : -0.4;
   const variety = -0.15 * Math.min(3, (t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0));
-  const explore = ["different", "new", "throwback", "explore", "theatres"].includes(t.source) ? 0.3 : t.season ? 0.8 : t.source === "sequel" ? 0.4 : 0;
+  const explore = ["different", "new", "throwback", "explore", "theme", "theatres"].includes(t.source) ? 0.3 : t.season ? 0.8 : t.source === "sequel" ? 0.4 : 0;
   const balance = S.mixTarget ? Mix.balanceBonus(t, S.mixTarget, S.recentMix || {}) : 0; // fill gaps in what you've recently seen, ±0.3
   const calib = t.source === "calibration" ? (S.swipes.size < 10 ? 3 : 0) : 0;
+  // old or foreign titles already queued that aren't acclaimed enough sink in ✨ Any (sequels, new seasons and your own adds are exempt)
+  const bar = S.mood === "any" && !t.season && !["sequel", "manual", "calibration", "theatres"].includes(t.source) && !Mix.passesBar(t) ? -0.8 : 0;
   const myNever = neverVeto(S.user.id, t) ? -1.2 : 0;
   const seenPenalty = shown[t.id] && !t.back ? -2 : 0;
   const lift = t.back?.both ? 1.5 : !S.swipes.has(t.id) && (S.others.get(t.id) || []).length ? 0.3 : 0;
   const fingerprint = Math.max(-0.3, Math.min(0.3, (S.tasteScores?.get(t.id) || 0) * 1.5)); // closeness to what you liked (More like this fingerprints)
-  return social + mine + mood + variety + explore + calib + myNever + seenPenalty + lift + fingerprint + balance;
+  return social + mine + mood + variety + explore + calib + bar + myNever + seenPenalty + lift + fingerprint + balance;
 }
 // Shuffle weighted by score instead of a strict best-first sort (Plackett–Luce sampling via the Gumbel trick).
 // Good matches still tend to come early, but a card's place is a draw, not a ranking:
@@ -956,19 +958,15 @@ function computeMix(shown) {
   const prefsOf = (uid) => Object.fromEntries(["never", "langs", "era", "length"].map((k) => [k, ans(uid, k)]).filter(([, v]) => v));
   const positives = (uid) => [...(uid === S.user.id ? S.swipes.values() : [...S.others.values()].flat().filter((s) => s.user_id === uid))]
     .filter((s) => Mix.isPositive(s)).map((s) => S.titles.get(s.title_id)).filter((t) => t?.media_type === S.media);
-  S.mixTarget = Mix.roomTarget(S.members.map((m) => Mix.personTarget(positives(m.id), prefsOf(m.id), S.media)));
+  // everything they swiped, so learning is a like-rate per bucket rather than a share of likes
+  const shownOf = (uid) => [...(uid === S.user.id ? S.swipes.values() : [...S.others.values()].flat().filter((s) => s.user_id === uid))]
+    .map((s) => S.titles.get(s.title_id)).filter((t) => t?.media_type === S.media);
+  S.mixTarget = Mix.roomTarget(S.members.map((m) => Mix.personTarget(positives(m.id), prefsOf(m.id), S.media, shownOf(m.id))));
   const last = Object.entries(shown).sort((a, b) => b[1] - a[1]).map(([id]) => S.titles.get(id)).filter((t) => t?.media_type === S.media).slice(0, 20);
   S.recentMix = Mix.mixOf(last);
 }
-// MMR-style spacing: two cards in a row shouldn't share both their main genre and decade
-function spreadOut(deck) {
-  const key = (t) => (t.genres?.[0] || "") + "|" + (Mix.decadeOf(t.year) || "");
-  for (let i = 1; i < Math.min(deck.length, 40); i++) {
-    if (key(deck[i]) !== key(deck[i - 1])) continue;
-    const j = deck.findIndex((t, k) => k > i && k < i + 6 && key(t) !== key(deck[i - 1]));
-    if (j > 0) [deck[i], deck[j]] = [deck[j], deck[i]];
-  }
-}
+// spacing: no same main genre or tone back-to-back, a director at most once per 12 cards (see mix.js)
+function spreadOut(deck) { Mix.spread(deck); }
 
 // Part 1 before Part 2: cards from the same franchise keep their slots but are re-dealt in release order
 function franchiseOrder(deck) {

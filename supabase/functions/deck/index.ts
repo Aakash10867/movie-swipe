@@ -398,19 +398,21 @@ async function genreIds(media: "movie" | "tv") {
   const d = await tmdb(`/genre/${media}/list`);
   return (genreCache[media] = new Map((d.genres ?? []).map((g: any) => [g.name, g.id])));
 }
-const OTHER_LANGS = ["ko", "ja", "es", "fr", "ta", "ml", "te", "it"];
+const themeIdCache = new Map<string, number | null>();
 
 async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv", count: number, moodKey: string | undefined) {
   const { ids, prefs, swipes } = await roomContext(admin, roomId);
-  const { data: deckRows } = await admin.from("room_deck").select("title_id, titles(year,media_type,genres,original_language,runtime,votes,rating)").eq("room_id", roomId);
+  const { data: deckRows } = await admin.from("room_deck").select("title_id, reason, added_at, titles(year,media_type,genres,original_language,runtime,votes,rating)").eq("room_id", roomId);
   const swiped = new Set((swipes ?? []).map((s: any) => s.title_id));
   const seen = new Set<string>([...(deckRows ?? []).map((d: any) => d.title_id), ...swiped]);
   const queued = (deckRows ?? []).filter((d: any) => !swiped.has(d.title_id) && d.titles?.media_type === media).map((d: any) => d.titles);
 
   // target mix: each person's (learned from their positive swipes of this media type), averaged for the room
-  const people = ids.map((uid: string) => Mix.personTarget(
-    (swipes ?? []).filter((s: any) => s.user_id === uid && s.titles?.media_type === media && Mix.isPositive(s)).map((s: any) => s.titles),
-    prefs[uid] ?? {}, media));
+  // learning is a like-rate per bucket: each person's positives against everything they swiped
+  const people = ids.map((uid: string) => {
+    const mine = (swipes ?? []).filter((s: any) => s.user_id === uid && s.titles?.media_type === media);
+    return Mix.personTarget(mine.filter((s: any) => Mix.isPositive(s)).map((s: any) => s.titles), prefs[uid] ?? {}, media, mine.map((s: any) => s.titles));
+  });
   const target = Mix.roomTarget(people);
   const moodGenres = moodKey && Mix.MOOD_GENRES[moodKey] ? Mix.MOOD_GENRES[moodKey] : null;
   if (moodGenres) target.genre = Object.fromEntries(Object.entries(target.genre).map(([g, v]) => [g, moodGenres.includes(g) ? (v as number) + 0.05 : 0]));
@@ -422,7 +424,9 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   const nameById = new Map([...gmap].map(([n, i]) => [i, n]));
   const never = [...new Set(ids.flatMap((uid: string) => (prefs[uid]?.never ?? []).flatMap((k: string) => Mix.NEVER_GENRES[k] ?? [])))].map((n) => gmap.get(n)).filter(Boolean);
   const langSets = ids.map((uid: string) => prefs[uid]?.langs).filter((l: any) => l?.length && !l.includes("any"));
-  const okOther = langSets.length ? OTHER_LANGS.filter((l) => langSets.every((s: string[]) => s.includes(l))) : OTHER_LANGS;
+  // a region's languages that everyone accepts; a random one is asked for per query
+  const langsIn = (region: string) => (Mix.REGION_LANGS[region] ?? ["en"]).filter((l: string) => langSets.every((s: string[]) => s.includes(l)));
+  const pickLang = (region: string) => { const ls = langsIn(region); return ls.length ? ls[Math.floor(Math.random() * ls.length)] : "en"; };
   const recentOnly = ids.some((uid: string) => { const e = prefs[uid]?.era; return e?.length === 1 && e[0] === "recent"; });
 
   const dateKey = media === "movie" ? "primary_release_date" : "first_air_date";
@@ -435,9 +439,12 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
     { sort_by: media === "movie" ? "primary_release_date.desc" : "first_air_date.desc", "vote_count.gte": 100 },
   ];
   const discover = async (q: Record<string, any>, slot: string) => {
-    const sort = SORTS[Math.floor(Math.random() * SORTS.length)];
+    const sort: Record<string, any> = SORTS[Math.floor(Math.random() * SORTS.length)];
     const clean = moodKey === "clean" && media === "movie" ? { certification_country: "US", "certification.lte": "PG-13" } : {};
-    const base = { include_adult: "false", "vote_count.gte": 50, without_genres: never.join(","), ...clean, ...sort, ...q };
+    const without = [...never, ...(q.without_genres ? [q.without_genres] : [])].join(",");
+    const base: Record<string, any> = { include_adult: "false", "vote_count.gte": 50, ...clean, ...sort, ...q, without_genres: without };
+    // the sort's own vote floor must not undercut the acclaim bar
+    if (q["vote_count.gte"] && sort["vote_count.gte"]) base["vote_count.gte"] = Math.max(q["vote_count.gte"], sort["vote_count.gte"]);
     try {
       let d = await tmdb(`/discover/${media}`, { ...base, page: 1 + Math.floor(Math.random() * 8) });
       // asked past the last page? retry on a page that exists
@@ -445,30 +452,48 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
       return (d.results ?? []).filter((x: any) => x.poster_path && !seen.has(`${media}:${x.id}`)).map((x: any) => fromList(x, media, nameById, slot, "core"));
     } catch { return []; }
   };
-  // one query per sampled combination; loosen filters (length → fame → decade → genre) until something comes back
-  async function query(slot: string, force: Record<string, string> = {}) {
+  // TMDB filters for "acclaimed enough for how far away it is": old and foreign titles need a high rating and many votes
+  const barQ = (decade: string | null, region: string): Record<string, number> => {
+    const b = Mix.barFor(decade ? Mix.decadeBounds(decade) : null, region);
+    return b.rating ? { "vote_average.gte": b.rating, "vote_count.gte": b.votes } : {};
+  };
+  // one query per sampled combination; loosen filters (length → fame → decade → genre) until something comes back.
+  // The acclaim bar is never loosened.
+  async function query(slot: string, force: Record<string, any> = {}) {
     const decade = force.decade ?? Mix.sampleBucket(target.decade, current.decade);
-    const fame = Mix.sampleBucket(target.fame, current.fame), lang = force.lang ?? Mix.sampleBucket(target.lang, current.lang);
+    const fame = Mix.sampleBucket(target.fame, current.fame), region = force.region ?? Mix.sampleBucket(target.region, current.region);
     const genre = Mix.sampleBucket(target.genre, current.genre), len = media === "movie" ? Mix.sampleBucket(target.length, current.length) : null;
-    const langQ = lang === "other" ? (okOther.length ? okOther[Math.floor(Math.random() * okOther.length)] : "en") : lang;
+    const format = Mix.sampleBucket(target.format, current.format);
+    const langQ = pickLang(region);
+    const bar = barQ(decade, region);
     const [from, to] = Mix.decadeRange(decade);
+    // animation / documentary nights replace the genre; live-action leaves both out
+    const what = force.keyword ? { with_keywords: force.keyword } : format === "animated" ? { with_genres: 16 } : format === "doc" ? { with_genres: 99 }
+      : { with_genres: gmap.get(genre), without_genres: [16, 99].join(",") };
+    const fameQ: Record<string, number> = Mix.fameRange(fame) ?? {};
+    const fameOk = !bar["vote_count.gte"] || !fameQ["vote_count.lte"] || fameQ["vote_count.lte"] >= bar["vote_count.gte"];
     const layers: Record<string, any>[] = [
-      { with_genres: gmap.get(genre), with_original_language: langQ },
+      { ...what, with_original_language: langQ },
       { [`${dateKey}.gte`]: from, [`${dateKey}.lte`]: to },
-      Mix.fameRange(fame) ?? {},
+      fameOk ? fameQ : {},
       len ? Mix.lengthRange(len) : {},
     ];
     for (let keep = layers.length; keep >= 1; keep--) {
-      const got = await discover(Object.assign({}, ...layers.slice(0, keep)), slot);
-      if (got.length >= 3 || keep === 1) return got;
+      const q = Object.assign({}, ...layers.slice(0, keep));
+      // without the decade layer the bar can't know the era: fall back to the region's bar, and passesBar checks each title's own year
+      const got = await discover({ ...q, ...(keep >= 2 ? bar : barQ(null, region)) }, slot);
+      const ok = got.filter((c: Pick) => Mix.passesBar(c));
+      if (ok.length >= 3 || keep === 1) return ok;
     }
     return [];
   }
 
-  const nFresh = Math.round(count * 0.15), nExplore = recentOnly ? 0 : Math.round(count * 0.1), nFit = count - nFresh - nExplore;
+  const nFresh = Math.round(count * 0.15), nExplore = Math.round(count * 0.1), nFit = count - nFresh - nExplore;
   const neverNames = new Set(never.map((i: any) => nameById.get(i)));
   const langOk = (l: string | null) => !l || langSets.every((s: string[]) => s.includes(l));
   const keep = (x: { genres: string[]; original_language: string | null; key: string }) => !seen.has(x.key) && !x.genres.some((g) => neverNames.has(g)) && langOk(x.original_language);
+  // the bar applies to everything gathered for ✨ Any except sequels and what's in cinemas
+  const keepBar = (x: any) => keep(x) && Mix.passesBar(x);
   const taste = await safeTaste(admin, roomId, ids, media, null, swipes ?? []);
   const nNearby = Math.round(nFit * taste.nearbyShare);
   // taste islands: two picked with an equal voice for each person; each gathers titles near itself
@@ -478,7 +503,32 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   if (!seeds.length) seeds = (swipes ?? []).filter((s: any) => s.titles?.media_type === media && (s.status === "want" || s.liked === true)).slice(0, 12)
     .sort(() => Math.random() - 0.5).slice(0, 2).map((s: any) => ({ id: s.title_id, title: s.titles?.title }));
   const since = new Date(Date.now() - 548 * 864e5).toISOString().slice(0, 10);
-  const rare = Object.entries(target.decade).sort((a, b) => (a[1] as number) - (b[1] as number))[0]?.[0] ?? "pre80";
+  // explore: mostly a theme the room hasn't been shown lately (heist, time loop, courtroom…), sometimes the region it has seen least
+  const recentThemes = new Set((deckRows ?? []).filter((d: any) => /^Something different: /.test(d.reason ?? ""))
+    .sort((a: any, b: any) => String(b.added_at).localeCompare(String(a.added_at))).slice(0, 12).map((d: any) => d.reason.slice(21)));
+  const themeChoices = Mix.THEMES.filter((t: string) => !recentThemes.has(t));
+  const themePool = themeChoices.length ? themeChoices : Mix.THEMES;
+  const theme = themePool[Math.floor(Math.random() * themePool.length)];
+  const rareRegion = Object.entries(target.region).filter(([r, p]) => (p as number) > 0 && langsIn(r).length)
+    .sort((a, b) => ((current.region?.[a[0]] ?? 0) - (a[1] as number)) - ((current.region?.[b[0]] ?? 0) - (b[1] as number)))[0]?.[0] ?? "en";
+  const themeId = async (name: string) => {
+    if (themeIdCache.has(name)) return themeIdCache.get(name)!;
+    try {
+      const k = await tmdb(`/search/keyword`, { query: name });
+      const hit = (k.results ?? []).find((x: any) => String(x.name).toLowerCase() === name) ?? k.results?.[0];
+      themeIdCache.set(name, hit?.id ?? null); return hit?.id ?? null;
+    } catch { return null; }
+  };
+  const explore = async (): Promise<Pick[]> => {
+    if (Math.random() < 0.65) {
+      const id = await themeId(theme);
+      if (id) {
+        const got = await query("theme", { keyword: id, region: Math.random() < 0.7 ? "en" : rareRegion });
+        if (got.length) return got.map((c: Pick) => ({ ...c, reason: `Something different: ${theme}` }));
+      }
+    }
+    return query("explore", { region: rareRegion });
+  };
   const today = new Date().toISOString().slice(0, 10);
   const moodOk = (c: Pick) => !moodGenres || c.genres.some((g) => moodGenres.includes(g));
   // trending this week, if recent: one of the sources for the fresh slot
@@ -521,9 +571,13 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
     Promise.all(Array.from({ length: 4 }, () => query("fit"))),
     gatherNearby(admin, roomId, media, seeds, chosen.map((i) => i.centroid), nameById, keep),
     // fresh: released in the last 18 months
-    nFresh ? discover({ [`${dateKey}.gte`]: since, "vote_count.gte": 20, with_original_language: Mix.sampleBucket(target.lang, current.lang) === "hi" ? "hi" : "en" }, "new") : Promise.resolve([]),
-    // explore (epsilon-greedy): the decade the room has seen least of
-    nExplore ? query(["pre80", "80s", "90s"].includes(rare) ? "throwback" : "explore", { decade: rare }) : Promise.resolve([]),
+    // fresh: released in the last 18 months — any region; foreign new releases need a good early rating
+    nFresh ? (async () => {
+      const region = Mix.sampleBucket(target.region, current.region), far = region !== "en" && region !== "hi";
+      return discover({ [`${dateKey}.gte`]: since, "vote_count.gte": far ? 40 : 20, ...(far ? { "vote_average.gte": 7 } : {}), with_original_language: pickLang(region) }, "new");
+    })() : Promise.resolve([]),
+    // explore (epsilon-greedy): a theme or region the room rarely sees — no longer the oldest decade
+    nExplore ? explore() : Promise.resolve([]),
     nFresh ? trending() : Promise.resolve([]),
     moodKey && moodKey !== "any" && !moodGenres ? Promise.resolve([]) : theatres(),
     !moodKey || moodKey === "any" ? followUps(admin, roomId, ids, media, seen) : Promise.resolve([] as Pick[]),
@@ -533,9 +587,10 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   const shuffle = <T,>(a: T[]) => a.map((x) => [Math.random(), x] as const).sort((p, q) => p[0] - q[0]).map((p) => p[1]);
   const taken = new Set<string>();
   const uniqP = (arr: Pick[], cap: number) => shuffle(arr).filter((c) => keep(c) && !taken.has(c.key) && (taken.add(c.key), true)).slice(0, cap);
-  const coreC = uniqP(corePools.flat() as Pick[], 60), nearC = uniqP(nearbyPool as Pick[], 50);
-  const freshC = uniqP([...trendPool, ...freshPool] as Pick[], 20), exploreC = uniqP(explorePool as Pick[], 15);
-  const theatreC = uniqP((theatrePool as Pick[]).filter(moodOk), 10), topicC = uniqP(topicPool as Pick[], 10);
+  const barP = (arr: Pick[]) => arr.filter((c) => keepBar(c));
+  const coreC = uniqP(barP(corePools.flat() as Pick[]), 60), nearC = uniqP(barP(nearbyPool as Pick[]), 50);
+  const freshC = uniqP(barP([...trendPool, ...freshPool] as Pick[]), 20), exploreC = uniqP(barP(explorePool as Pick[]), 15);
+  const theatreC = uniqP((theatrePool as Pick[]).filter(moodOk), 10), topicC = uniqP(barP(topicPool as Pick[]), 10);
   const everyone = [...coreC, ...nearC, ...freshC, ...exploreC, ...theatreC, ...topicC];
   try { await withVectors(everyone); } catch (e) { console.error("embed", e); }
   // one ranker: close to the room's tastes, a light pull away from no's, likely-already-seen down, quality and the room's mix up a little
