@@ -73,7 +73,7 @@ async function pickEmbedModel() {
   return (embedModel = "gemini-embedding-001");
 }
 const fingerprintText = (t: any) =>
-  `${t.title} (${t.year ?? ""}, ${t.media_type === "tv" ? "series" : "film"}). Genres: ${(t.genres ?? []).join(", ")}. ${t.overview ?? ""}`.slice(0, 2000);
+  `${t.title} (${t.year ?? ""}, ${t.media_type === "tv" ? "series" : "film"}). Genres: ${(t.genres ?? []).join(", ")}.${t.directors?.length ? ` By ${t.directors.slice(0, 2).join(", ")}.` : ""}${t.keywords?.length ? ` Themes: ${t.keywords.slice(0, 12).join(", ")}.` : ""} ${t.overview ?? ""}`.slice(0, 2000);
 
 // ---------- evening round-up ----------
 // Same verdict as the app: all voted, nobody ✕/👎, not everyone has watched it. Counted when the last vote came in the past 24 h.
@@ -183,7 +183,7 @@ Deno.serve(async (req) => {
     }
 
     if (body.action === "embed") {
-      const { data: rows } = await admin.from("room_deck").select("titles!inner(id,title,year,media_type,genres,overview,embedding)").eq("room_id", roomId).is("titles.embedding", null).limit(100);
+      const { data: rows } = await admin.from("room_deck").select("titles!inner(id,title,year,media_type,genres,overview,directors,keywords,embedding)").eq("room_id", roomId).is("titles.embedding", null).limit(100);
       const need = (rows ?? []).map((r: any) => r.titles);
       if (!need.length) return json({ embedded: 0 });
       const model = await pickEmbedModel();

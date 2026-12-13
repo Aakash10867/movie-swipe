@@ -23,7 +23,7 @@ async function pickEmbedModel() {
   return (embedModel = "gemini-embedding-001");
 }
 export const fingerprintText = (t: any) =>
-  `${t.title} (${t.year ?? ""}, ${t.media_type === "tv" ? "series" : "film"}). Genres: ${(t.genres ?? []).join(", ")}. ${t.overview ?? ""}`.slice(0, 2000);
+  `${t.title} (${t.year ?? ""}, ${t.media_type === "tv" ? "series" : "film"}). Genres: ${(t.genres ?? []).join(", ")}.${t.directors?.length ? ` By ${t.directors.slice(0, 2).join(", ")}.` : ""}${t.keywords?.length ? ` Themes: ${t.keywords.slice(0, 12).join(", ")}.` : ""} ${t.overview ?? ""}`.slice(0, 2000);
 
 export function unit(v: number[]) { const n = Math.hypot(...v) || 1; return v.map((x) => x / n); }
 export const dot = (a: number[], b: number[]) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };

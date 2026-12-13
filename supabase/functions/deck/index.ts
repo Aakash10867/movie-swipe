@@ -2,6 +2,7 @@
 // Secrets: TMDB_TOKEN (read access token or v3 key), GEMINI_API_KEY, optional GEMINI_MODEL.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import * as Mix from "./mix.js";
+import { castOf, certOf, isMature, keywordsOf, partsOf, seasonsOf, type Part } from "./meta.ts";
 import { betaSample, embed, fingerprintText, kmeans, mmrPick, parseVec, sampleIslands, scoreAll, unit } from "./rank.ts";
 
 const cors = {
@@ -33,6 +34,9 @@ type Title = {
   id: string; tmdb_id: number; media_type: "movie" | "tv"; title: string; year: number | null;
   overview: string; poster_path: string | null; backdrop_path: string | null; rating: number | null;
   genres: string[]; runtime: number | null; providers: unknown; updated_at: string; original_language: string | null; votes: number | null;
+  seasons?: number | null; show_status?: string | null; next_air?: string | null; season_air?: string | null;
+  cast_names?: string[]; directors?: string[]; collection_id?: number | null; collection_name?: string | null; collection_part?: number | null;
+  cert?: string | null; mature?: boolean; keywords?: string[]; meta_at?: string;
 };
 
 const LANG_NAMES: Record<string, string> = { en: "English", hi: "Hindi", ta: "Tamil", te: "Telugu", ml: "Malayalam", ko: "Korean", ja: "Japanese", es: "Spanish" };
@@ -48,8 +52,16 @@ function describePrefs(name: string, prefs: Record<string, any>, note?: string |
   return parts.length ? `- ${name}: ${parts.join("; ")}` : "";
 }
 
+// franchise parts, cached per warm instance
+const collCache = new Map<number, Promise<Part[]>>();
+const collectionParts = (id: number) => {
+  if (!collCache.has(id)) collCache.set(id, tmdb(`/collection/${id}`).then(partsOf).catch(() => { collCache.delete(id); return [] as Part[]; }));
+  return collCache.get(id)!;
+};
+
 async function details(media: "movie" | "tv", id: number): Promise<Title> {
-  const d = await tmdb(`/${media}/${id}`, { append_to_response: "watch/providers" });
+  const extra = media === "movie" ? "watch/providers,credits,keywords,release_dates" : "watch/providers,aggregate_credits,keywords,content_ratings";
+  const d = await tmdb(`/${media}/${id}`, { append_to_response: extra });
   const date = media === "movie" ? d.release_date : d.first_air_date;
   const pin = d["watch/providers"]?.results?.IN ?? null;
   const providers = pin
@@ -59,6 +71,10 @@ async function details(media: "movie" | "tv", id: number): Promise<Title> {
       rent: (pin.rent ?? []).map((p: any) => p.provider_name),
     }
     : null;
+  const keywords = keywordsOf(d), cert = certOf(d, media);
+  const coll = media === "movie" ? d.belongs_to_collection : null;
+  let collection_part: number | null = null;
+  if (coll?.id) { const i = (await collectionParts(coll.id)).findIndex((p) => p.id === id); collection_part = i >= 0 ? i + 1 : null; }
   return {
     id: `${media}:${id}`, tmdb_id: id, media_type: media,
     title: media === "movie" ? d.title : d.name,
@@ -68,6 +84,10 @@ async function details(media: "movie" | "tv", id: number): Promise<Title> {
     genres: (d.genres ?? []).map((g: any) => g.name),
     runtime: media === "movie" ? d.runtime ?? null : d.episode_run_time?.[0] ?? null,
     providers, updated_at: new Date().toISOString(), original_language: d.original_language ?? null, votes: d.vote_count ?? null,
+    ...(media === "tv" ? seasonsOf(d) : { seasons: null, show_status: null, season_air: null, next_air: null }),
+    ...castOf(d, media), keywords, cert, mature: isMature(cert, keywords),
+    collection_id: coll?.id ?? null, collection_name: coll?.name ?? null, collection_part,
+    meta_at: new Date().toISOString(),
   };
 }
 
@@ -278,22 +298,93 @@ async function withVectors(cands: Pick[]) {
   return cands;
 }
 
+// Franchise order: never deal Part 2 before Part 1. If the room hasn't all watched an earlier part, swap in the
+// earliest one nobody's finished; drop the card if that part is already in the deck or someone passed on it.
+async function franchiseFix(admin: any, roomId: string, t: Title): Promise<{ t: Title; reason: string | null } | null> {
+  if (!t.collection_id || !t.collection_part || t.collection_part < 2) return { t, reason: null };
+  const parts = await collectionParts(t.collection_id);
+  if (!parts.length) return { t, reason: null };
+  const keys = parts.map((p) => `movie:${p.id}`);
+  const { data: mem } = await admin.from("room_members").select("user_id").eq("room_id", roomId);
+  const ids = (mem ?? []).map((m: any) => m.user_id);
+  const [{ data: sw }, { data: dk }] = await Promise.all([
+    admin.from("swipes").select("user_id,title_id,status").in("user_id", ids).in("title_id", keys),
+    admin.from("room_deck").select("title_id").eq("room_id", roomId).in("title_id", keys),
+  ]);
+  const allWatched = (k: string) => ids.every((u: string) => (sw ?? []).some((x: any) => x.user_id === u && x.title_id === k && x.status === "watched"));
+  const first = parts.find((p) => !allWatched(`movie:${p.id}`));
+  if (!first || first.id === t.tmdb_id) return { t, reason: null };
+  const fk = `movie:${first.id}`;
+  if ((sw ?? []).some((x: any) => x.title_id === fk) || (dk ?? []).some((x: any) => x.title_id === fk)) return null;
+  try {
+    const f = await details("movie", first.id);
+    const n = parts.findIndex((p) => p.id === first.id);
+    return { t: f, reason: n === 0 ? `Where ${t.collection_name ?? "the series"} begins` : `Part ${n + 1} of ${t.collection_name ?? "the series"}` };
+  } catch { return null; }
+}
+
 // fetch full details for the chosen ones, store title + fingerprint, add to the room's deck
 async function storePicks(admin: any, roomId: string, picks: Pick[], moodTag: string | null) {
-  const full = (await Promise.all(picks.map(async (p) => {
-    if (p.existing) return { p, t: null as Title | null };
-    try { return { p, t: p.full ?? await details(p.media_type, p.tmdb_id) }; } catch { return null; }
-  }))).filter((x) => x && (x.p.existing || x.t?.poster_path)) as { p: Pick; t: Title | null }[];
+  let full = (await Promise.all(picks.map(async (p) => {
+    if (p.existing) return { p, t: null as Title | null, reason: p.reason };
+    try {
+      const fx = await franchiseFix(admin, roomId, p.full ?? await details(p.media_type, p.tmdb_id));
+      if (!fx) return null;
+      return { p, t: fx.t, reason: fx.reason ?? p.reason, swapped: fx.t.id !== p.key };
+    } catch { return null; }
+  }))).filter((x) => x && (x.p.existing || x.t?.poster_path)) as { p: Pick; t: Title | null; reason: string | null; swapped?: boolean }[];
+  full = [...new Map(full.map((f) => [f.t?.id ?? f.p.key, f])).values()];
   const fresh = full.filter((f) => f.t);
-  if (fresh.length) await admin.from("titles").upsert(fresh.map((f) => ({ ...f.t!, ...(f.p.vec ? { embedding: JSON.stringify(f.p.vec) } : {}) })));
+  // embed from the full details (director + themes), so stored fingerprints are richer than the list-only ones used for ranking
+  let vecs: (number[] | null)[] = [];
+  try { vecs = await embed(fresh.map((f) => fingerprintText(f.t))); } catch (e) { console.error("embed", e); }
+  if (fresh.length) await admin.from("titles").upsert(fresh.map((f, i) => {
+    const v = vecs[i] ?? (f.swapped ? null : f.p.vec);
+    return { ...f.t!, ...(v ? { embedding: JSON.stringify(v) } : {}) };
+  }));
   if (full.length) {
     await admin.from("room_deck").upsert(full.map((f) => ({
       room_id: roomId, title_id: f.t?.id ?? f.p.key, mood_tag: moodTag,
       source: f.p.arm === "nearby" ? "nearby" : f.p.slot === "fit" ? "balanced" : f.p.slot,
-      reason: f.p.reason,
+      reason: f.reason,
     })), { onConflict: "room_id,title_id", ignoreDuplicates: true });
   }
   return full.length;
+}
+
+// Follow-ups to what the room finished and liked:
+//  - films: the next part of a franchise nobody has swiped yet ("Next after X")
+//  - series: a show someone liked whose newest season started after they rated it → its card comes back ("Season N is out")
+async function followUps(admin: any, roomId: string, ids: string[], media: "movie" | "tv", seen: Set<string>): Promise<Pick[]> {
+  try {
+    const { data: liked } = await admin.from("swipes").select("user_id,title_id,updated_at,titles!inner(id,title,media_type,collection_id,collection_name,seasons,season_air,show_status)")
+      .in("user_id", ids).eq("status", "watched").eq("liked", true).eq("titles.media_type", media).order("updated_at", { ascending: false }).limit(200);
+    if (media === "tv") {
+      const cutoff = new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10);
+      const back = (liked ?? []).filter((s: any) => s.titles.season_air && s.titles.season_air >= cutoff && s.titles.season_air > String(s.updated_at).slice(0, 10) && (s.titles.seasons ?? 1) > 1);
+      const uniq = [...new Map(back.map((s: any) => [s.title_id, s])).values()] as any[];
+      if (!uniq.length) return [];
+      const { data: rows } = await admin.from("room_deck").select("title_id,source,added_at").eq("room_id", roomId).in("title_id", uniq.map((s) => s.title_id));
+      // already brought back for this season? (added on/after the season started)
+      const due = uniq.filter((s) => !(rows ?? []).some((r: any) => r.title_id === s.title_id && r.source === "season" && String(r.added_at).slice(0, 10) >= s.titles.season_air));
+      if (due.length) await admin.from("room_deck").upsert(due.slice(0, 3).map((s) => ({
+        room_id: roomId, title_id: s.title_id, source: "season", reason: `Season ${s.titles.seasons} is out`, added_at: new Date().toISOString(),
+      })), { onConflict: "room_id,title_id" });
+      return [];
+    }
+    const colls = [...new Map((liked ?? []).filter((s: any) => s.titles.collection_id).map((s: any) => [s.titles.collection_id, s.titles])).values()] as any[];
+    const out: Pick[] = [];
+    for (const c of colls.slice(0, 6)) {
+      const parts = await collectionParts(c.collection_id);
+      const watched = new Set((liked ?? []).filter((s: any) => s.titles.collection_id === c.collection_id).map((s: any) => s.title_id));
+      const lastIdx = Math.max(...parts.map((p, i) => (watched.has(`movie:${p.id}`) ? i : -1)));
+      const next = parts[lastIdx + 1];
+      if (!next || seen.has(`movie:${next.id}`)) continue;
+      try { out.push(fromTitle(await details("movie", next.id), "sequel", "core", `Next after ${parts[lastIdx].title}`)); } catch { /* skip */ }
+      if (out.length >= 2) break;
+    }
+    return out;
+  } catch (e) { console.error("followUps", e); return []; }
 }
 
 // ---------- balanced refill without AI: TMDB Discover + calibrated re-ranking (see mix.js) ----------
@@ -341,7 +432,8 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   ];
   const discover = async (q: Record<string, any>, slot: string) => {
     const sort = SORTS[Math.floor(Math.random() * SORTS.length)];
-    const base = { include_adult: "false", "vote_count.gte": 50, without_genres: never.join(","), ...sort, ...q };
+    const clean = moodKey === "clean" && media === "movie" ? { certification_country: "US", "certification.lte": "PG-13" } : {};
+    const base = { include_adult: "false", "vote_count.gte": 50, without_genres: never.join(","), ...clean, ...sort, ...q };
     try {
       let d = await tmdb(`/discover/${media}`, { ...base, page: 1 + Math.floor(Math.random() * 8) });
       // asked past the last page? retry on a page that exists
@@ -383,21 +475,43 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
     .sort(() => Math.random() - 0.5).slice(0, 2).map((s: any) => ({ id: s.title_id, title: s.titles?.title }));
   const since = new Date(Date.now() - 548 * 864e5).toISOString().slice(0, 10);
   const rare = Object.entries(target.decade).sort((a, b) => (a[1] as number) - (b[1] as number))[0]?.[0] ?? "pre80";
-  const [corePools, nearbyPool, freshPool, explorePool] = await Promise.all([
+  const today = new Date().toISOString().slice(0, 10);
+  const moodOk = (c: Pick) => !moodGenres || c.genres.some((g) => moodGenres.includes(g));
+  // trending this week, if recent: one of the sources for the fresh slot
+  const trending = async () => {
+    try {
+      const d = await tmdb(`/trending/${media}/week`);
+      return (d.results ?? []).filter((x: any) => x.poster_path && (x.release_date ?? x.first_air_date ?? "") >= since)
+        .map((x: any) => fromList(x, media, nameById, "new", "core"));
+    } catch { return []; }
+  };
+  // films in Indian cinemas now or opening within a month
+  const theatres = async () => {
+    if (media !== "movie") return [];
+    const soon = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+    const lists = await Promise.all(["now_playing", "upcoming"].map((l) => tmdb(`/movie/${l}`, { region: "IN" }).catch(() => ({ results: [] }))));
+    return lists.flatMap((d: any) => d.results ?? []).filter((x: any) => x.poster_path && (x.release_date ?? "") <= soon && (x.release_date ?? "") >= since)
+      .map((x: any) => fromList(x, media, nameById, "theatres", "core", (x.release_date ?? "") > today ? "Coming to cinemas soon" : "In cinemas now"));
+  };
+  const [corePools, nearbyPool, freshPool, explorePool, trendPool, theatrePool, extraPicks] = await Promise.all([
     Promise.all(Array.from({ length: 4 }, () => query("fit"))),
     gatherNearby(admin, roomId, media, seeds, chosen.map((i) => i.centroid), nameById, keep),
     // fresh: released in the last 18 months
     nFresh ? discover({ [`${dateKey}.gte`]: since, "vote_count.gte": 20, with_original_language: Mix.sampleBucket(target.lang, current.lang) === "hi" ? "hi" : "en" }, "new") : Promise.resolve([]),
     // explore (epsilon-greedy): the decade the room has seen least of
     nExplore ? query(["pre80", "80s", "90s"].includes(rare) ? "throwback" : "explore", { decade: rare }) : Promise.resolve([]),
+    nFresh ? trending() : Promise.resolve([]),
+    moodKey && moodKey !== "any" && !moodGenres ? Promise.resolve([]) : theatres(),
+    !moodKey || moodKey === "any" ? followUps(admin, roomId, ids, media, seen) : Promise.resolve([] as Pick[]),
   ]);
 
   const shuffle = <T,>(a: T[]) => a.map((x) => [Math.random(), x] as const).sort((p, q) => p[0] - q[0]).map((p) => p[1]);
   const taken = new Set<string>();
   const uniqP = (arr: Pick[], cap: number) => shuffle(arr).filter((c) => keep(c) && !taken.has(c.key) && (taken.add(c.key), true)).slice(0, cap);
   const coreC = uniqP(corePools.flat() as Pick[], 60), nearC = uniqP(nearbyPool as Pick[], 50);
-  const freshC = uniqP(freshPool as Pick[], 15), exploreC = uniqP(explorePool as Pick[], 15);
-  const everyone = [...coreC, ...nearC, ...freshC, ...exploreC];
+  const freshC = uniqP([...trendPool, ...freshPool] as Pick[], 20), exploreC = uniqP(explorePool as Pick[], 15);
+  const theatreC = uniqP((theatrePool as Pick[]).filter(moodOk), 10);
+  const everyone = [...coreC, ...nearC, ...freshC, ...exploreC, ...theatreC];
   try { await withVectors(everyone); } catch (e) { console.error("embed", e); }
   // one ranker: close to the room's tastes, a light pull away from no's, likely-already-seen down, quality and the room's mix up a little
   scoreAll(everyone, {
@@ -407,19 +521,49 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   });
   const fit = mmrPick([...coreC, ...nearC], nFit, { core: nFit - nNearby, nearby: nNearby });
   const byScore = (a: Pick, b: Pick) => (b.score ?? 0) - (a.score ?? 0);
-  const all = [...fit, ...freshC.sort(byScore).slice(0, nFresh), ...exploreC.sort(byScore).slice(0, nExplore)];
+  // at most one cinema card per refill; sequels to films you finished ride along on top of the count
+  const all = [...fit, ...freshC.sort(byScore).slice(0, nFresh), ...exploreC.sort(byScore).slice(0, nExplore),
+    ...theatreC.sort(byScore).slice(0, 1), ...(extraPicks as Pick[]).filter((c) => keep(c) && !taken.has(c.key))];
   // top up if a slot came back short
   for (const c of [...coreC, ...nearC].sort(byScore)) { if (all.length >= count) break; if (!all.includes(c)) all.push(c); }
   const added = await storePicks(admin, roomId, all, null);
-  return { added, pools: { core: coreC.length, nearby: nearC.length, fresh: freshC.length, explore: exploreC.length },
+  return { added, pools: { theatres: theatreC.length, followups: (extraPicks as Pick[]).length, core: coreC.length, nearby: nearC.length, fresh: freshC.length, explore: exploreC.length },
     nearby: { share: Math.round(taste.nearbyShare * 100) / 100, picked: all.filter((c) => c.arm === "nearby").length, arms: taste.arms, islands: taste.islands.length },
     embedded: everyone.filter((c) => c.vec).length };
 }
 const label = (s: any) => s.status === "watched" ? (s.liked === false ? "watched, disliked" : s.liked ? "watched, LOVED" : "watched") : s.status === "no" ? "not interested" : s.status === "want" ? "wants to watch" : "maybe";
 
+// Keeps stored titles current: fills the new detail columns for older titles, and re-checks running series weekly
+// (that's what spots a new season). Called by a daily cron with the x-cron secret; each call does up to `n` titles.
+async function refreshTitles(admin: any, n: number) {
+  const week = new Date(Date.now() - 7 * 864e5).toISOString();
+  const [{ data: missing }, { data: running }] = await Promise.all([
+    admin.from("titles").select("id,tmdb_id,media_type").is("meta_at", null).limit(n),
+    admin.from("titles").select("id,tmdb_id,media_type").eq("media_type", "tv").in("show_status", ["Returning Series", "In Production"]).lt("meta_at", week).limit(n),
+  ]);
+  const todo = [...(missing ?? []), ...(running ?? [])].slice(0, n);
+  const got: Title[] = [];
+  for (let i = 0; i < todo.length; i += 8) {
+    const batch = await Promise.all(todo.slice(i, i + 8).map((t: any) => details(t.media_type, t.tmdb_id).catch(() => null)));
+    got.push(...(batch.filter(Boolean) as Title[]));
+  }
+  if (!got.length) return { refreshed: 0, left: 0 };
+  const vecs = await embed(got.map((t) => fingerprintText(t))).catch(() => [] as (number[] | null)[]);
+  await admin.from("titles").upsert(got.map((t, i) => ({ ...t, ...(vecs[i] ? { embedding: JSON.stringify(vecs[i]) } : {}) })));
+  const { count } = await admin.from("titles").select("id", { count: "exact", head: true }).is("meta_at", null);
+  return { refreshed: got.length, embedded: vecs.filter(Boolean).length, left: count ?? 0 };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
+    if (req.headers.get("x-cron")) {
+      const admin = createClient(URL_, SERVICE);
+      const { data: sec } = await admin.from("server_keys").select("value").eq("name", "cron").maybeSingle();
+      if (!sec?.value?.secret || req.headers.get("x-cron") !== sec.value.secret) return json({ error: "forbidden" }, 403);
+      const body = await req.json().catch(() => ({}));
+      return json(await refreshTitles(admin, Math.min(Number(body.n ?? 60), 120)));
+    }
     const auth = req.headers.get("Authorization") ?? "";
     const userClient = createClient(URL_, ANON, { global: { headers: { Authorization: auth } } });
     const { data: { user } } = await userClient.auth.getUser();
@@ -430,12 +574,29 @@ Deno.serve(async (req) => {
     // ---- search TMDB (to add a title manually) ----
     if (body.action === "search") {
       const media = body.media_type === "tv" ? "tv" : "movie";
-      const r = await tmdb(`/search/${media}`, { query: body.query, include_adult: "false" });
+      const [r, ppl] = await Promise.all([
+        tmdb(`/search/${media}`, { query: body.query, include_adult: "false" }),
+        tmdb(`/search/person`, { query: body.query, include_adult: "false" }).catch(() => ({ results: [] })),
+      ]);
       return json({
+        people: (ppl.results ?? []).filter((x: any) => ["Acting", "Directing", "Writing"].includes(x.known_for_department) && (x.popularity ?? 0) > 1)
+          .slice(0, 3).map((x: any) => ({ id: x.id, name: x.name, dept: x.known_for_department, profile_path: x.profile_path })),
         results: (r.results ?? []).slice(0, 10).map((x: any) => ({
           tmdb_id: x.id, media_type: media, title: x.title ?? x.name,
           year: (x.release_date ?? x.first_air_date ?? "").slice(0, 4), poster_path: x.poster_path,
         })),
+      });
+    }
+
+    // ---- a person's films or series (as actor or director), best-known first ----
+    if (body.action === "person") {
+      const media = body.media_type === "tv" ? "tv" : "movie";
+      const d = await tmdb(`/person/${Number(body.person_id)}/${media}_credits`);
+      const rows = [...(d.cast ?? []).filter((x: any) => (x.episode_count ?? 99) >= 3 && !/himself|herself|self/i.test(x.character ?? "")), ...(d.crew ?? []).filter((x: any) => ["Director", "Creator"].includes(x.job))]
+        .filter((x: any) => x.poster_path && (x.vote_count ?? 0) >= 20);
+      const uniq = [...new Map(rows.map((x: any) => [x.id, x])).values()].sort((a: any, b: any) => (b.vote_count ?? 0) - (a.vote_count ?? 0)).slice(0, 30);
+      return json({
+        results: uniq.map((x: any) => ({ tmdb_id: x.id, media_type: media, title: x.title ?? x.name, year: (x.release_date ?? x.first_air_date ?? "").slice(0, 4), poster_path: x.poster_path })),
       });
     }
 

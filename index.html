@@ -70,6 +70,7 @@
         <button data-mood="animated">🎨 Animated</button>
         <button data-mood="family">👨‍👩‍👧 Family</button>
         <button data-mood="short">⏱ Under 2h</button>
+        <button data-mood="clean">🙈 Nothing awkward</button>
       </div>
       <div class="deck" id="deck"></div>
       <div class="actions">
@@ -113,13 +114,18 @@
       <div class="card-box">
         <h3>Add a title</h3>
         <p class="muted small">Search any film or series — add it to the deck, or mark it watched so recommendations learn.</p>
-        <div class="row"><input id="search-q" class="input" placeholder="Search…"><button id="btn-search" class="btn btn-dark sm">Search</button></div>
+        <div class="row"><input id="search-q" class="input" placeholder="Search a title or a person…"><button id="btn-search" class="btn btn-dark sm">Search</button></div>
         <div id="search-results"></div>
       </div>
       <div class="card-box">
         <h3>✨ What we've learned</h3>
         <div id="learned" class="learned muted small">Swipe a bit and a summary of your room's taste appears here.</div>
         <div class="row"><span id="learned-when" class="muted small" style="flex:1"></span><button id="btn-learn" class="btn btn-dark sm">Refresh</button></div>
+      </div>
+      <div class="card-box">
+        <h3>📊 Our year together</h3>
+        <p class="muted small">What you've watched together this year — hours, favourite genres, who you keep coming back to, and where you disagreed.</p>
+        <button id="btn-recap" class="btn btn-dark sm">Open</button>
       </div>
       <div class="card-box">
         <h3>👥 Each person</h3>

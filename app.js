@@ -6,7 +6,7 @@ const SUPABASE_URL = "https://ahqnlsefgledacliljxa.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFocW5sc2VmZ2xlZGFjbGlsanhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwNzY0MTYsImV4cCI6MjExMjY1MjQxNn0.EmxVbK_VHBy_PK-_KAIBdwOSchAlSGobbYfCQdOI7f0";
 const IMG = "https://image.tmdb.org/t/p/";
 // every title column except the 768-number fingerprint (embedding), which only the server needs
-const TCOLS = "id,tmdb_id,media_type,title,year,overview,poster_path,backdrop_path,rating,genres,runtime,providers,updated_at,original_language,votes";
+const TCOLS = "id,tmdb_id,media_type,title,year,overview,poster_path,backdrop_path,rating,genres,runtime,providers,updated_at,original_language,votes,seasons,show_status,next_air,season_air,cast_names,directors,collection_id,collection_name,collection_part,cert,mature,keywords";
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const $ = (id) => document.getElementById(id);
@@ -30,6 +30,7 @@ function toastUndo(msg, undo, ms = 6000) {
   t.appendChild(b); t.classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add("hidden"), ms);
 }
 const poster = (p, size = "w500") => (p ? IMG + size + p : "");
+const backdrop = (p, size = "w780") => (p ? IMG + size + p : "");
 const nameOf = (uid) => S.members.find((m) => m.id === uid)?.name?.split(" ")[0] || "Partner";
 async function fn(body, name = "deck") {
   const { data, error } = await sb.functions.invoke(name, { body });
@@ -363,6 +364,9 @@ function prefAdjust(uid, t) {
   if (langs?.length && !langs.includes("any") && t.original_language && !langs.includes(t.original_language)) a -= 0.4;
   const len = ans(uid, "length")?.[0];
   if (t.media_type === "movie" && t.runtime && len && len !== "any" && t.runtime > Number(len) + 10) a -= 0.25;
+  const ser = ans(uid, "series")?.[0];
+  if (t.media_type === "tv" && t.seasons && ser === "short" && t.seasons > 2) a -= 0.25;
+  if (t.media_type === "tv" && t.seasons && ser === "long" && t.seasons <= 1 && t.show_status !== "Returning Series") a -= 0.15;
   return a;
 }
 
@@ -379,7 +383,20 @@ const MOODS = {
   animated: ["Animation"],
   family: ["Family", "Kids"],
 };
-const fitsMood = (t, mood) => mood.startsWith("c:") ? S.deckTags?.get(t.id) === mood.slice(2) : mood === "short" ? (t.media_type === "tv" || (t.runtime && t.runtime <= 115)) : !MOODS[mood] || (t.genres || []).some((g) => MOODS[mood].includes(g));
+// TMDB keywords catch mood fits that genres miss (a "time loop" drama is still mind-bending)
+const MOOD_KW = {
+  light: ["feel-good", "lighthearted", "feel good", "heartwarming", "romcom", "buddy comedy"],
+  mind: ["time loop", "time travel", "plot twist", "twist ending", "parallel world", "alternate reality", "dream", "nonlinear timeline", "simulation", "mind-bending"],
+  emotional: ["tearjerker", "grief", "loss of loved one", "coming of age", "terminal illness", "father son relationship", "mother daughter relationship"],
+  thrill: ["heist", "whodunit", "murder mystery", "serial killer", "cat and mouse", "conspiracy", "detective"],
+  romance: ["love triangle", "first love", "romantic comedy", "slow burn", "enemies to lovers"],
+};
+// "Nothing awkward": no adult rating and no explicit-scene keywords; titles we know nothing about stay out
+const isClean = (t) => !t.mature && t.cert !== "A" && t.cert !== "S" && (!!t.cert || (t.keywords || []).length > 0);
+const fitsMood = (t, mood) => mood.startsWith("c:") ? S.deckTags?.get(t.id) === mood.slice(2)
+  : mood === "short" ? (t.media_type === "tv" || (t.runtime && t.runtime <= 115))
+  : mood === "clean" ? isClean(t)
+  : !MOODS[mood] || (t.genres || []).some((g) => MOODS[mood].includes(g)) || (MOOD_KW[mood] || []).some((k) => (t.keywords || []).includes(k));
 S.mood = store.get("mood") || "any";
 // "no"/👎 teach strongly, ♥/? only nudge; everything fades over ~2 months
 // a left swipe means "not tonight", not "never": it only leans away a little
@@ -400,15 +417,20 @@ function tasteOf(uid) {
     const w = s.status === "watched" ? (s.liked === false ? W.disliked : s.liked ? W.liked : W.seen) : W[s.status];
     const d = Math.exp(-daysAgo(s.updated_at) / 60);
     for (const g of t.genres || []) { acc[g] = (acc[g] || 0) + w * d; n[g] = (n[g] || 0) + d; }
+    for (const p of peopleOf(t)) { acc[p] = (acc[p] || 0) + w * d; n[p] = (n[p] || 0) + d; }
   }
   const out = {}; for (const g in acc) out[g] = acc[g] / (n[g] + 2);
   tasteCache.set(uid, out); return out;
 }
+// director/creator + top-billed cast, as taste keys ("p:Name"); a light extra signal next to genres
+const peopleOf = (t) => [...(t.directors || []), ...(t.cast_names || []).slice(0, 3)].map((n) => "p:" + n);
 function predict(uid, t) {
   const taste = tasteOf(uid), gs = t.genres || [];
   const g = gs.length ? gs.reduce((a, x) => a + (taste[x] || 0), 0) / gs.length : 0;
   const r = t.rating ? (t.rating - 6.5) / 10 : 0;
-  return Math.max(-0.6, Math.min(0.6, g + r + prefAdjust(uid, t)));
+  const ps = peopleOf(t).filter((p) => taste[p] != null);
+  const who = ps.length ? Math.max(-0.15, Math.min(0.15, ps.reduce((a, p) => a + taste[p], 0) / ps.length)) : 0;
+  return Math.max(-0.6, Math.min(0.6, g + r + who + prefAdjust(uid, t)));
 }
 // one person's signal on a title
 function signal(uid, t) {
@@ -462,7 +484,7 @@ function deckScore(t, shown, recent) {
   const mine = predict(S.user.id, t);
   const mood = S.mood === "any" ? 0 : fitsMood(t, S.mood) ? 0.8 : -0.4;
   const variety = -0.15 * Math.min(3, (t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0));
-  const explore = ["different", "new", "throwback", "explore"].includes(t.source) ? 0.3 : 0;
+  const explore = ["different", "new", "throwback", "explore", "theatres"].includes(t.source) ? 0.3 : t.season ? 0.8 : t.source === "sequel" ? 0.4 : 0;
   const balance = S.mixTarget ? Mix.balanceBonus(t, S.mixTarget, S.recentMix || {}) : 0; // fill gaps in what you've recently seen, ±0.3
   const calib = t.source === "calibration" ? (S.swipes.size < 10 ? 3 : 0) : 0;
   const myNever = neverVeto(S.user.id, t) ? -1.2 : 0;
@@ -512,6 +534,17 @@ function spreadOut(deck) {
   }
 }
 
+// Part 1 before Part 2: cards from the same franchise keep their slots but are re-dealt in release order
+function franchiseOrder(deck) {
+  const by = new Map();
+  deck.forEach((t, i) => { if (t.collection_id && t.collection_part) (by.get(t.collection_id) || by.set(t.collection_id, []).get(t.collection_id)).push(i); });
+  for (const idx of by.values()) {
+    if (idx.length < 2) continue;
+    const cards = idx.map((i) => deck[i]).sort((a, b) => a.collection_part - b.collection_part);
+    idx.forEach((i, k) => (deck[i] = cards[k]));
+  }
+}
+
 async function loadTasteScores(ids) {
   if (!ids.length) return;
   const { data } = await sb.rpc("taste_scores", { ids });
@@ -540,7 +573,10 @@ async function loadDeck(opt = {}) {
   const bothMaybe = (id) => { const s = S.swipes.get(id), t = S.titles.get(id); return s?.status === "maybe" && !asked[id] && daysAgo(s.updated_at) >= 1 && t && groupTier(t)?.tier === "maybe"; };
   const due = (id) => { const s = S.swipes.get(id); return s && ((s.resurface_at && new Date(s.resurface_at).getTime() <= now) || bothMaybe(id)); };
   const shown0 = JSON.parse(store.get("shown-" + S.user.id) || "{}");
-  const rows = (data || []).filter((d) => (!S.swipes.has(d.titles.id) && !(shown0[d.titles.id] && now - shown0[d.titles.id] > 30 * 864e5 && now - new Date(d.added_at).getTime() > 30 * 864e5)) || due(d.titles.id));
+  // a show you rated comes back once when a new season starts (left swipe just dismisses it, your 👍 stays)
+  const gone = JSON.parse(store.get("seasonGone") || "{}");
+  const seasonBack = (d) => { const s = S.swipes.get(d.titles.id); return d.source === "season" && s && new Date(d.added_at) > new Date(s.updated_at) && !gone[d.titles.id + "@" + d.added_at.slice(0, 10)]; };
+  const rows = (data || []).filter((d) => (!S.swipes.has(d.titles.id) && !(shown0[d.titles.id] && now - shown0[d.titles.id] > 30 * 864e5 && now - new Date(d.added_at).getTime() > 30 * 864e5)) || due(d.titles.id) || seasonBack(d));
   for (const d of rows) S.titles.set(d.titles.id, d.titles);
   // titles you swiped that are due to come back but aren't in this room's deck (e.g. added via search)
   const inDeck = new Set(rows.map((d) => d.titles.id));
@@ -549,9 +585,9 @@ async function loadDeck(opt = {}) {
   await loadTasteScores(rows.map((d) => d.titles.id));
   const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"), recent = recentGenres();
   S.deck = rows.map((d) => {
-    const s = S.swipes.get(d.titles.id);
-    const back = s ? { status: s.status, liked: s.liked, days: Math.max(1, Math.round(daysAgo(s.updated_at))), both: bothMaybe(d.titles.id) } : null;
-    return { ...d.titles, reason: d.reason, source: d.source, back };
+    const s = S.swipes.get(d.titles.id), season = seasonBack(d) ? d.reason || "New season" : null;
+    const back = s && !season ? { status: s.status, liked: s.liked, days: Math.max(1, Math.round(daysAgo(s.updated_at))), both: bothMaybe(d.titles.id) } : null;
+    return { ...d.titles, reason: d.reason, source: d.source, added_at: d.added_at, back, season, seasonKey: season ? d.titles.id + "@" + d.added_at.slice(0, 10) : null };
   });
   computeMix(shown);
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
@@ -559,6 +595,7 @@ async function loadDeck(opt = {}) {
   sampleOrder(S.deck, sc);
   spaceVoted(S.deck);
   spreadOut(S.deck);
+  franchiseOrder(S.deck);
   placeToday(sc, pin.length);
   for (const id of [...pin].reverse()) { const i = S.deck.findIndex((t) => t.id === id); if (i > 0) S.deck.unshift(S.deck.splice(i, 1)[0]); }
   for (let i = 5; i < S.deck.length - 1; i += 6) {
@@ -616,12 +653,41 @@ function scheduleMoodRetry() {
   setTimeout(() => { if (S.mood === mood && S.media === media && !S.moodBypass) refill(false, true); }, MOOD_RETRY_SECS[S.moodTries - 1] * 1000);
 }
 
+// ---------- extra details: who made it, age rating, seasons, franchise ----------
+const fmtDay = (d) => new Date(d + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+// room-wide: how many titles by this person anyone in the room wanted or loved
+function likedBy(t) {
+  const pos = new Set();
+  for (const s of [...S.swipes.values(), ...[...S.others.values()].flat()]) if (s.title_id !== t.id && (s.status === "want" || (s.status === "watched" && s.liked))) pos.add(s.title_id);
+  const count = (name, key) => [...pos].filter((id) => (S.titles.get(id)?.[key] || []).slice(0, key === "cast_names" ? 3 : 2).includes(name)).length;
+  for (const d of t.directors || []) { const n = count(d, "directors"); if (n >= 2) return `💡 You've liked ${n} by ${d}`; }
+  for (const a of (t.cast_names || []).slice(0, 3)) { const n = count(a, "cast_names"); if (n >= 2) return `💡 You've liked ${n} with ${a}`; }
+  return "";
+}
+function extraHTML(t) {
+  const out = [];
+  const facts = [t.cert ? `<span class="cert">${esc(t.cert)}</span>` : ""];
+  if (t.media_type === "tv" && t.seasons) {
+    const st = t.show_status === "Ended" || t.show_status === "Canceled" ? "Ended" : t.next_air ? `Next episode ${fmtDay(t.next_air)}` : t.show_status === "Returning Series" ? "Still running" : "";
+    facts.push(`${t.seasons} season${t.seasons > 1 ? "s" : ""}${st ? " · " + st : ""}`);
+  }
+  if (t.collection_name && t.collection_part) facts.push(`Part ${t.collection_part} of ${esc(t.collection_name)}`);
+  if (facts.filter(Boolean).length) out.push(`<div class="facts">${facts.filter(Boolean).join(" ")}</div>`);
+  const by = (t.directors || []).length ? `${t.media_type === "tv" ? "Created by" : "Directed by"} ${esc(t.directors.join(", "))}` : "";
+  const cast = (t.cast_names || []).length ? `With ${esc(t.cast_names.slice(0, 4).join(", "))}` : "";
+  if (by || cast) out.push(`<div class="credits">🎬 ${[by, cast].filter(Boolean).join(" · ")}</div>`);
+  const aff = likedBy(t); if (aff) out.push(`<div class="credits">${esc(aff)}</div>`);
+  return out.join("");
+}
+
 // ---------- deck UI ----------
 function cardHTML(t) {
   const waiting = !S.swipes.has(t.id) && (S.others.get(t.id) || []).some((o) => o.user_id !== S.user.id);
-  const len = t.runtime ? (t.media_type === "movie" ? `${Math.floor(t.runtime / 60)}h ${t.runtime % 60}m` : `${t.runtime}m eps`) : "";
+  const len = t.media_type === "tv" && t.seasons ? `${t.seasons} season${t.seasons > 1 ? "s" : ""}` : t.runtime ? (t.media_type === "movie" ? `${Math.floor(t.runtime / 60)}h ${t.runtime % 60}m` : `${t.runtime}m eps`) : "";
+  const cinema = t.source === "theatres" && t.added_at && daysAgo(t.added_at) < 30;
   // one tag at most, most useful first
-  const tag = t.back?.both ? ["gold", "🤔 You both said maybe"] : t.today ? ["wait", `✨ Today's 5 · ${t.today}`] : waiting ? ["wait", "⏳ Waiting on you"]
+  const tag = t.season ? ["gold", `📺 ${t.season}`] : t.back?.both ? ["gold", "🤔 You both said maybe"] : t.today ? ["wait", `✨ Today's 5 · ${t.today}`] : waiting ? ["wait", "⏳ Waiting on you"]
+    : t.source === "sequel" ? ["", "➡️ Next in the series"] : cinema ? ["", /soon/.test(t.reason || "") ? "🗓️ In cinemas soon" : "🎟️ In cinemas"]
     : t.back ? ["", "↺ Back again"] : t.source === "calibration" ? ["", "🎯 Calibration"] : t.source === "new" ? ["", "🆕 New"] : t.source === "nearby" ? ["", "🧭 Near your likes"]
     : t.source === "throwback" ? ["", "🎞️ Throwback"] : t.wildcard || t.source === "explore" || t.source === "different" ? ["", "🃏 Wildcard"] : null;
   return `<div class="shade"></div>
@@ -651,7 +717,9 @@ $("deck").addEventListener("click", (e) => {
   if (!more.dataset.done) {
     more.dataset.done = 1;
     const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
+    if (t.backdrop_path) card.querySelector(".shade").style.setProperty("--bd", `url(${backdrop(t.backdrop_path)})`);
     more.innerHTML = `${t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="why">✨ ${esc(t.reason)}</div>` : ""}
+      ${extraHTML(t)}
       ${prov ? `<div class="prov">📺 ${esc(prov)}</div>` : ""}
       <div class="muted small" style="margin:12px 0 6px">🔗 More like this</div><div class="morelike"><div class="muted small">Loading…</div></div>`;
     sb.rpc("similar_titles", { tid: t.id, n: 12 }).then(({ data }) => {
@@ -818,6 +886,7 @@ async function decide(t, status) {
   maybeQuestion(); renderDeck();
   if (S.session.swipes % 50 === 0) maybeLearn();
   if (S.deck.length < 5) refill();
+  if (t.season && status === "no") { const g = JSON.parse(store.get("seasonGone") || "{}"); g[t.seasonKey] = 1; store.set("seasonGone", JSON.stringify(g)); return; }
   await saveSwipe(t, status, null);
   if (status === "watched") askLiked(t);
 }
@@ -1047,12 +1116,13 @@ function titleSheet(t, opt = {}) {
   const blind = !mine || (mine.status === "watched" && mine.liked == null);
   const others = blind ? "" : (S.others.get(t.id) || []).map((o) => `${esc(nameOf(o.user_id))}: ${o.status === "watched" ? (o.liked === false ? "watched 👎" : "watched 👍") : o.status}`).join(" · ");
   const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
-  sheet(`<div class="sh-head"><img src="${poster(t.poster_path, "w185")}"><div><h3>${esc(t.title)} <span class="muted">${t.year || ""}</span></h3>
+  sheet(`${t.backdrop_path ? `<div class="sh-bd" style="background-image:url(${backdrop(t.backdrop_path)})"></div>` : ""}<div class="sh-head"><img src="${poster(t.poster_path, "w185")}"><div><h3>${esc(t.title)} <span class="muted">${t.year || ""}</span></h3>
       <div class="muted small">${t.rating ? "★ " + t.rating + " · " : ""}${esc((t.genres || []).join(", "))}</div>
       ${others ? `<div class="small" style="margin-top:6px">${others}</div>` : ""}
       ${prov ? `<div class="small muted" style="margin-top:6px">${esc(prov)}</div>` : ""}</div></div>
     ${t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="small" style="margin:6px 0;color:#ffd1e2">✨ ${esc(t.reason)}</div>` : ""}
     <div class="ov">${esc(t.overview)}</div>
+    ${extraHTML(t)}
     <button class="btn btn-dark" id="sh-trailer">▶ Watch trailer</button>
     <div id="morelike-wrap" class="hidden"><div class="muted small" style="margin-bottom:6px">🔗 More like this</div><div class="morelike" id="morelike"></div></div>
     <div class="muted small">Move to:</div>
@@ -1072,22 +1142,72 @@ function titleSheet(t, opt = {}) {
 // ---------- search / add ----------
 $("btn-search").onclick = doSearch;
 $("search-q").onkeydown = (e) => { if (e.key === "Enter") doSearch(); };
+function bindResults() {
+  $("search-results").querySelectorAll("[data-add]").forEach((b) => b.onclick = async () => {
+    b.disabled = true; await fn({ action: "add", tmdb_id: b.dataset.add, media_type: S.media, room_id: S.room.id }); b.textContent = "Added ✓"; loadDeck();
+  });
+  $("search-results").querySelectorAll("[data-seen]").forEach((b) => b.onclick = async () => {
+    b.disabled = true; const { title } = await fn({ action: "add", tmdb_id: b.dataset.seen, media_type: S.media }); askLiked(title); b.textContent = "✓";
+  });
+}
+const resultRows = (results) => results.map((r) => `<div class="sr"><img src="${poster(r.poster_path, "w92")}"><div class="n">${esc(r.title)} <span class="muted">${r.year}</span></div>
+      <div class="btns"><button class="btn btn-dark sm" data-add="${r.tmdb_id}">+ Deck</button><button class="btn btn-dark sm" data-seen="${r.tmdb_id}">Seen</button></div></div>`).join("");
 async function doSearch() {
   const q = $("search-q").value.trim(); if (!q) return;
   $("search-results").innerHTML = `<div class="muted small">Searching…</div>`;
   try {
-    const { results } = await fn({ action: "search", query: q, media_type: S.media });
-    $("search-results").innerHTML = results.length ? results.map((r) => `<div class="sr"><img src="${poster(r.poster_path, "w92")}"><div class="n">${esc(r.title)} <span class="muted">${r.year}</span></div>
-      <div class="btns"><button class="btn btn-dark sm" data-add="${r.tmdb_id}">+ Deck</button><button class="btn btn-dark sm" data-seen="${r.tmdb_id}">Seen</button></div></div>`).join("")
-      : `<div class="muted small">No results.</div>`;
-    $("search-results").querySelectorAll("[data-add]").forEach((b) => b.onclick = async () => {
-      b.disabled = true; await fn({ action: "add", tmdb_id: b.dataset.add, media_type: S.media, room_id: S.room.id }); b.textContent = "Added ✓"; loadDeck();
-    });
-    $("search-results").querySelectorAll("[data-seen]").forEach((b) => b.onclick = async () => {
-      b.disabled = true; const { title } = await fn({ action: "add", tmdb_id: b.dataset.seen, media_type: S.media }); askLiked(title); b.textContent = "✓";
-    });
+    const { results, people = [] } = await fn({ action: "search", query: q, media_type: S.media });
+    const ppl = people.length ? `<div class="muted small">People</div><div class="people-row">${people.map((p) => `<button class="person" data-person="${p.id}" data-name="${esc(p.name)}">${p.profile_path ? `<img src="${poster(p.profile_path, "w92")}" alt="">` : "<i></i>"}${esc(p.name)}</button>`).join("")}</div>` : "";
+    $("search-results").innerHTML = ppl + (results.length ? (ppl ? `<div class="muted small">Titles</div>` : "") + resultRows(results) : !ppl ? `<div class="muted small">No results.</div>` : "");
+    bindResults();
+    $("search-results").querySelectorAll("[data-person]").forEach((b) => b.onclick = () => personTitles(b.dataset.person, b.dataset.name));
   } catch (e) { $("search-results").innerHTML = `<div class="muted small">${esc(e.message)}</div>`; }
 }
+// a person's best-known films (or series, in Series mode), to add to the deck
+async function personTitles(id, name) {
+  $("search-results").innerHTML = `<div class="muted small">Loading ${esc(name)}'s ${S.media === "movie" ? "films" : "series"}…</div>`;
+  try {
+    const { results } = await fn({ action: "person", person_id: id, media_type: S.media });
+    $("search-results").innerHTML = `<div class="row" style="align-items:center"><b style="flex:1">${esc(name)}</b><button class="btn btn-ghost sm" id="sr-back">← Back</button></div>`
+      + (results.length ? resultRows(results) : `<div class="muted small">Nothing found.</div>`);
+    $("sr-back").onclick = doSearch;
+    bindResults();
+  } catch (e) { $("search-results").innerHTML = `<div class="muted small">${esc(e.message)}</div>`; }
+}
+
+// ---------- our year together: plain counts from what the room marked watched + everyone's ratings ----------
+$("btn-recap").onclick = async () => {
+  openSheet(`<div class="muted small">Adding it up…</div>`);
+  const year = new Date().getFullYear(), from = `${year}-01-01`;
+  const { data } = await sb.from("room_watched").select(`title_id, watched_at, titles(${TCOLS})`).eq("room_id", S.room.id).gte("watched_at", from);
+  const ts = (data || []).map((r) => r.titles).filter(Boolean);
+  for (const t of ts) S.titles.set(t.id, { ...S.titles.get(t.id), ...t });
+  if (!ts.length) return openSheet(`<h3>📊 ${year} together</h3><div class="muted">Nothing marked watched together yet this year. Use “🍿 Pick for tonight” → “We watched it”, and it'll show up here.</div>`);
+  const films = ts.filter((t) => t.media_type === "movie"), series = ts.filter((t) => t.media_type === "tv");
+  const hours = Math.round(films.reduce((a, t) => a + (t.runtime || 0), 0) / 60);
+  const top = (arr, n = 3) => Object.entries(arr.reduce((m, k) => ((m[k] = (m[k] || 0) + 1), m), {})).sort((a, b) => b[1] - a[1]).slice(0, n);
+  const genres = top(ts.flatMap((t) => t.genres || []));
+  const people = top(ts.flatMap((t) => [...(t.directors || []), ...(t.cast_names || []).slice(0, 3)]), 3).filter(([, n]) => n >= 2);
+  const LN = { en: "English", hi: "Hindi", ta: "Tamil", te: "Telugu", ml: "Malayalam", ko: "Korean", ja: "Japanese", es: "Spanish", fr: "French" };
+  const langs = top(ts.map((t) => LN[t.original_language] || t.original_language).filter(Boolean), 3);
+  const verdicts = (t) => S.members.map((m) => swipeOf(m.id, t.id)).filter((s) => s?.status === "watched" && s.liked != null).map((s) => s.liked);
+  const loved = ts.filter((t) => { const v = verdicts(t); return v.length >= 2 && v.every(Boolean); }).sort((a, b) => (b.rating || 0) - (a.rating || 0)).slice(0, 3);
+  const split = ts.filter((t) => { const v = verdicts(t); return v.includes(true) && v.includes(false); }).slice(0, 3);
+  const months = top(data.map((r) => new Date(r.watched_at).toLocaleDateString("en-IN", { month: "long" })), 1);
+  const li = (arr) => arr.map((x) => `<div>• ${x}</div>`).join("");
+  openSheet(`<h3>📊 ${year} together</h3>
+    <div class="recap">
+      <div class="stat"><b>${films.length}</b><span>film${films.length === 1 ? "" : "s"}</span></div>
+      <div class="stat"><b>${series.length}</b><span>series</span></div>
+      <div class="stat"><b>${hours}h</b><span>of films</span></div>
+      <div class="stat"><b>${esc(months[0]?.[0] || "–")}</b><span>busiest month</span></div>
+    </div>
+    ${genres.length ? `<div class="muted small">Top genres</div><div class="recap-list">${li(genres.map(([g, n]) => `${esc(g)} <span class="muted">×${n}</span>`))}</div>` : ""}
+    ${langs.length > 1 ? `<div class="muted small">Languages</div><div class="recap-list">${li(langs.map(([l, n]) => `${esc(l)} <span class="muted">×${n}</span>`))}</div>` : ""}
+    ${people.length ? `<div class="muted small">You kept coming back to</div><div class="recap-list">${li(people.map(([p, n]) => `${esc(p)} <span class="muted">×${n}</span>`))}</div>` : ""}
+    ${loved.length ? `<div class="muted small">Everyone loved</div><div class="recap-list">${li(loved.map((t) => `${esc(t.title)} <span class="muted">${t.year || ""}</span>`))}</div>` : ""}
+    ${split.length ? `<div class="muted small">Where you disagreed</div><div class="recap-list">${li(split.map((t) => `${esc(t.title)} <span class="muted">${S.members.map((m) => { const s = swipeOf(m.id, t.id); return s?.liked == null ? "" : `${esc(nameOf(m.id))} ${s.liked ? "👍" : "👎"}`; }).filter(Boolean).join(" · ")}</span>`))}</div>` : ""}`);
+};
 
 // ---------- tabs & media ----------
 function showTab(name) {
@@ -1276,7 +1396,7 @@ $("btn-tonight").onclick = () => {
 function pickResult(t, extra = "") {
   const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
   const sig = S.members.map((m) => { const s = swipeOf(m.id, t.id); return `${esc(nameOf(m.id))} ${s ? { want: "♥", maybe: "?", watched: "👁", no: "✕" }[s.status] : "–"}`; }).join(" · ");
-  return `<div class="pick-hero"><div class="muted small">Tonight's pick</div><img src="${poster(t.poster_path, "w342")}"><h3>${esc(t.title)} <span class="muted">${t.year || ""}</span></h3>
+  return `<div class="pick-hero">${t.backdrop_path ? `<div class="pick-bd" style="background-image:url(${backdrop(t.backdrop_path)})"></div>` : ""}<div class="muted small">Tonight's pick</div><img src="${poster(t.poster_path, "w342")}"><h3>${esc(t.title)} <span class="muted">${t.year || ""}</span></h3>
     <div class="why">${t.rating ? "★ " + t.rating + " · " : ""}${esc((t.genres || []).slice(0, 3).join(", "))}</div><div class="why">${sig}</div>
     ${prov ? `<div class="why">${esc(prov)}</div>` : ""}</div>${extra}
     <button class="btn btn-red" id="pk-watched">✅ We watched it</button>`;
