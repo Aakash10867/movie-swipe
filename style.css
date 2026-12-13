@@ -333,11 +333,22 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .pick-bd { top: -20px; left: -18px; right: -18px; height: 300px; }
 /* people in search */
 .people-row { display: flex; gap: 8px; overflow-x: auto; margin: 6px 0 10px; }
-.person { flex: none; display: flex; align-items: center; gap: 8px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.1); border-radius: 999px; padding: 4px 12px 4px 4px; color: #fff; font-size: 13px; }
-.person img, .person i { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; background: #333; display: block; }
+.person-pill { flex: none; display: flex; align-items: center; gap: 8px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.1); border-radius: 999px; padding: 4px 12px 4px 4px; color: #fff; font-size: 13px; }
+.person-pill img, .person-pill i { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; background: #333; display: block; }
 /* year together */
 .recap { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .recap .stat { background: rgba(255,255,255,.05); border-radius: 12px; padding: 10px; }
 .recap .stat b { display: block; font-size: 22px; }
 .recap .stat span { font-size: 12px; color: var(--muted); }
 .recap-list { font-size: 13px; color: #ccc; line-height: 1.6; }
+
+/* What we've learned: summary line + topic chips (Instagram "Your Algorithm" style pills) */
+.learned { display: flex; flex-direction: column; gap: 10px; white-space: normal; }
+.learned-sum { font-size: 15px; line-height: 1.45; color: var(--text); }
+.topic-person b { font-size: 13px; color: var(--muted); font-weight: 600; }
+.topic-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.tchip { background: rgba(255,255,255,.07); color: var(--text); border: 1px solid rgba(255,255,255,.12); border-radius: 999px; padding: 6px 12px; font-size: 13px; font-weight: 600; }
+.tchip:disabled { opacity: .85; }
+.tchip.more { background: var(--text); color: #000; border-color: var(--text); }
+.tchip.less { color: var(--muted); text-decoration: line-through; opacity: .7; }
+.tchip.add { background: transparent; border-style: dashed; color: var(--muted); }

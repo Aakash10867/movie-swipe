@@ -48,6 +48,9 @@ function describePrefs(name: string, prefs: Record<string, any>, note?: string |
   if (prefs.length?.[0] && prefs.length[0] !== "any") parts.push(`prefers films ${prefs.length[0] === "90" ? "under 1.5h" : "under 2h"}`);
   if (prefs.era?.length && !prefs.era.includes("mix")) parts.push(`era: ${prefs.era.join(", ")}`);
   if (prefs.series?.[0] && prefs.series[0] !== "either") parts.push(`series: ${prefs.series[0]}`);
+  const chip = (v: string) => Object.entries(prefs).filter(([k, a]) => k.startsWith("topic:") && (Array.isArray(a) ? a[0] : a) === v).map(([k]) => k.slice(6));
+  if (chip("more").length) parts.push(`wants a bit more of: ${chip("more").join(", ")}`);
+  if (chip("less").length) parts.push(`wants a bit less of: ${chip("less").join(", ")}`);
   if (note) parts.push(`own note: "${note}"`);
   return parts.length ? `- ${name}: ${parts.join("; ")}` : "";
 }
@@ -493,7 +496,27 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
     return lists.flatMap((d: any) => d.results ?? []).filter((x: any) => x.poster_path && (x.release_date ?? "") <= soon && (x.release_date ?? "") >= since)
       .map((x: any) => fromList(x, media, nameById, "theatres", "core", (x.release_date ?? "") > today ? "Coming to cinemas soon" : "In cinemas now"));
   };
-  const [corePools, nearbyPool, freshPool, explorePool, trendPool, theatrePool, extraPicks] = await Promise.all([
+  // topic chips someone set to "more": now and then (about half of refills) one query for a random one of them —
+  // a genre by id, anything else via TMDB's keyword search. Light on purpose: one card at most, never a filter.
+  const moreTopics: string[] = [...new Set<string>(ids.flatMap((uid: string) => Object.entries(prefs[uid] ?? {})
+    .filter(([k, a]) => k.startsWith("topic:") && (Array.isArray(a) ? a[0] : a) === "more").map(([k]) => k.slice(6))))];
+  const topicQuery = async (): Promise<Pick[]> => {
+    if (!moreTopics.length || Math.random() < 0.5) return [];
+    const topic = moreTopics[Math.floor(Math.random() * moreTopics.length)];
+    try {
+      const g = [...gmap].find(([n]) => n.toLowerCase() === topic);
+      let q: Record<string, any>;
+      if (g) q = { with_genres: g[1] };
+      else {
+        const k = await tmdb(`/search/keyword`, { query: topic });
+        const hit = (k.results ?? []).find((x: any) => String(x.name).toLowerCase() === topic) ?? k.results?.[0];
+        if (!hit) return [];
+        q = { with_keywords: hit.id };
+      }
+      return (await discover(q, "topic")).map((c: Pick) => ({ ...c, reason: `From: ${topic}` }));
+    } catch { return []; }
+  };
+  const [corePools, nearbyPool, freshPool, explorePool, trendPool, theatrePool, extraPicks, topicPool] = await Promise.all([
     Promise.all(Array.from({ length: 4 }, () => query("fit"))),
     gatherNearby(admin, roomId, media, seeds, chosen.map((i) => i.centroid), nameById, keep),
     // fresh: released in the last 18 months
@@ -503,6 +526,7 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
     nFresh ? trending() : Promise.resolve([]),
     moodKey && moodKey !== "any" && !moodGenres ? Promise.resolve([]) : theatres(),
     !moodKey || moodKey === "any" ? followUps(admin, roomId, ids, media, seen) : Promise.resolve([] as Pick[]),
+    !moodKey || moodKey === "any" ? topicQuery() : Promise.resolve([] as Pick[]),
   ]);
 
   const shuffle = <T,>(a: T[]) => a.map((x) => [Math.random(), x] as const).sort((p, q) => p[0] - q[0]).map((p) => p[1]);
@@ -510,8 +534,8 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   const uniqP = (arr: Pick[], cap: number) => shuffle(arr).filter((c) => keep(c) && !taken.has(c.key) && (taken.add(c.key), true)).slice(0, cap);
   const coreC = uniqP(corePools.flat() as Pick[], 60), nearC = uniqP(nearbyPool as Pick[], 50);
   const freshC = uniqP([...trendPool, ...freshPool] as Pick[], 20), exploreC = uniqP(explorePool as Pick[], 15);
-  const theatreC = uniqP((theatrePool as Pick[]).filter(moodOk), 10);
-  const everyone = [...coreC, ...nearC, ...freshC, ...exploreC, ...theatreC];
+  const theatreC = uniqP((theatrePool as Pick[]).filter(moodOk), 10), topicC = uniqP(topicPool as Pick[], 10);
+  const everyone = [...coreC, ...nearC, ...freshC, ...exploreC, ...theatreC, ...topicC];
   try { await withVectors(everyone); } catch (e) { console.error("embed", e); }
   // one ranker: close to the room's tastes, a light pull away from no's, likely-already-seen down, quality and the room's mix up a little
   scoreAll(everyone, {
@@ -523,11 +547,11 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   const byScore = (a: Pick, b: Pick) => (b.score ?? 0) - (a.score ?? 0);
   // at most one cinema card per refill; sequels to films you finished ride along on top of the count
   const all = [...fit, ...freshC.sort(byScore).slice(0, nFresh), ...exploreC.sort(byScore).slice(0, nExplore),
-    ...theatreC.sort(byScore).slice(0, 1), ...(extraPicks as Pick[]).filter((c) => keep(c) && !taken.has(c.key))];
+    ...theatreC.sort(byScore).slice(0, 1), ...topicC.sort(byScore).slice(0, 1), ...(extraPicks as Pick[]).filter((c) => keep(c) && !taken.has(c.key))];
   // top up if a slot came back short
   for (const c of [...coreC, ...nearC].sort(byScore)) { if (all.length >= count) break; if (!all.includes(c)) all.push(c); }
   const added = await storePicks(admin, roomId, all, null);
-  return { added, pools: { theatres: theatreC.length, followups: (extraPicks as Pick[]).length, core: coreC.length, nearby: nearC.length, fresh: freshC.length, explore: exploreC.length },
+  return { added, pools: { topic: topicC.length, theatres: theatreC.length, followups: (extraPicks as Pick[]).length, core: coreC.length, nearby: nearC.length, fresh: freshC.length, explore: exploreC.length },
     nearby: { share: Math.round(taste.nearbyShare * 100) / 100, picked: all.filter((c) => c.arm === "nearby").length, arms: taste.arms, islands: taste.islands.length },
     embedded: everyone.filter((c) => c.vec).length };
 }

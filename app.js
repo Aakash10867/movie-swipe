@@ -1,6 +1,8 @@
 const { createClient } = window.supabase;
 // balanced-mix maths shared with the deck function (calibrated recommendations; see mix.js)
 const Mix = await import("./mix.js?v=" + Date.now());
+// what each person has been into lately, as themes (log-odds over TMDB keywords; see topics.js)
+const Topics = await import("./topics.js?v=" + Date.now());
 
 const SUPABASE_URL = "https://ahqnlsefgledacliljxa.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFocW5sc2VmZ2xlZGFjbGlsanhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwNzY0MTYsImV4cCI6MjExMjY1MjQxNn0.EmxVbK_VHBy_PK-_KAIBdwOSchAlSGobbYfCQdOI7f0";
@@ -356,8 +358,20 @@ function neverVeto(uid, t) {
   return false;
 }
 // stated preferences nudge the predicted fit
+// a person's own topic chips: { topic: "more" | "less" }
+function chipsOf(uid) {
+  const out = {};
+  for (const [k, r] of Object.entries(S.prefs.get(uid) || {})) if (k.startsWith("topic:")) { const v = Array.isArray(r.answer) ? r.answer[0] : r.answer; if (v === "more" || v === "less") out[k.slice(6)] = v; }
+  return out;
+}
+// chips nudge, never filter: at most +0.2 for "more", −0.25 for "less" (taste ratings sit in about ±0.6)
+function chipAdjust(uid, t) {
+  let up = 0, down = 0;
+  for (const [topic, v] of Object.entries(chipsOf(uid))) if (Topics.hasTopic(t, topic)) v === "more" ? (up += 0.1) : (down += 0.15);
+  return Math.min(0.2, up) - Math.min(0.25, down);
+}
 function prefAdjust(uid, t) {
-  let a = 0; const gs = t.genres || [];
+  let a = chipAdjust(uid, t); const gs = t.genres || [];
   const love = ans(uid, "genres") || [];
   a += 0.15 * Math.min(2, love.filter((g) => gs.includes(g) || (GENRE_ALIAS[g] || []).some((x) => gs.includes(x))).length);
   const langs = ans(uid, "langs");
@@ -409,6 +423,14 @@ function swipeOf(uid, id) {
   return uid === S.user.id ? S.swipes.get(id) : (S.others.get(id) || []).find((o) => o.user_id === uid);
 }
 const tasteCache = new Map();
+// learned topics per person, recomputed only when the swipe count changes
+const topicCache = new Map();
+function learnedOf(uid) {
+  const sw = swipesOf(uid), key = sw.length + ":" + S.titles.size;
+  const hit = topicCache.get(uid); if (hit?.key === key) return hit.list;
+  const list = Topics.learnTopics(sw, (id) => S.titles.get(id), [...S.titles.values()]);
+  topicCache.set(uid, { key, list }); return list;
+}
 function tasteOf(uid) {
   if (tasteCache.has(uid)) return tasteCache.get(uid);
   const acc = {}, n = {};
@@ -677,6 +699,7 @@ function extraHTML(t) {
   const cast = (t.cast_names || []).length ? `With ${esc(t.cast_names.slice(0, 4).join(", "))}` : "";
   if (by || cast) out.push(`<div class="credits">🎬 ${[by, cast].filter(Boolean).join(" · ")}</div>`);
   const aff = likedBy(t); if (aff) out.push(`<div class="credits">${esc(aff)}</div>`);
+  const from = topicLabels(t); if (from.length) out.push(`<div class="credits">🏷️ From: ${esc(from.join(", "))}</div>`);
   return out.join("");
 }
 
@@ -1027,7 +1050,7 @@ async function decide(t, status) {
   S.deck.shift(); S.session.sinceQ++; S.session.swipes++;
   saveSnap(); // the saved cards drop this one straight away, whatever shows next (question card, empty screen, loading)
   maybeQuestion(); renderDeck();
-  if (S.session.swipes % 50 === 0) maybeLearn();
+  if (S.session.swipes % 20 === 0) maybeLearn();
   if (S.deck.length < 5) refill();
   if (t.season && status === "no") { const g = JSON.parse(store.get("seasonGone") || "{}"); g[t.seasonKey] = 1; store.set("seasonGone", JSON.stringify(g)); u.seasonKey = t.seasonKey; return; }
   u.saving = saveSwipe(t, status, null);
@@ -1302,7 +1325,7 @@ async function doSearch() {
   $("search-results").innerHTML = `<div class="muted small">Searching…</div>`;
   try {
     const { results, people = [] } = await fn({ action: "search", query: q, media_type: S.media });
-    const ppl = people.length ? `<div class="muted small">People</div><div class="people-row">${people.map((p) => `<button class="person" data-person="${p.id}" data-name="${esc(p.name)}">${p.profile_path ? `<img src="${poster(p.profile_path, "w92")}" alt="">` : "<i></i>"}${esc(p.name)}</button>`).join("")}</div>` : "";
+    const ppl = people.length ? `<div class="muted small">People</div><div class="people-row">${people.map((p) => `<button class="person-pill" data-person="${p.id}" data-name="${esc(p.name)}">${p.profile_path ? `<img src="${poster(p.profile_path, "w92")}" alt="">` : "<i></i>"}${esc(p.name)}</button>`).join("")}</div>` : "";
     $("search-results").innerHTML = ppl + (results.length ? (ppl ? `<div class="muted small">Titles</div>` : "") + resultRows(results) : !ppl ? `<div class="muted small">No results.</div>` : "");
     bindResults();
     $("search-results").querySelectorAll("[data-person]").forEach((b) => b.onclick = () => personTitles(b.dataset.person, b.dataset.name));
@@ -1874,24 +1897,70 @@ function editPrefs() {
     closeSheet(); renderPeople(); toast("Saved"); loadDeck();
   };
 }
+// ---------- What we've learned: topics per person (Instagram "Your Algorithm" pattern: a one-line summary, then chips you can tune) ----------
+// which of the room's topics a card belongs to (anyone's "more" chips first, then learned ones); at most two
+function topicLabels(t) {
+  const mine = S.members.flatMap((m) => Object.entries(chipsOf(m.id)).filter(([, v]) => v === "more").map(([k]) => k));
+  const learned = S.members.flatMap((m) => learnedOf(m.id).slice(0, 6).map((x) => x.topic));
+  return [...new Set([...mine, ...learned])].filter((k) => Topics.hasTopic(t, k)).slice(0, 2);
+}
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+function summaryText() {
+  const tops = S.members.map((m) => ({ m, list: learnedOf(m.id).map((x) => x.topic) })).filter((p) => p.list.length);
+  if (!tops.length) return "";
+  const first = (m) => String(m.name || "").split(" ")[0];
+  // shared = in everyone's top list
+  const shared = tops.length > 1 ? tops[0].list.filter((k) => tops.every((p) => p.list.includes(k))).slice(0, 3) : [];
+  const lines = [];
+  if (tops.length === 1) lines.push(`Lately ${tops[0].m.id === S.user.id ? "you've" : first(tops[0].m) + " has"} been into ${Topics.listText(tops[0].list.slice(0, 3))}.`);
+  else {
+    if (shared.length) lines.push(`Lately you've ${tops.length === 2 ? "both" : "all"} been into ${Topics.listText(shared)}.`);
+    for (const p of tops) { const own = p.list.filter((k) => !shared.includes(k)).slice(0, 3); if (own.length) lines.push(`${first(p.m)} leans toward ${Topics.listText(own)}.`); }
+  }
+  return lines.join(" ");
+}
 function renderLearned() {
   const r = S.room; if (!r || !$("learned")) return;
-  $("learned").textContent = r.learned_summary || "Swipe a bit and a summary of your room's taste appears here.";
-  $("learned-when").textContent = r.learned_at ? `Updated ${Math.max(0, Math.round(daysAgo(r.learned_at)))} day(s) ago · refreshes every ~20 swipes` : "";
+  const sum = summaryText();
+  $("learned").innerHTML = (sum ? `<div class="learned-sum">${esc(sum)}</div>` : `<div class="muted small">Swipe a bit and what you've each been into shows up here.</div>`)
+    + S.members.map((m) => {
+      const me = m.id === S.user.id, chips = chipsOf(m.id), learned = learnedOf(m.id).map((x) => x.topic);
+      const all = [...new Set([...Object.keys(chips).filter((k) => chips[k] === "more"), ...learned, ...Object.keys(chips).filter((k) => chips[k] === "less")])];
+      if (!all.length && !me) return "";
+      return `<div class="topic-person"><b>${esc(m.name)}${me ? " (you)" : ""}</b><div class="topic-chips">${all.map((k) => {
+        const v = chips[k] || "";
+        return `<button class="tchip ${v}" ${me ? `data-topic="${esc(k)}"` : "disabled"}>${v === "more" ? "↑ " : v === "less" ? "↓ " : ""}${esc(cap(k))}</button>`;
+      }).join("")}${me ? `<button class="tchip add" id="topic-add">＋ Add</button>` : ""}</div></div>`;
+    }).join("")
+    + `<div class="muted small">Tap your own topics: once for more, twice for less, again to reset. It's a gentle nudge — you'll still get surprises.</div>`;
+  $("learned").querySelectorAll("[data-topic]").forEach((b) => b.onclick = () => {
+    const k = b.dataset.topic, v = chipsOf(S.user.id)[k];
+    setChip(k, v === "more" ? "less" : v === "less" ? null : "more");
+  });
+  const add = $("topic-add"); if (add) add.onclick = () => {
+    openSheet(`<h3>Add a topic</h3><div class="muted small">Something you'd like a bit more of — a theme, a genre, a vibe. e.g. heist, time travel, cricket</div>
+      <input id="topic-new" class="input" maxlength="28" placeholder="Topic"><button class="btn btn-red" id="topic-save">Add</button>`);
+    $("topic-new").focus();
+    $("topic-save").onclick = () => { const k = Topics.topicName($("topic-new").value); if (k.length >= 3) setChip(k, "more"); closeSheet(); };
+  };
+  $("learned-when").textContent = "Updates as you swipe";
 }
-let learning = false;
-async function maybeLearn(force) {
-  if (learning || !S.room) return;
+async function setChip(topic, v) {
+  await savePref("topic:" + topic, { answer: v ? [v] : null, answered_at: v ? new Date().toISOString() : null });
+  topicCache.clear(); renderLearned(); loadDeck();
+}
+// keep the room's one-line summary on the server too: Usher, "decide for us" and custom-mood picks read it as a soft hint
+async function maybeLearn() {
+  if (!S.room) return;
   const total = S.swipes.size + [...S.others.values()].reduce((a, x) => a + x.length, 0);
-  if (!force && (total < 10 || total - (S.room.learned_swipes || 0) < 100)) return; // the summary is refreshed every 100 swipes
-  learning = true; if (force) $("learned").textContent = "Thinking…";
-  try {
-    const r = await fn({ action: "learn", room_id: S.room.id });
-    if (r.summary) { S.room.learned_summary = r.summary; S.room.learned_at = r.learned_at; S.room.learned_swipes = total; }
-  } catch (e) { if (force) toast("Couldn't refresh: " + e.message); }
-  learning = false; renderLearned();
+  renderLearned();
+  if (total - (S.room.learned_swipes || 0) < 20 && S.room.learned_summary) return; // saved at most every 20 swipes
+  const plain = summaryText();
+  if (!plain || plain === S.room.learned_summary) return;
+  const learned_at = new Date().toISOString();
+  const { error } = await sb.from("rooms").update({ learned_summary: plain, learned_at, learned_swipes: total }).eq("id", S.room.id);
+  if (!error) Object.assign(S.room, { learned_summary: plain, learned_at, learned_swipes: total });
 }
-$("btn-learn").onclick = () => maybeLearn(true);
 
 // ---------- push notifications (service worker + web push) ----------
 function b64ToBytes(b64) { // standard VAPID key conversion (base64url → Uint8Array)
