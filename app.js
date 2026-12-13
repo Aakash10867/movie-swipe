@@ -1648,7 +1648,7 @@ async function onRemoteSwipe(p) {
   tasteCache.clear();
   const before = t && groupTier(t)?.tier;
   const a = (S.others.get(s.title_id) || []).filter((o) => o.user_id !== s.user_id); a.push(s); S.others.set(s.title_id, a);
-  tasteCache.clear(); updateWaiting();
+  tasteCache.clear();
   // someone marked a match as watched (or rated it): a review, not a new match — no pop-up
   if (t && s.status === "watched" && MATCHED.has(before)) { if (s.liked != null) revealRatings(t); else setTimeout(pendingRatings, 1500); if (!$("tab-matches").classList.contains("hidden")) renderMatches(); return updateBadge(); }
   if (t) checkPop(t, true);
@@ -1674,13 +1674,6 @@ function updateBadge() {
   const n = fresh(x.perfect), quiet = fresh(x.good) + fresh(x.maybe) + (S.reviews?.length || 0);
   const b = $("match-badge");
   b.textContent = n || ""; b.classList.toggle("dot", !n && quiet > 0); b.classList.toggle("hidden", !n && !quiet);
-  updateWaiting();
-}
-// ⏳ waiting on you: someone else has voted (whatever they voted) and you haven't
-function updateWaiting() {
-  let n = 0;
-  for (const [id, arr] of S.others) if (!S.swipes.has(id) && arr.some((o) => o.user_id !== S.user.id) && S.titles.get(id)?.media_type === S.media) n++;
-  const b = $("wait-badge"); b.textContent = n; b.classList.toggle("hidden", !n);
 }
 const MARK = { perfect: "💞", good: "👍", maybe: "🤔", rewatch: "🔁" };
 function tile(t, tag, opt = {}) {
