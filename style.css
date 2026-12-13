@@ -95,6 +95,10 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .stamp.want { left: 24px; color: var(--green); border-color: var(--green); }
 .stamp.no { right: 24px; color: var(--red); border-color: var(--red); transform: rotate(12deg); }
 .stamp.seen { left: 50%; top: auto; bottom: 45%; transform: translateX(-50%); color: var(--blue); border-color: var(--blue); }
+.stamp.seen small { display: block; font-size: 12px; letter-spacing: 3px; text-align: center; opacity: .85; }
+.stamp.seen span { display: block; white-space: nowrap; }
+.stamp.seen[data-v="liked"] { color: var(--green); border-color: var(--green); }
+.stamp.seen[data-v="nope"] { color: var(--red); border-color: var(--red); }
 .stamp.maybe { left: 50%; top: 30%; transform: translateX(-50%); color: var(--yellow); border-color: var(--yellow); }
 .empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--muted); gap: 14px; padding: 24px; }
 .spinner { width: 36px; height: 36px; border: 4px solid #333; border-top-color: var(--pink); border-radius: 50%; animation: spin 1s linear infinite; }
@@ -352,3 +356,20 @@ textarea.input { resize: vertical; line-height: 1.4; font-size: 14px; }
 .tchip.more { background: var(--text); color: #000; border-color: var(--text); }
 .tchip.less { color: var(--muted); text-decoration: line-through; opacity: .7; }
 .tchip.add { background: transparent; border-style: dashed; color: var(--muted); }
+
+/* "seen it" bar: appears only while a card is dragged up (Android home screen: drag an app up and its drop
+   targets appear). The drag's angle picks the target — ↖ not for me · ↑ meh · ↗ liked it — so the thumb never
+   has to reach the corners; the bar just shows which one you're on. */
+.seenbar { position: absolute; z-index: 5; top: 0; left: 0; right: 0; display: flex; justify-content: space-between; gap: 6px;
+  padding: 0 4px; pointer-events: none; opacity: 0; transform: translateY(-6px); transition: opacity .15s, transform .15s; }
+.seenbar span { flex: 1; text-align: center; font-size: 11px; font-weight: 800; letter-spacing: 1.2px; padding: 7px 4px; border-radius: 999px;
+  border: 1.5px solid; background: rgba(14,14,16,.7); opacity: .45; transition: opacity .12s, transform .12s, background .12s; }
+.seenbar .sb-nope { color: var(--red); border-color: var(--red); }
+.seenbar .sb-meh { color: var(--blue); border-color: var(--blue); }
+.seenbar .sb-liked { color: var(--green); border-color: var(--green); }
+.deck-wrap[data-seen] .seenbar { opacity: 1; transform: none; }
+.deck-wrap[data-seen] .e-seen { opacity: 0 !important; }
+.deck-wrap[data-seen="nope"] .sb-nope, .deck-wrap[data-seen="meh"] .sb-meh, .deck-wrap[data-seen="liked"] .sb-liked { opacity: 1; transform: scale(1.08); }
+.deck-wrap[data-seen="nope"] .sb-nope { background: var(--red); color: #fff; }
+.deck-wrap[data-seen="meh"] .sb-meh { background: var(--blue); color: #000; }
+.deck-wrap[data-seen="liked"] .sb-liked { background: var(--green); color: #000; }

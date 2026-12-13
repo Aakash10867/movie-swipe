@@ -3,6 +3,8 @@ const { createClient } = window.supabase;
 const Mix = await import("./mix.js?v=" + Date.now());
 // what each person has been into lately, as themes (log-odds over TMDB keywords; see topics.js)
 const Topics = await import("./topics.js?v=" + Date.now());
+// swipe directions + the three-way "seen it" split (see gesture.js)
+const G = await import("./gesture.js?v=" + Date.now());
 
 const SUPABASE_URL = "https://ahqnlsefgledacliljxa.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFocW5sc2VmZ2xlZGFjbGlsanhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwNzY0MTYsImV4cCI6MjExMjY1MjQxNn0.EmxVbK_VHBy_PK-_KAIBdwOSchAlSGobbYfCQdOI7f0";
@@ -714,7 +716,7 @@ function cardHTML(t) {
     : t.back ? ["", "↺ Back again"] : t.source === "calibration" ? ["", "🎯 Calibration"] : t.source === "new" ? ["", "🆕 New"] : t.source === "nearby" ? ["", "🧭 Near your likes"]
     : t.source === "throwback" ? ["", "🎞️ Throwback"] : t.wildcard || t.source === "explore" || t.source === "different" ? ["", "🃏 Wildcard"] : null;
   return `<div class="shade"></div>
-    <div class="stamp want">WANT</div><div class="stamp no">NOPE</div><div class="stamp seen">SEEN IT</div><div class="stamp maybe">MAYBE</div>
+    <div class="stamp want">WANT</div><div class="stamp no">NOPE</div><div class="stamp seen"><small>SEEN</small><span>MEH</span></div><div class="stamp maybe">MAYBE</div>
     <div class="info">
       ${tag ? `<div class="kind ${tag[0]}">${tag[1]}</div>` : ""}
       <div class="t">${esc(t.title)}</div>
@@ -924,36 +926,46 @@ function drag(el, t) {
     if (!down) return; dx = e.clientX - sx; dy = e.clientY - sy;
     if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
     el.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx / 18}deg)`;
-    const dir = dirOf(dx, dy, 0);
+    const dir = dirOf(dx, dy, 0), v = G.seenVerdict(dx, dy);
     for (const [k, s] of Object.entries(stamps)) if (s) s.style.opacity = k === dir ? Math.min(1, Math.max(Math.abs(dx), Math.abs(dy)) / 110) : 0;
-    legendDir(dirOf(dx, dy, 25));
+    if (v) setSeenStamp(stamps.up, v);
+    legendDir(dirOf(dx, dy, 25), G.seenVerdict(dx, dy, 25));
   });
   const end = () => {
     if (!down) return; down = false;
     if (!moved) { el.classList.toggle("open"); return; }
-    const dir = dirOf(dx, dy, 100);
+    const dir = dirOf(dx, dy, 100), v = G.seenVerdict(dx, dy, 100);
     legendDir(null);
-    if (dir) return fling(el, dir, t);
+    if (dir) return fling(el, dir, t, v);
     el.style.transition = "transform .25s"; el.style.transform = ""; Object.values(stamps).forEach((s) => s && (s.style.opacity = 0));
   };
   el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
 }
-function dirOf(dx, dy, th) {
-  if (Math.abs(dx) >= Math.abs(dy)) return dx > th ? "right" : dx < -th ? "left" : null;
-  return dy < -th ? "up" : dy > th ? "down" : null;
+const dirOf = G.dirOf;
+// the SEEN stamp's verdict line, coloured like the bar target it matches
+const SEEN_TXT = { liked: "LIKED IT", meh: "MEH", nope: "NOT FOR ME" };
+function setSeenStamp(st, v) {
+  if (!st || st.dataset.v === v) return;
+  st.dataset.v = v; st.querySelector("span").textContent = SEEN_TXT[v];
+  if (navigator.vibrate) navigator.vibrate(8); // a tick each time the verdict changes (Android only; iPhone has the colours)
 }
 const DIR_ACT = { right: "want", left: "no", up: "watched", down: "maybe" };
 const ACT_DIR = { want: "right", no: "left", watched: "up", maybe: "down" };
 
-function fling(el, dir, t) {
+function fling(el, dir, t, verdict = "meh") {
   if (el) el.dataset.flung = 1;
-  const x = { right: 600, left: -600, up: 0, down: 0 }[dir], y = { up: -900, down: 900, right: 60, left: 60 }[dir];
+  const x = { right: 600, left: -600, up: { liked: 260, nope: -260, meh: 0 }[verdict] ?? 0, down: 0 }[dir], y = { up: -900, down: 900, right: 60, left: 60 }[dir];
+  if (dir === "up") setSeenStamp(el.querySelector(".stamp.seen"), verdict);
   el.style.transition = "transform .3s ease-out"; el.style.transform = `translate(${x}px, ${y}px) rotate(${x / 20}deg)`;
   const st = el.querySelector(`.stamp.${{ right: "want", left: "no", up: "seen", down: "maybe" }[dir]}`); if (st) st.style.opacity = 1;
-  setTimeout(() => decide(t, DIR_ACT[dir]), 220);
+  setTimeout(() => decide(t, DIR_ACT[dir], dir === "up" ? G.VERDICT_LIKED[verdict] ?? null : null), 220);
 }
 
-function legendDir(dir) { const w = $("deck-wrap"); if (dir) w.dataset.dir = dir; else delete w.dataset.dir; }
+// while dragging up, the "seen it" bar at the top lights the verdict the drag is heading for
+function legendDir(dir, verdict) {
+  const w = $("deck-wrap"); if (dir) w.dataset.dir = dir; else delete w.dataset.dir;
+  if (dir === "up" && verdict) w.dataset.seen = verdict; else delete w.dataset.seen;
+}
 // the legend only means something on a normal title card (not question cards, loading or empty)
 function syncLegend() {
   const top = $("deck").querySelector(".card:not(.back):not(.skeleton)"), w = $("deck-wrap");
@@ -992,7 +1004,6 @@ async function undoSwipe() {
   if (!u || u.media !== S.media) { S.lastSwipe = null; return; }
   S.lastSwipe = null; u.undone = true;
   const t = u.t, id = t.id;
-  if (u.status === "watched") $("sheet").classList.add("hidden"); // the "did you like it?" sheet
   S.deck = S.deck.filter((x) => x.id !== id); S.deck.unshift(t);
   S.session.swipes = Math.max(0, S.session.swipes - 1); S.session.sinceQ = Math.max(0, S.session.sinceQ - 1);
   renderDeck();
@@ -1025,7 +1036,7 @@ function coach(el) {
   const key = "coached-" + S.user.id; if (store.get(key)) return;
   store.set(key, "1");
   const w = $("deck-wrap"), tip = document.createElement("div"); tip.className = "coach";
-  tip.innerHTML = `<b>Swipe any of 4 ways</b>→ want · ← nope · ↑ seen it · ↓ maybe<br><span class="muted small">Tap the card for more. Changed your mind? Undo appears below.</span><br><button class="btn btn-red sm">Got it</button>`;
+  tip.innerHTML = `<b>Swipe any of 4 ways</b>→ want · ← nope · ↑ seen it · ↓ maybe<br><span class="small">Seen it? Lean ↗ liked it · ↑ meh · ↖ not for me</span><br><span class="muted small">Tap the card for more. Changed your mind? Undo appears below.</span><br><button class="btn btn-red sm">Got it</button>`;
   w.appendChild(tip);
   const timers = [], stop = () => { timers.forEach(clearTimeout); legendDir(null); tip.remove(); };
   tip.querySelector("button").onclick = stop; el.addEventListener("pointerdown", stop, { once: true });
@@ -1041,7 +1052,7 @@ function coach(el) {
   }, 700 + i * 1100)));
 }
 
-async function decide(t, status) {
+async function decide(t, status, liked = null) {
   if (t.qcard) { S.qTop = null; S.deck.shift(); renderDeck(); return t.qcard === "taste" ? null : skipQuestion(t.qcard); }
   S.coachStop?.(); S.coachStop = null;
   store.set("legendSwipes-" + S.user.id, String(+(store.get("legendSwipes-" + S.user.id) || 0) + 1));
@@ -1053,10 +1064,7 @@ async function decide(t, status) {
   if (S.session.swipes % 20 === 0) maybeLearn();
   if (S.deck.length < 5) refill();
   if (t.season && status === "no") { const g = JSON.parse(store.get("seasonGone") || "{}"); g[t.seasonKey] = 1; store.set("seasonGone", JSON.stringify(g)); u.seasonKey = t.seasonKey; return; }
-  u.saving = saveSwipe(t, status, null);
-  await u.saving;
-  if (u.undone) return; // undone while it was saving
-  if (status === "watched") askLiked(t);
+  u.saving = saveSwipe(t, status, status === "watched" ? liked : null); // the verdict comes with the swipe: no follow-up question
 }
 
 // how long until a swiped title comes back, by answer and how many times it's been given (days; null = never)
@@ -1084,7 +1092,7 @@ async function saveSwipe(t, status, liked, opts = {}) {
     await sb.from("room_watched").upsert({ room_id: S.room.id, title_id: t.id, marked_by: S.user.id }, { onConflict: "room_id,title_id", ignoreDuplicates: true });
     notify("rate", "🍿 Watched it?", `${nameOf(S.user.id)} marked ${t.title} as watched. Did you watch it together?`);
   } else if (status === "watched" && MATCHED.has(before)) { /* a rating on a film we watched: no alert */ }
-  // a "seen it" waits for the 👍/👎 answer (or Skip) before deciding
+  // a liked "seen it" can make a match; meh / not for me can't on their own
   else if (status === "want" || status === "maybe" || (status === "watched" && liked === true)) checkPop(t);
   updateBadge();
   if (status === "watched" && liked != null) revealRatings(t);
@@ -1203,7 +1211,6 @@ async function onRemoteSwipe(p) {
   tasteCache.clear(); updateWaiting();
   // someone marked a match as watched (or rated it): a review, not a new match — no pop-up
   if (t && s.status === "watched" && MATCHED.has(before)) { if (s.liked != null) revealRatings(t); else setTimeout(pendingRatings, 1500); if (!$("tab-matches").classList.contains("hidden")) renderMatches(); return updateBadge(); }
-  if (t && s.status === "watched" && s.liked == null) { setTimeout(() => { tasteCache.clear(); checkPop(t, true); updateBadge(); }, 20000); return updateBadge(); }
   if (t) checkPop(t, true);
   updateBadge();
 }
