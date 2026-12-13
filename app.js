@@ -298,7 +298,29 @@ async function loadSwipes() {
     else { const a = S.others.get(s.title_id) || []; a.push(s); S.others.set(s.title_id, a); }
   }
   for (const [id, s] of S.localSwipes) { const db = S.swipes.get(id); if (!db || db.updated_at < s.updated_at) S.swipes.set(id, s); }
+  // swipes made on this phone that the server never got (app closed right after, or offline): count them and send again
+  const box = outbox(), resend = [];
+  for (const [id, s] of Object.entries(box)) {
+    const db = S.swipes.get(id);
+    if (db && new Date(db.updated_at) >= new Date(s.updated_at)) { delete box[id]; continue; } // server already has it (or newer)
+    S.swipes.set(id, s); S.localSwipes.set(id, s); resend.push(s);
+  }
+  saveOutbox(box);
+  for (const s of resend) sendSwipe(s);
   updateBadge();
+}
+// ---------- swipe outbox (like a chat app's unsent messages): a swipe is kept on the phone until the server confirms it ----------
+const outbox = () => { try { return JSON.parse(store.get("outbox-" + S.user?.id) || "{}"); } catch { return {}; } };
+const saveOutbox = (box) => store.set("outbox-" + S.user?.id, Object.keys(box).length ? JSON.stringify(box) : null);
+// back online: send whatever is still waiting
+addEventListener("online", () => { if (S.user && !S.previewUser) for (const s of Object.values(outbox())) sendSwipe(s); });
+async function sendSwipe(s) {
+  const { titles, ...row } = s;
+  const { error } = await sb.from("swipes").upsert(row);
+  if (error) return error;
+  const box = outbox();
+  if (box[row.title_id]?.updated_at === row.updated_at) { delete box[row.title_id]; saveOutbox(box); }
+  return null;
 }
 
 // ---------- preference question cards ----------
@@ -507,7 +529,7 @@ async function loadDeck(opt = {}) {
   // keep what's on screen where it is: on first open the cached top card, and on a background refill
   // the card being read plus the one peeking behind it (a fresh shuffle would otherwise bury them)
   const front = S.deck.filter((t) => !t.qcard);
-  if (S.loading && front[0]) S.pinFront = [front[0].id];
+  if (S.loading && front[0]) S.pinFront = front.slice(0, 2).map((t) => t.id); // cached cards on screen stay put; fresh ones go behind
   else if (opt.keepFront && S.deckView === "cards" && !S.moodLoading) S.pinFront = front.slice(0, 2).map((t) => t.id);
   const { data } = await sb.from("room_deck").select(`reason, source, added_at, mood_tag, titles!inner(${TCOLS})`).eq("room_id", S.room.id)
     .eq("titles.media_type", S.media).order("added_at", { ascending: false }).limit(300);
@@ -792,6 +814,7 @@ document.querySelectorAll(".act[data-act]").forEach((b) => b.onclick = () => {
 async function decide(t, status) {
   if (t.qcard) { S.qTop = null; S.deck.shift(); renderDeck(); return t.qcard === "taste" ? null : skipQuestion(t.qcard); }
   S.deck.shift(); S.session.sinceQ++; S.session.swipes++;
+  saveSnap(); // the saved cards drop this one straight away, whatever shows next (question card, empty screen, loading)
   maybeQuestion(); renderDeck();
   if (S.session.swipes % 50 === 0) maybeLearn();
   if (S.deck.length < 5) refill();
@@ -815,8 +838,9 @@ async function saveSwipe(t, status, liked, opts = {}) {
   const rounds = ratingOnly ? (prev.rounds || 1) : prev && prev.status === status ? (prev.rounds || 1) + 1 : 1;
   const row = { user_id: S.user.id, title_id: t.id, status, liked, rounds, resurface_at: resurfaceAt(status, liked, rounds), updated_at: new Date().toISOString() };
   S.swipes.set(t.id, { ...row, titles: t }); S.titles.set(t.id, t); S.localSwipes.set(t.id, { ...row, titles: t });
-  const { error } = await sb.from("swipes").upsert(row);
-  if (error) toast("Save failed: " + error.message);
+  const box = outbox(); box[t.id] = { ...row, titles: t }; saveOutbox(box); // on the phone first, so a closed app or no signal can't lose it
+  const error = await sendSwipe({ ...row, titles: t });
+  if (error) toast(navigator.onLine === false ? "Offline: your swipe is saved and will be sent later" : "Save failed, will retry: " + error.message);
   tasteCache.clear();
   // marking a match as watched = "we watched it": no pop-up, everyone else gets asked (politely) to review
   if (status === "watched" && !opts.review && (opts.together || MATCHED.has(before)) && prev?.status !== "watched") {
@@ -2263,21 +2287,24 @@ async function showTonight(r) {
 // ---------- instant open: show the last screen from this phone straight away, then refresh it ----------
 // (stale-while-revalidate, like Instagram/Tinder: cached cards first, fresh data a moment later)
 function saveSnap() {
-  if (S.previewUser || !S.user || !S.room) return;
+  if (!S.user || !S.room) return;
   try {
     store.set("snap", JSON.stringify({ uid: S.user.id, room: S.room, media: S.media, ts: Date.now(),
       members: S.members.map(({ id, name, avatar }) => ({ id, name, avatar })), customMoods: S.customMoods || [],
-      deck: S.deck.filter((t) => !t.qcard).slice(0, 10) }));
+      deck: S.deck.filter((t) => !t.qcard && (t.back || !S.swipes.has(t.id))).slice(0, 10) }));
   } catch { /* storage full: skip */ }
 }
 (function instantPaint() {
   let snap; try { snap = JSON.parse(store.get("snap") || "null"); } catch { return; }
   if (!snap?.uid || !snap.room || !snap.deck?.length || Date.now() - snap.ts > 7 * 864e5) return;
   if (params.get("room") && params.get("room") !== snap.room.id) return;
+  let sent = {}; try { sent = JSON.parse(store.get("outbox-" + snap.uid) || "{}"); } catch {}
+  const deck = snap.deck.filter((t) => !sent[t.id]); // a swipe the server hasn't confirmed still counts
+  if (!deck.length) return;
   S.user = { id: snap.uid }; S.previewUser = true; S.snapRoom = snap.room; S.room = snap.room;
   S.members = snap.members; S.media = snap.media; S.customMoods = snap.customMoods;
   document.querySelectorAll("#media-seg button").forEach((b) => b.classList.toggle("on", b.dataset.media === S.media));
-  S.deck = snap.deck; for (const t of S.deck) S.titles.set(t.id, t);
+  S.deck = deck; for (const t of S.deck) S.titles.set(t.id, t);
   $("room-title").textContent = snap.room.name;
   renderMoodChips(); show("main"); renderDeck();
 })();
