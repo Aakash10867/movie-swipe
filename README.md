@@ -9,7 +9,9 @@ Swipe films and series together, see what you both want, and get AI picks that l
 
 Swipe: → want · ← not interested · ↑ watched (then 👍/👎) · ↓ maybe (labels sit on the card edges; arrow keys work on a computer). Tap a card for the full summary. Undo appears for 8 s after each swipe; Usher is the 🎤 in the header.
 
-Secrets on the edge function: `TMDB_TOKEN`, `GEMINI_API_KEY` (optional `GEMINI_MODEL`).
+Room icon: the header shows only the room's icon; tap it for the room sheet (switch rooms, settings), tap the big icon to change it — Emoji, **Ours** (the room's own cut-out stickers, photos and GIFs; ＋ adds, long-press removes), Stickers (Noto animated emoji + GIPHY search). Background removal runs on the phone (@imgly/background-removal).
+
+Secrets on the edge function: `TMDB_TOKEN`, `GEMINI_API_KEY` (optional `GEMINI_MODEL`); `extras` optionally takes `GIPHY_KEY` for sticker search.
 
 ## Android app
 GitHub Actions builds a Trusted Web Activity APK on every change under `android/` and publishes it to the

@@ -1,5 +1,5 @@
 // Room icons — the small tile that stands for a room in the header, the room sheet and the room list.
-// A room's icon is rooms.icon: { type: "emoji" | "photo" | "sticker", v, still?, by, at } or null.
+// A room's icon is rooms.icon: { type: "emoji" | "photo" | "cutout" | "gif" | "sticker", v, still?, char?, by, at } or null.
 // null gets a default that never changes for that room: an emoji and a colour picked by hashing the room id
 // (the way Slack and Google give every workspace/account a stable colour before you choose one).
 
@@ -37,7 +37,9 @@ export const notoUrl = (code) => `https://fonts.gstatic.com/s/e/notoemoji/latest
 export function resolve(room) {
   const ic = room?.icon, bg = tileColor(room?.id || "");
   if (ic?.type === "emoji" && ic.v) return { kind: "emoji", v: ic.v, bg };
-  if ((ic?.type === "photo" || ic?.type === "sticker") && /^(https:\/\/|blob:)/.test(ic.v || "")) return { kind: "img", v: ic.v, still: ic.still || "", sticker: ic.type === "sticker", bg };
+  // photo: opaque square · cutout: transparent still (sits on the tile colour) · gif: animated as-is · sticker: plays once, then still
+  if (["photo", "cutout", "gif", "sticker"].includes(ic?.type) && /^(https:\/\/|blob:)/.test(ic.v || ""))
+    return { kind: "img", v: ic.v, still: ic.still || "", sticker: ic.type === "sticker", clear: ic.type !== "photo", bg };
   return { kind: "emoji", v: defaultEmoji(room?.id || ""), bg };
 }
 
@@ -54,3 +56,12 @@ export function ago(iso, now = Date.now()) {
 
 // the ▾ hint beside the header icon: full for the first 15 opens, fades out by 20, then gone for good
 export const hintOpacity = (opens) => (opens < 15 ? 1 : opens < 20 ? (20 - opens) / 5 : 0);
+
+// tight box around the visible (non-transparent) pixels of RGBA data — used to trim a cut-out before centring it
+export function alphaBox(data, w, h, min = 12) {
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (data[(y * w + x) * 4 + 3] > min) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}

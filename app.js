@@ -295,7 +295,7 @@ function paintIcon(el, room, animate = false, force = false) {
   if (el._key === key && !force) return;
   el._key = key; clearTimeout(el._t);
   const r = RI.resolve(room);
-  el.style.setProperty("--tile", r.kind === "img" && !r.sticker ? "var(--panel2)" : r.bg);
+  el.style.setProperty("--tile", r.kind === "img" && !r.clear ? "var(--panel2)" : r.bg);
   const letter = `<span class="ri-l">${esc(RI.initial(room.name))}</span>`;
   const img = (src) => `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer" draggable="false">`;
   const char = room.icon?.char ? `<span>${esc(room.icon.char)}</span>` : letter;
@@ -407,10 +407,10 @@ function openIconPicker() {
   const r = S.room; if (!r) return;
   ipCleanup();
   IP.draft = r.icon ? { ...r.icon } : null;
-  IP.tab = r.icon?.type === "photo" ? "photo" : r.icon?.type === "sticker" ? "sticker" : "emoji";
+  IP.tab = ["photo", "cutout", "gif"].includes(r.icon?.type) ? "ours" : r.icon?.type === "sticker" ? "sticker" : "emoji";
   openSheet(`<h3 style="text-align:center;margin:0">Room icon</h3>
     <div class="ip-prev"><span class="ri ri-xl" id="ip-big"></span><div class="hdr"><span class="ri" id="ip-small"></span><small>in the header</small></div></div>
-    <div class="ip-tabs" id="ip-tabs"><button data-t="emoji">😀 Emoji</button><button data-t="photo">🖼️ Photo</button><button data-t="sticker">✨ Stickers</button><button data-t="dice" title="Surprise me" aria-label="Surprise me" style="flex:.45">🎲</button></div>
+    <div class="ip-tabs" id="ip-tabs"><button data-t="emoji">😀 Emoji</button><button data-t="ours">💛 Ours</button><button data-t="sticker">✨ Stickers</button><button data-t="dice" title="Surprise me" aria-label="Surprise me" style="flex:.45">🎲</button></div>
     <div class="ip-pane" id="ip-pane"></div>
     <button class="btn btn-red" id="ip-save">Save</button>
     <button class="btn btn-ghost" id="ip-cancel" style="margin:0">Cancel</button>`);
@@ -439,9 +439,8 @@ async function ipTab(t) {
     if (IP.tab !== "emoji") return;
     pane.innerHTML = `<emoji-picker class="dark"></emoji-picker>`;
     pane.querySelector("emoji-picker").addEventListener("emoji-click", (e) => { IP.draft = { type: "emoji", v: e.detail.unicode }; ipPreview(true); });
-  } else if (t === "photo") {
-    pane.innerHTML = `<label class="ip-drop"><b>🖼️</b><span>Pick a photo</span><span class="small">Then pinch and drag to frame it</span><input type="file" accept="image/*" hidden id="ip-file"></label>`;
-    $("ip-file").onchange = (e) => e.target.files[0] && ipCrop(e.target.files[0]);
+  } else if (t === "ours") {
+    ipOurs();
   } else {
     pane.innerHTML = `<div class="rs-label" style="margin-top:0">Animated emoji</div>
       <div class="ip-grid" id="ip-noto">${RI.NOTO.map((c) => `<button data-code="${c}" aria-label="${RI.notoChar(c)}"><img loading="lazy" src="${RI.notoUrl(c)}" alt=""></button>`).join("")}</div>
@@ -478,18 +477,148 @@ async function ipGiphy(q) {
     $("ip-pane").querySelectorAll(".ip-grid button").forEach((x) => x.classList.toggle("on", x === b)); ipPreview(true);
   });
 }
+// ---- "Ours": the room's own collection (Slack custom emoji / Discord server stickers). ＋ adds; long-press removes. ----
+// Each item is uploaded the moment it's added, so it's there for everyone in the room next time.
+let bgP;
+// background removal runs on the phone (@imgly/background-removal, ONNX in WebAssembly); the model downloads once, then is cached
+const loadBgRemoval = () => (bgP ||= import("https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm").catch((e) => { bgP = null; throw e; }));
+const blobExt = (b) => ({ "image/webp": "webp", "image/jpeg": "jpg", "image/gif": "gif" }[b.type] || "png");
+const toBlob = (c) => new Promise((ok) => c.toBlob((b) => b && b.type === "image/webp" ? ok(b) : c.toBlob(ok, "image/png"), "image/webp", 0.88));
+async function addToOurs(blob, kind) {
+  const r = S.room;
+  const path = `${r.id}/ours/${Date.now()}.${blobExt(blob)}`;
+  const { error } = await sb.storage.from("room-icons").upload(path, blob, { contentType: blob.type, cacheControl: "31536000" });
+  if (error) throw error;
+  const url = sb.storage.from("room-icons").getPublicUrl(path).data.publicUrl;
+  const { data, error: e2 } = await sb.from("room_stickers").insert({ room_id: r.id, url, kind }).select().single();
+  if (e2) throw e2;
+  return data;
+}
+const oursType = (kind) => (kind === "photo" ? "photo" : kind === "gif" ? "gif" : "cutout");
+function pickOurs(row) { IP.draft = { type: oursType(row.kind), v: row.url, ours_id: row.id }; ipPreview(true); }
+async function ipOurs() {
+  const pane = $("ip-pane");
+  pane.innerHTML = `<div class="ip-grid" id="ip-ours"><label class="ip-add" title="Add your own"><b>＋</b><span>Add</span><input type="file" accept="image/*" hidden id="ip-file"></label>${"<i></i>".repeat(5)}</div>
+    <div class="muted small" style="margin-top:10px">Your own cut-out stickers, photos and GIFs — everyone in the room can use them. Long-press one to remove it.</div>`;
+  $("ip-file").onchange = (e) => e.target.files[0] && ipAdd(e.target.files[0]);
+  const { data } = await sb.from("room_stickers").select("*").eq("room_id", S.room.id).order("created_at", { ascending: false });
+  if (IP.tab !== "ours" || !$("ip-ours")) return;
+  IP.ours = data || [];
+  const grid = $("ip-ours");
+  grid.querySelectorAll("i").forEach((x) => x.remove());
+  for (const row of IP.ours) grid.appendChild(oursTile(row));
+  if (!RM.matches) anim(grid.querySelectorAll("button"), { opacity: [0, 1], scale: [0.9, 1] }, { ...SPRING_OPEN, step: 0.02 });
+}
+function oursTile(row) {
+  const b = document.createElement("button");
+  b.className = "ours" + (row.kind === "photo" ? " photo" : "");
+  b.style.setProperty("--tile", RI.tileColor(S.room.id));
+  b.innerHTML = `<img loading="lazy" src="${esc(row.url)}" alt="" draggable="false"><span class="x" role="button" aria-label="Remove">✕</span>`;
+  b.classList.toggle("on", IP.draft?.ours_id === row.id);
+  b.querySelector("img").onerror = () => b.remove(); // file gone: drop the tile
+  let hold;
+  // long-press (Slack/WhatsApp): reveal ✕ on that tile instead of picking it
+  b.onpointerdown = () => { hold = setTimeout(() => { hold = "fired"; $("ip-pane").querySelectorAll(".del").forEach((x) => x.classList.remove("del")); b.classList.add("del"); if (navigator.vibrate) navigator.vibrate(15); }, 480); };
+  b.onpointerup = b.onpointerleave = b.onpointercancel = () => { if (hold !== "fired") clearTimeout(hold); };
+  b.oncontextmenu = (e) => e.preventDefault();
+  b.onclick = async (e) => {
+    if (hold === "fired") { hold = null; return; }
+    if (e.target.classList.contains("x")) return removeOurs(row, b);
+    if (b.classList.contains("del")) return b.classList.remove("del");
+    $("ip-pane").querySelectorAll(".ip-grid button").forEach((x) => x.classList.toggle("on", x === b));
+    pickOurs(row);
+  };
+  return b;
+}
+async function removeOurs(row, tile) {
+  const { error } = await sb.from("room_stickers").delete().eq("id", row.id);
+  if (error) return toast("Couldn't remove it: " + error.message);
+  const m = String(row.url).match(/\/room-icons\/(.+)$/);
+  // keep the file if it's the room's current icon, so the header doesn't break
+  if (m && S.room.icon?.v !== row.url) sb.storage.from("room-icons").remove([decodeURIComponent(m[1])]).catch(() => {});
+  if (IP.draft?.ours_id === row.id) { IP.draft = S.room.icon ? { ...S.room.icon } : null; ipPreview(); }
+  await anim(tile, { scale: [1, 0.6], opacity: [1, 0] }, { duration: 0.15 });
+  tile.remove();
+}
+// ＋ → GIFs go in as they are (cropping would freeze them); other images: choose sticker (cut out) or square photo
+async function ipAdd(file) {
+  const pane = $("ip-pane");
+  if (file.type === "image/gif") {
+    if (file.size > 3 * 1048576) return toast("That GIF is over 3 MB — try a smaller one", 3500);
+    return ipUpload(file, "gif");
+  }
+  if (IP.srcUrl) URL.revokeObjectURL(IP.srcUrl);
+  const src = IP.srcUrl = URL.createObjectURL(file);
+  pane.innerHTML = `<div class="ip-choose"><img src="${src}" alt=""></div>
+    <div class="ip-opts">
+      <button class="btn btn-dark" id="ip-cut"><b>✂️ Sticker</b><span>Cut out the background</span></button>
+      <button class="btn btn-dark" id="ip-sq"><b>🖼️ Photo</b><span>Square, you frame it</span></button>
+    </div>
+    <button class="btn btn-ghost" id="ip-back" style="margin:4px 0 0">Back</button>`;
+  if (!RM.matches) anim(pane.children, { opacity: [0, 1], y: [8, 0] }, { ...SPRING_OPEN, step: 0.05 });
+  $("ip-back").onclick = () => ipTab("ours");
+  $("ip-sq").onclick = () => ipCrop(file);
+  $("ip-cut").onclick = () => ipCutout(file);
+}
+async function ipUpload(blob, kind) {
+  const pane = $("ip-pane");
+  const prev = URL.createObjectURL(blob);
+  pane.innerHTML = `<div class="ip-choose busy"><img src="${prev}" alt=""><div class="ip-prog"><i style="width:60%"></i></div><span class="ip-step">Adding to Ours…</span></div>`;
+  try {
+    const row = await addToOurs(blob, kind);
+    URL.revokeObjectURL(prev);
+    IP.draft = { type: oursType(kind), v: row.url, ours_id: row.id };
+    await ipTab("ours"); ipPreview(true);
+  } catch (e) { toast("Couldn't add it: " + (e.message || e), 4000); ipTab("ours"); }
+}
+// ✂️: remove the background, trim to the visible subject, centre it on a transparent square with a little air around it
+async function ipCutout(file) {
+  const pane = $("ip-pane");
+  pane.innerHTML = `<div class="ip-choose busy"><img src="${IP.srcUrl}" alt=""><div class="ip-prog"><i id="ip-bar"></i></div><span class="ip-step" id="ip-step">Getting the cut-out tool ready…</span></div>`;
+  const bar = (f) => { const el = $("ip-bar"); if (el) el.style.width = Math.round(f * 100) + "%"; };
+  try {
+    const BG = await loadBgRemoval();
+    const seen = {};
+    const cut = await BG.removeBackground(file, {
+      model: "isnet_quint8", output: { format: "image/png" },
+      progress: (key, cur, total) => {
+        seen[key] = total ? cur / total : 0;
+        const vals = Object.values(seen); bar(0.85 * vals.reduce((a, b) => a + b, 0) / vals.length);
+        if ($("ip-step")) $("ip-step").textContent = String(key).startsWith("fetch") ? "Getting the cut-out tool ready… (first time only)" : "Cutting out…";
+      },
+    });
+    if ($("ip-step")) $("ip-step").textContent = "Cutting out…"; bar(0.9);
+    const img = await createImageBitmap(cut);
+    const c0 = Object.assign(document.createElement("canvas"), { width: img.width, height: img.height });
+    const x0 = c0.getContext("2d", { willReadFrequently: true }); x0.drawImage(img, 0, 0);
+    const box = RI.alphaBox(x0.getImageData(0, 0, img.width, img.height).data, img.width, img.height);
+    if (!box) throw new Error("couldn't find anything to cut out");
+    const N = 320, pad = 0.08 * N, s = (N - 2 * pad) / Math.max(box.w, box.h);
+    const c = Object.assign(document.createElement("canvas"), { width: N, height: N });
+    const x = c.getContext("2d"); x.imageSmoothingQuality = "high";
+    x.drawImage(c0, box.x, box.y, box.w, box.h, (N - box.w * s) / 2, (N - box.h * s) / 2, box.w * s, box.h * s);
+    bar(1);
+    await ipUpload(await toBlob(c), "cutout");
+  } catch (e) {
+    console.warn(e);
+    pane.innerHTML = `<div class="muted small" style="padding:12px 0">Couldn't cut that one out${/find anything/.test(e.message) ? " — no clear subject in it" : ""}. You can still use it as a square photo.</div>
+      <button class="btn btn-dark" id="ip-sq">🖼️ Use as photo</button><button class="btn btn-ghost" id="ip-back" style="margin:4px 0 0">Back</button>`;
+    $("ip-sq").onclick = () => ipCrop(file); $("ip-back").onclick = () => ipTab("ours");
+  }
+}
 // photo: a fixed square crop box; you move and pinch-zoom the photo under it. The preview updates as you let go.
 async function ipCrop(file) {
   const pane = $("ip-pane");
   pane.innerHTML = `<div class="ip-grid">${"<i></i>".repeat(4)}</div>`;
   let Cropper; try { Cropper = await loadCropper(); } catch (e) { pane.innerHTML = `<div class="muted small">Sorry — ${esc(e.message)}.</div>`; return; }
-  if (IP.tab !== "photo") return;
+  if (IP.tab !== "ours") return;
   try { IP.cropper?.destroy(); } catch {} IP.cropper = null;
   if (IP.srcUrl) URL.revokeObjectURL(IP.srcUrl);
   const src = IP.srcUrl = URL.createObjectURL(file); // kept until the picker closes: Cropper re-reads it
   pane.innerHTML = `<div class="ip-crop"><img id="ip-img" alt=""></div>
-    <label class="btn btn-dark sm" style="display:block;text-align:center;margin-top:8px">Choose another photo<input type="file" accept="image/*" hidden id="ip-file"></label>`;
-  $("ip-file").onchange = (e) => e.target.files[0] && ipCrop(e.target.files[0]);
+    <div class="row" style="margin-top:8px"><button class="btn btn-ghost sm" id="ip-back" style="margin:0;width:auto;flex:1">Back</button><button class="btn btn-dark sm" id="ip-addsq" style="flex:2">Add to Ours</button></div>`;
+  $("ip-back").onclick = () => ipTab("ours");
+  $("ip-addsq").onclick = () => { const b = IP.draft?.blob; if (b) ipUpload(b, "photo"); };
   const imgEl = $("ip-img");
   let t;
   const update = () => { clearTimeout(t); t = setTimeout(() => {
@@ -515,27 +644,18 @@ async function ipSave() {
   const d = IP.draft, r = S.room;
   if (!d || !r) { ipCleanup(); return closeSheet(); }
   const btn = $("ip-save"); btn.disabled = true; btn.textContent = "Saving…"; $("ip-big").classList.add("busy");
-  const old = r.icon;
   try {
     const ic = { type: d.type, v: d.v };
     if (d.still) ic.still = d.still;
     if (d.char) ic.char = d.char;
-    if (d.blob) {
-      const ext = d.blob.type === "image/webp" ? "webp" : d.blob.type === "image/jpeg" ? "jpg" : "png";
-      const path = `${r.id}/${Date.now()}.${ext}`;
-      const { error } = await sb.storage.from("room-icons").upload(path, d.blob, { contentType: d.blob.type, cacheControl: "31536000" });
-      if (error) throw error;
-      ic.v = sb.storage.from("room-icons").getPublicUrl(path).data.publicUrl;
-    }
+    if (d.blob) ic.v = (await addToOurs(d.blob, "photo")).url; // a crop not yet added: Save adds it to Ours too
+    if (d.ours_id) sb.from("room_stickers").update({ used_at: new Date().toISOString() }).eq("id", d.ours_id).then(() => {});
     ic.by = S.user.id; ic.at = new Date().toISOString();
     const { error } = await sb.from("rooms").update({ icon: ic }).eq("id", r.id);
     if (error) throw error;
     r.icon = ic;
     const i = S.rooms.findIndex((x) => x.id === r.id); if (i >= 0) S.rooms[i].icon = ic;
     nightChan?.send({ type: "broadcast", event: "room-icon", payload: { from: S.user.id, icon: ic } });
-    // the old uploaded photo is no longer used anywhere: tidy it away (best effort)
-    const m = old?.type === "photo" && String(old.v).match(/\/room-icons\/(.+)$/);
-    if (m) sb.storage.from("room-icons").remove([decodeURIComponent(m[1])]).catch(() => {});
     ipCleanup(); closeSheet();
     if (navigator.vibrate) navigator.vibrate([12, 40, 18]);
     renderRoomIcons(true); renderRoomList(); saveSnap();

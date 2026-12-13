@@ -279,3 +279,5 @@ alter table public.match_queue enable row level security; -- service role only
 -- room icons (migration room_icons): rooms.icon jsonb {type: emoji|photo|sticker, v, still?, char?, by, at}; null = default
 -- emoji + colour hashed from the room id (roomicon.js). Uploaded photos live in the public 'room-icons' bucket at
 -- <room id>/<time>.webp; any member of that room can add, replace or remove them. Sticker search: extras "stickers" (GIPHY_KEY).
+-- "Ours" (migration room_stickers): public.room_stickers {room_id, url, kind cutout|photo|gif, added_by, used_at}; members
+-- read/add/remove; trigger keeps the 50 most recently used/added per room. Files at room-icons/<room id>/ours/<time>.<ext> (GIF ok, 3 MB).
