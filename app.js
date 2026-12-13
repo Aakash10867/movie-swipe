@@ -880,8 +880,17 @@ function fling(el, dir, t) {
 function legendDir(dir) { const w = $("deck-wrap"); if (dir) w.dataset.dir = dir; else delete w.dataset.dir; }
 // the legend only means something on a normal title card (not question cards, loading or empty)
 function syncLegend() {
-  const top = $("deck").querySelector(".card:not(.back):not(.skeleton)");
-  $("deck-wrap").classList.toggle("no-legend", !top || top.classList.contains("qcard"));
+  const top = $("deck").querySelector(".card:not(.back):not(.skeleton)"), w = $("deck-wrap");
+  w.classList.toggle("no-legend", !top || top.classList.contains("qcard"));
+  // full (quiet) for the first 15 swipes, fading to nothing by 20; the dragged-toward label still shows after that
+  const n = +(store.get("legendSwipes-" + S.user?.id) || 0), o = n < 15 ? 0.45 : n < 20 ? 0.45 * (20 - n) / 5 : 0;
+  w.style.setProperty("--o", o.toFixed(2));
+}
+function replayTips() {
+  store.set("coached-" + S.user.id, null); store.set("legendSwipes-" + S.user.id, "0");
+  showTab("swipe"); syncLegend();
+  const el = $("deck").querySelector(".card:not(.back):not(.skeleton):not(.qcard)");
+  if (el) coach(el); else toast("Tips will show on the next card");
 }
 // arrow keys on a computer stand in for the old buttons; Ctrl/Cmd+Z undoes
 document.addEventListener("keydown", (e) => {
@@ -901,6 +910,7 @@ function offerUndo() {
   clearTimeout(undoT); undoT = setTimeout(() => { b.classList.add("hidden"); S.lastSwipe = null; }, 8000);
 }
 $("btn-undo").onclick = () => undoSwipe();
+$("btn-replay-tips").onclick = () => replayTips();
 async function undoSwipe() {
   const u = S.lastSwipe; clearTimeout(undoT); $("btn-undo").classList.add("hidden");
   if (!u || u.media !== S.media) { S.lastSwipe = null; return; }
@@ -958,6 +968,7 @@ function coach(el) {
 async function decide(t, status) {
   if (t.qcard) { S.qTop = null; S.deck.shift(); renderDeck(); return t.qcard === "taste" ? null : skipQuestion(t.qcard); }
   S.coachStop?.(); S.coachStop = null;
+  store.set("legendSwipes-" + S.user.id, String(+(store.get("legendSwipes-" + S.user.id) || 0) + 1));
   const u = S.lastSwipe = { t, status, dir: ACT_DIR[status], media: S.media, prev: S.swipes.get(t.id), local: S.localSwipes.get(t.id) };
   offerUndo();
   S.deck.shift(); S.session.sinceQ++; S.session.swipes++;
