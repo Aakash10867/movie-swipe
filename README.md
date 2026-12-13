@@ -12,7 +12,7 @@ Swipe: → want · ← not interested · ↑ watched (then 👍/👎) · ↓ may
 
 Room icon: the header shows only the room's icon; tap it for the room sheet (switch rooms, settings), tap the big icon to change it — Emoji, **Ours** (the room's own cut-out stickers, photos and GIFs; ＋ adds, long-press removes), Stickers (Noto animated emoji + GIPHY search). Background removal runs on the phone (@imgly/background-removal).
 
-Secrets on the edge function: `TMDB_TOKEN`, `GEMINI_API_KEY` (optional `GEMINI_MODEL`); `extras` optionally takes `GIPHY_KEY` for sticker search.
+Secrets on the edge function: `TMDB_TOKEN`, `GEMINI_API_KEY` plus optional `GEMINI_API_KEY_2`…`GEMINI_API_KEY_5` (each from a different Google Cloud project — every Gemini call rotates through them and moves to the next key on a 429; see `supabase/functions/_shared/gemini.ts`), optional `GEMINI_MODEL`; `extras` optionally takes `GIPHY_KEY` for sticker search.
 
 ## Android app
 GitHub Actions builds a Trusted Web Activity APK on every change under `android/` and publishes it to the

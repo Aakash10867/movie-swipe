@@ -1,9 +1,10 @@
 // Movie Swipe "deck" function: AI recommendations + TMDB lookups.
-// Secrets: TMDB_TOKEN (read access token or v3 key), GEMINI_API_KEY, optional GEMINI_MODEL.
+// Secrets: TMDB_TOKEN (read access token or v3 key), GEMINI_API_KEY (+ optional GEMINI_API_KEY_2..5), optional GEMINI_MODEL.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import * as Mix from "./mix.js";
 import { castOf, certOf, isMature, keywordsOf, partsOf, seasonsOf, type Part } from "./meta.ts";
 import { betaSample, embed, fingerprintText, kmeans, mmrPick, parseVec, sampleIslands, scoreAll, unit } from "./rank.ts";
+import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -17,7 +18,7 @@ const URL_ = Deno.env.get("SUPABASE_URL")!;
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
 const TMDB = Deno.env.get("TMDB_TOKEN") ?? "";
-const GEMINI = Deno.env.get("GEMINI_API_KEY") ?? "";
+const GEMINI = GEMINI_KEYS[0] ?? ""; // any configured key; gfetch picks the actual one per call
 
 async function tmdb(path: string, params: Record<string, string | number | undefined> = {}) {
   const u = new URL("https://api.themoviedb.org/3" + path);
@@ -120,7 +121,7 @@ async function availableModels(): Promise<string[]> {
     const ids: string[] = [];
     let page = "";
     do {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
+      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
       const d = await r.json();
       for (const m of d.models ?? []) if ((m.supportedGenerationMethods ?? []).includes("generateContent")) ids.push(String(m.name).replace("models/", ""));
       page = d.nextPageToken ?? "";
@@ -154,7 +155,7 @@ async function gemini(prompt: string, task: "picks" | "summary" = "picks"): Prom
   for (const m of models) {
     if ((cooldown.get(m) ?? 0) > Date.now()) { errors.push(`${m}: cooling down`); continue; }
     const gemma = m.startsWith("gemma");
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
+    const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

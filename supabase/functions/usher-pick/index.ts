@@ -4,13 +4,14 @@
 //
 // Models (owner, Dec 13 2026): not the best ones, the ones that get the job done — fast, cheap flash-lite first, a bigger
 // flash only as a fallback. Exact ids are found in Google's model list at runtime; a model over its limit is skipped for a bit.
-// Secrets: GEMINI_API_KEY, TMDB_TOKEN (both shared with deck), optional USHER_PICK_MODEL to force one.
+// Secrets: GEMINI_API_KEY (+ optional _2..5), TMDB_TOKEN (all shared with deck), optional USHER_PICK_MODEL to force one.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 const TMDB = Deno.env.get("TMDB_TOKEN") ?? "";
-const GEMINI = Deno.env.get("GEMINI_API_KEY") ?? "";
+const GEMINI = GEMINI_KEYS[0] ?? ""; // any configured key; gfetch picks the actual one per call
 
 async function tmdb(path: string, params: Record<string, string | number | undefined> = {}) {
   const u = new URL("https://api.themoviedb.org/3" + path);
@@ -36,7 +37,7 @@ const cooldown = new Map<string, number>();
 async function models(): Promise<string[]> {
   if (!modelIds || Date.now() - listedAt > 6 * 3600e3) {
     try {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}`);
+      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}`);
       const all: string[] = ((await r.json()).models ?? []).filter((m: any) => (m.supportedGenerationMethods ?? []).includes("generateContent"))
         .map((m: any) => String(m.name).replace("models/", "")).filter((i: string) => !/tts|image|live|audio|embedding|native|robotics|computer/i.test(i));
       const out: string[] = [];
@@ -63,7 +64,7 @@ async function ask(prompt: string): Promise<{ out: any; model: string }> {
     if ((cooldown.get(m) ?? 0) > Date.now()) continue;
     const gemma = m.startsWith("gemma");
     try {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
+      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(9000),
         body: JSON.stringify({ contents: [{ parts: [{ text: prompt + (gemma ? "\nReply with the JSON only." : "") }] }],
           generationConfig: { temperature: 0.8, ...(gemma ? {} : { responseMimeType: "application/json" }) } }),

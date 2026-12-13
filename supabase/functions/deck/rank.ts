@@ -1,8 +1,9 @@
+import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
 // Ranking helpers for the deck function: Gemini embeddings, taste islands (k-means), Thompson sampling, one ranker, MMR.
 // Ideas borrowed: two-stage gather-then-rank (YouTube, Netflix), taste islands (Pinterest PinnerSage),
 // equal voice per person (Spotify Blend), learning from no's (Stitch Fix), explore/exploit with Thompson sampling.
 
-const GEMINI = Deno.env.get("GEMINI_API_KEY") ?? "";
+const GEMINI = GEMINI_KEYS[0] ?? ""; // any configured key; gfetch picks the actual one per call
 
 // ---------- embeddings (same model + fingerprint text as the extras function, so vectors are comparable) ----------
 let embedModel: string | null = null;
@@ -12,7 +13,7 @@ async function pickEmbedModel() {
   try {
     let page = "";
     do {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
+      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
       const d = await r.json();
       for (const m of d.models ?? []) if ((m.supportedGenerationMethods ?? []).includes("embedContent")) ids.push(String(m.name).replace("models/", ""));
       page = d.nextPageToken ?? "";
@@ -41,7 +42,7 @@ export async function embed(texts: string[]): Promise<(number[] | null)[]> {
   for (let i = 0; i < texts.length; i += 100) {
     const chunk = texts.slice(i, i + 100);
     try {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:batchEmbedContents?key=${GEMINI}`, {
+      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:batchEmbedContents?key=${GEMINI}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ requests: chunk.map((text) => ({ model: `models/${model}`, content: { parts: [{ text }] }, taskType: "SEMANTIC_SIMILARITY", outputDimensionality: 768 })) }),
       });

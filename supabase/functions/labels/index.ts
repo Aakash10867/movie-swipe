@@ -5,8 +5,9 @@
 //                                               re-check its old refill labels, and set the similarity band for later titles
 //   label_new      { room_id, force_cat? }      deck rows not yet checked: match them against the room's categories.
 //                                               force_cat = the category a refill was for (its picks are always checked against it)
-// Secrets: GEMINI_API_KEY, optional GEMINI_MODEL.
+// Secrets: GEMINI_API_KEY (+ optional GEMINI_API_KEY_2..5), optional GEMINI_MODEL.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -17,7 +18,7 @@ const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: 
 const URL_ = Deno.env.get("SUPABASE_URL")!;
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
-const GEMINI = Deno.env.get("GEMINI_API_KEY") ?? "";
+const GEMINI = GEMINI_KEYS[0] ?? ""; // any configured key; gfetch picks the actual one per call
 
 // ---------- Gemini: cheap "gets the job done" models first (yes/no checks are easy work); skip one that hit its limit ----------
 const ORDER = [/^gemini-3\.5-flash-lite/, /^gemini-3\.1-flash-lite/, /^gemini-2\.5-flash-lite/, /^gemini-3-flash/, /^gemini-3\.6-flash/, /^gemma-4-31b/];
@@ -30,7 +31,7 @@ async function models(): Promise<string[]> {
       const ids: string[] = [];
       let page = "";
       do {
-        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
+        const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
         const d = await r.json();
         for (const m of d.models ?? []) if ((m.supportedGenerationMethods ?? []).includes("generateContent")) ids.push(String(m.name).replace("models/", ""));
         page = d.nextPageToken ?? "";
@@ -58,7 +59,7 @@ async function gemini(prompt: string, temp = 0.1): Promise<any> {
   for (const m of await models()) {
     if ((cooldown.get(m) ?? 0) > Date.now()) continue;
     const gemma = m.startsWith("gemma");
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
+    const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt + (gemma ? "\nReply with the JSON only." : "") }] }],
@@ -86,7 +87,7 @@ async function pickEmbedModel() {
   try {
     let page = "";
     do {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
+      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
       const d = await r.json();
       for (const m of d.models ?? []) if ((m.supportedGenerationMethods ?? []).includes("embedContent")) ids.push(String(m.name).replace("models/", ""));
       page = d.nextPageToken ?? "";
@@ -99,7 +100,7 @@ async function pickEmbedModel() {
 const unit = (v: number[]) => { const n = Math.hypot(...v) || 1; return v.map((x) => x / n); };
 async function embedOne(text: string): Promise<number[] | null> {
   const model = await pickEmbedModel();
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:batchEmbedContents?key=${GEMINI}`, {
+  const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:batchEmbedContents?key=${GEMINI}`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ requests: [{ model: `models/${model}`, content: { parts: [{ text }] }, taskType: "SEMANTIC_SIMILARITY", outputDimensionality: 768 }] }),
   });

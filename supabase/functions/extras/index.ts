@@ -11,6 +11,7 @@
 // The VAPID key pair is generated here the first time and kept in public.server_keys (RLS, service role only).
 import { createClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
+import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -22,7 +23,7 @@ const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: 
 const URL_ = Deno.env.get("SUPABASE_URL")!;
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
-const GEMINI = Deno.env.get("GEMINI_API_KEY") ?? "";
+const GEMINI = GEMINI_KEYS[0] ?? ""; // any configured key; gfetch picks the actual one per call
 const admin = createClient(URL_, SERVICE, { auth: { persistSession: false } });
 
 // ---------- push ----------
@@ -64,7 +65,7 @@ async function pickEmbedModel() {
   try {
     let page = "";
     do {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
+      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}${page ? "&pageToken=" + page : ""}`);
       const d = await r.json();
       for (const m of d.models ?? []) if ((m.supportedGenerationMethods ?? []).includes("embedContent")) ids.push(String(m.name).replace("models/", ""));
       page = d.nextPageToken ?? "";
@@ -214,7 +215,7 @@ Deno.serve(async (req) => {
       const need = (rows ?? []).map((r: any) => r.titles);
       if (!need.length) return json({ embedded: 0 });
       const model = await pickEmbedModel();
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:batchEmbedContents?key=${GEMINI}`, {
+      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:batchEmbedContents?key=${GEMINI}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ requests: need.map((t: any) => ({ model: `models/${model}`, content: { parts: [{ text: fingerprintText(t) }] }, taskType: "SEMANTIC_SIMILARITY", outputDimensionality: 768 })) }),
       });
@@ -257,7 +258,7 @@ Deno.serve(async (req) => {
         ...(profs ?? []).filter((p: any) => p.note).map((p: any) => `${first(p.id)} says: ${p.note}`),
         "Prefer titles everyone wants, that fit the mood, and that are well rated. Avoid anything someone is lukewarm about when there is a clearer favourite.",
       ].filter(Boolean).join("\n");
-      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/decisions", {
+      const r = await gfetch("https://generativelanguage.googleapis.com/v1beta/decisions", {
         method: "POST", headers: { "x-goog-api-key": GEMINI, "Content-Type": "application/json" },
         body: JSON.stringify({ model: "gemini-decision-1", input, questions: { tonight: { type: "choice", instructions: "Which title should this group watch tonight?", criteria } } }),
       });

@@ -2,12 +2,13 @@
 // login, the token and the socket happen behind it; without the file it waits for the socket and has the model say the intro
 // live (several seconds of nothing). This makes the file once with Gemini's TTS in the same voice, stores it in the public
 // "usher" bucket, and afterwards just says it exists. The bytes are WAV (browsers decode by content, not by name).
-// Secrets: GEMINI_API_KEY. Called by the app when the Usher panel opens (fire and forget).
+// Secrets: GEMINI_API_KEY (+ optional GEMINI_API_KEY_2..5, see _shared/gemini.ts). Called by the app when the Usher panel opens (fire and forget).
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
-const GEMINI = Deno.env.get("GEMINI_API_KEY") ?? "";
+const GEMINI = GEMINI_KEYS[0] ?? ""; // any configured key; gfetch picks the actual one per call
 const VOICES = ["Kore", "Orus", "Zephyr", "Autonoe", "Umbriel", "Erinome", "Laomedeia", "Schedar", "Achird", "Sadachbia"];
 // Only the words to be spoken go to TTS. The old prompts put the delivery note in front ("Say warmly and casually, in an Indian
 // English accent ...: Hi, I'm Usher!") and the model sometimes READ THAT NOTE ALOUD, so the intro opened with the instruction
@@ -31,7 +32,7 @@ function wav(pcm: Uint8Array, rate = 24000) {
 }
 async function ttsModels(): Promise<string[]> {
   try {
-    const d = await (await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}`)).json();
+    const d = await (await gfetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}`)).json();
     const ids = (d.models ?? []).map((m: any) => String(m.name).replace("models/", "")).filter((i: string) => /tts/i.test(i));
     return ids.sort((a: string, b: string) => Number(/pro/.test(a)) - Number(/pro/.test(b)) || b.localeCompare(a));   // flash before pro, newest first
   } catch { return ["gemini-2.5-flash-preview-tts"]; }
@@ -48,7 +49,7 @@ Deno.serve(async (req) => {
     if ((have ?? []).some((f: any) => f.name === name)) return json({ ok: true, cached: true, name });
     let last = "";
     for (const m of await ttsModels()) {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
+      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ contents: [{ parts: [{ text: WORDS[lang] }] }],
           generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } }),
