@@ -1009,9 +1009,18 @@ async function loadDeck(opt = {}) {
   S.labels = new Map(); for (const r of lab || []) (S.labels.get(r.title_id) || S.labels.set(r.title_id, new Set()).get(r.title_id)).add(r.category_id);
   if (S.moodBypass && S.mood !== "any" && (data || []).filter((d) => !S.swipes.has(d.titles.id) && fitsMood(d.titles, S.mood)).length >= 4) S.moodBypass = false; // the category's cards have arrived
   const now = Date.now();
-  const asked = JSON.parse(store.get("bothMaybe") || "{}");
-  const bothMaybe = (id) => { const s = S.swipes.get(id), t = S.titles.get(id); return s?.status === "maybe" && !asked[id] && daysAgo(s.updated_at) >= 1 && t && groupTier(t)?.tier === "maybe"; };
-  const due = (id) => { const s = S.swipes.get(id); return s && ((s.resurface_at && new Date(s.resurface_at).getTime() <= now) || bothMaybe(id)); };
+  // titles the room already matched stay in the Matches tab: the 60/90-day ladder never brings them back to swipe.
+  // The one exception is a title everyone said maybe to: it may be asked again once ever (rounds is kept on the
+  // server, so a second phone can't ask twice), a week after your maybe, and no more than one a day per person.
+  const tierOf = (id) => { const t = S.titles.get(id) || S.swipes.get(id)?.titles; return t ? groupTier(t)?.tier : null; };
+  const allMaybe = (id) => S.members.length > 1 && S.members.every((m) => swipeOf(m.id, id)?.status === "maybe");
+  const isToday = (ts) => new Date(ts).toDateString() === new Date().toDateString();
+  const askedToday = [...S.swipes.values()].some((s) => s.status === "maybe" && (s.rounds || 1) >= 2 && isToday(s.updated_at) && allMaybe(s.title_id));
+  const reask = askedToday ? null : [...S.swipes.values()]
+    .filter((s) => s.status === "maybe" && (s.rounds || 1) === 1 && daysAgo(s.updated_at) >= 7 && s.titles?.media_type === S.media && allMaybe(s.title_id) && tierOf(s.title_id) === "maybe")
+    .sort((a, b) => new Date(a.updated_at) - new Date(b.updated_at))[0]?.title_id ?? null;
+  const bothMaybe = (id) => id === reask;
+  const due = (id) => { const s = S.swipes.get(id); return s && ((s.resurface_at && new Date(s.resurface_at).getTime() <= now && !["perfect", "good", "maybe", "rewatch"].includes(tierOf(id))) || bothMaybe(id)); };
   const shown0 = JSON.parse(store.get("shown-" + S.user.id) || "{}");
   // a show you rated comes back once when a new season starts (left swipe just dismisses it, your 👍 stays)
   const gone = JSON.parse(store.get("seasonGone") || "{}");
@@ -1517,7 +1526,6 @@ function resurfaceAt(status, liked, rounds) {
 async function saveSwipe(t, status, liked, opts = {}) {
   const prev = S.swipes.get(t.id);
   const before = groupTier(t)?.tier;
-  if (t.back?.both) { const a = JSON.parse(store.get("bothMaybe") || "{}"); a[t.id] = 1; store.set("bothMaybe", JSON.stringify(a)); }
   // adding a 👍/👎 right after "seen it" is the same decision, not a new round
   const ratingOnly = prev && prev.status === "watched" && status === "watched" && prev.liked == null && liked != null && daysAgo(prev.updated_at) < 1;
   const rounds = ratingOnly ? (prev.rounds || 1) : prev && prev.status === status ? (prev.rounds || 1) + 1 : 1;
