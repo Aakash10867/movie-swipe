@@ -502,3 +502,29 @@ emoji-picker { width: 100%; height: 320px; --background: var(--panel); --border-
 .u-wall .wt-ag { position: absolute; top: 5px; right: 5px; font-size: 12px; line-height: 1; padding: 3px 5px; border-radius: 999px;
   background: rgba(0, 0, 0, .55); color: #ffd24a; }
 .u-wall .wt-ag:empty { display: none; }
+
+/* "More like this" deck: takes the swipe area (chips and the main deck wait underneath, untouched) */
+#tab-swipe.sim-on #mood-chips, #tab-swipe.sim-on #deck-wrap { display: none; }
+.sim { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.sim-head { display: flex; align-items: center; gap: 10px; padding: 6px 2px 0; }
+.sim-x { flex: none; width: 34px; height: 34px; border-radius: 999px; border: 1px solid #3a3a44; background: var(--panel); color: var(--text); font-size: 15px; line-height: 1; }
+.sim-t { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
+.sim-t b { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sim-n { flex: none; color: var(--muted); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sim-bar { height: 3px; border-radius: 3px; background: var(--panel); margin: 8px 2px 0; overflow: hidden; }
+.sim-bar i { display: block; height: 100%; width: 0; background: var(--pink); border-radius: 3px; transition: width .3s cubic-bezier(.2,.8,.2,1); }
+.sim-wrap { margin-top: 10px; }
+.sim-end b { color: var(--text); font-size: 17px; }
+.card .kind.prev { background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.35); color: #fff; }
+
+/* Info: who made it and who's in it, as a row of faces (IMDb's cast row); tap one for their other titles */
+.card .more .sec-l { margin: 14px 0 6px; }
+.faces { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 4px; touch-action: pan-x pan-y; scrollbar-width: none; }
+.faces::-webkit-scrollbar { display: none; }
+.face { flex: none; width: 74px; background: none; border: 0; padding: 0; color: #fff; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 3px; font-family: inherit; }
+.face img, .face i { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; background: #2a2a31; display: grid; place-items: center; font-style: normal; font-weight: 700; color: var(--muted); border: 1px solid rgba(255,255,255,.12); }
+.face b { font-size: 12px; font-weight: 600; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.face span { font-size: 11px; color: #aaa; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ps-head { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+.ps-head img, .ps-head i { width: 72px; height: 72px; border-radius: 50%; object-fit: cover; background: #2a2a31; display: grid; place-items: center; font-style: normal; font-weight: 700; color: var(--muted); flex: none; }
+.ps-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }

@@ -88,6 +88,16 @@
         <div class="seenbar" aria-hidden="true"><span class="sb-nope">NOT FOR ME</span><span class="sb-meh">MEH</span><span class="sb-liked">LIKED IT</span></div>
         <button id="btn-undo" class="undo-pill hidden" title="Undo last swipe">↶ Undo</button>
       </div>
+      <!-- "More like this": its own deck of titles like one card, finishable; the main deck waits underneath -->
+      <div class="sim hidden" id="sim">
+        <div class="sim-head">
+          <button class="sim-x" id="sim-close" aria-label="Back to your deck">✕</button>
+          <div class="sim-t"><span class="muted small">More like</span><b id="sim-title"></b></div>
+          <div class="sim-n" id="sim-count"></div>
+        </div>
+        <div class="sim-bar"><i id="sim-prog"></i></div>
+        <div class="deck-wrap sim-wrap no-legend"><div class="deck" id="simdeck"></div><button id="sim-undo" class="undo-pill hidden" title="Undo last swipe">↶ Undo</button></div>
+      </div>
     </div>
 
     <div class="tab hidden" id="tab-matches">

@@ -156,6 +156,7 @@ $("btn-new-room").onclick = () => show("setup");
 
 let channel;
 async function openRoom(room) {
+  closeSimilar();
   const switched = !!S.room?.id && S.room.id !== room.id;
   if (S.room?.id !== room.id) S.deck = [];
   S.room = room; store.set("room", room.id);
@@ -1144,7 +1145,7 @@ function extraHTML(t, opt = {}) {
   if (genres.length || cats.length) out.push(`<div class="tagrow">${genres.map((g) => `<span class="gtag">${esc(g)}</span>`).join("")}${cats.map((m) => `<button class="ctag" data-jump="c:${m.id}">🏷 ${esc(m.label)}</button>`).join("")}</div>`);
   const by = (t.directors || []).length ? `${t.media_type === "tv" ? "Created by" : "Directed by"} ${esc(t.directors.join(", "))}` : "";
   const cast = (t.cast_names || []).length ? `With ${esc(t.cast_names.slice(0, 4).join(", "))}` : "";
-  if (by || cast) out.push(`<div class="credits">🎬 ${[by, cast].filter(Boolean).join(" · ")}</div>`);
+  if ((by || cast) && opt.credits !== false) out.push(`<div class="credits">🎬 ${[by, cast].filter(Boolean).join(" · ")}</div>`);
   const aff = likedBy(t); if (aff) out.push(`<div class="credits">${esc(aff)}</div>`);
   const from = topicLabels(t); if (from.length) out.push(`<div class="credits">🏷️ From: ${esc(from.join(", "))}</div>`);
   return out.join("");
@@ -1156,7 +1157,7 @@ function cardHTML(t) {
   const len = t.media_type === "tv" && t.seasons ? `${t.seasons} season${t.seasons > 1 ? "s" : ""}` : t.runtime ? (t.media_type === "movie" ? `${Math.floor(t.runtime / 60)}h ${t.runtime % 60}m` : `${t.runtime}m eps`) : "";
   const cinema = t.source === "theatres" && t.added_at && daysAgo(t.added_at) < 30;
   // one tag at most, most useful first
-  const tag = t.season ? ["gold", `📺 ${t.season}`] : t.back?.both ? ["gold", "🤔 You both said maybe"] : t.today ? ["wait", `✨ Today's 5 · ${t.today}`] : waiting ? ["wait", "⏳ Waiting on you"]
+  const tag = t._prev ? ["prev", `↺ You said ${t._prev}`] : t.season ? ["gold", `📺 ${t.season}`] : t.back?.both ? ["gold", "🤔 You both said maybe"] : t.today ? ["wait", `✨ Today's 5 · ${t.today}`] : waiting ? ["wait", "⏳ Waiting on you"]
     : t.source === "sequel" ? ["", "➡️ Next in the series"] : cinema ? ["", /soon/.test(t.reason || "") ? "🗓️ In cinemas soon" : "🎟️ In cinemas"]
     : t.back ? ["", "↺ Back again"] : t.source === "calibration" ? ["", "🎯 Calibration"] : t.source === "new" ? ["", "🆕 New"] : t.source === "nearby" ? ["", "🧭 Near your likes"]
     : t.source === "throwback" ? ["", "🎞️ Throwback"] : t.wildcard || t.source === "explore" || t.source === "different" ? ["", "🃏 Wildcard"] : null;
@@ -1171,7 +1172,8 @@ function cardHTML(t) {
       <div class="card-acts"><div class="pills"><button class="pill trailer" data-exp="trailer">▶ Trailer</button><button class="pill" data-exp="sim">🔗 More like this</button></div><button class="info-btn" data-exp="info" aria-label="Details">ⓘ</button></div>
     </div>`;
 }
-// ⓘ / "More like this" open the card in place (Tinder-style): full story, why, where to watch, More like this.
+// ⓘ opens the card in place (Tinder-style): full story, why, where to watch, and who made it and who's in it (IMDb-style
+// row of faces; tap one for their other films). "More like this" is its own swipe deck (openSimilar, further down).
 // The opening is a "container transform" like Tinder's ⓘ and App Store cards: the title is the anchor and glides from where
 // it sat to its new spot (FLIP: measure before and after, animate the difference), the blurred backdrop fades in (CSS),
 // and the details rise in one after another. Springs + stagger come from the Motion library (motion.dev); if it can't
@@ -1205,33 +1207,58 @@ function fillDetails(card, t) {
   const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
   if (t.backdrop_path) card.querySelector(".shade").style.setProperty("--bd", `url(${backdrop(t.backdrop_path)})`);
   more.innerHTML = `${t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="why">✨ ${esc(t.reason)}</div>` : ""}
-    ${extraHTML(t)}
+    ${extraHTML(t, { credits: false })}
     ${prov ? `<div class="prov">📺 ${esc(prov)}</div>` : ""}
-    <div class="muted small" style="margin:12px 0 6px">🔗 More like this</div><div class="morelike"><div class="muted small">Loading…</div></div>`;
-  sb.rpc("similar_titles", { tid: t.id, n: 12 }).then(({ data }) => {
-    const row = more.querySelector(".morelike");
-    if (!data?.length) { row.innerHTML = `<div class="muted small">Nothing similar yet.</div>`; return; }
-    for (const x of data) S.titles.set(x.id, x);
-    row.innerHTML = data.map((x) => tile(x)).join("");
-    // posters pop in left to right (only the ones on screen are worth animating)
-    const tiles = [...row.children].slice(0, 6);
-    anim(tiles, RM.matches ? { opacity: [0, 1] } : { opacity: [0, 1], scale: [0.92, 1], y: [8, 0] }, RM.matches ? { duration: 0.15 } : { ...SPRING_OPEN, step: 0.035 });
-  }).catch((err) => { console.error(err); const row = more.querySelector(".morelike"); if (row) row.innerHTML = `<div class="muted small">Couldn't load — tap ✕ and ⓘ to retry.</div>`; more.dataset.done = ""; });
+    <div class="people"><div class="muted small sec-l">🎭 Cast &amp; crew</div><div class="faces"><div class="muted small">Loading…</div></div></div>`;
+  loadCredits(t).then((c) => {
+    const box = more.querySelector(".people"); if (!box) return;
+    box.innerHTML = peopleHTML(t, c) || "";
+    const faces = [...box.querySelectorAll(".face")].slice(0, 5);
+    anim(faces, RM.matches ? { opacity: [0, 1] } : { opacity: [0, 1], scale: [0.9, 1], y: [8, 0] }, RM.matches ? { duration: 0.15 } : { ...SPRING_OPEN, step: 0.035 });
+  }).catch((err) => { console.error(err); const box = more.querySelector(".people"); if (box) box.innerHTML = `<div class="muted small">Couldn't load the cast. Tap ✕ and ⓘ to retry.</div>`; more.dataset.done = ""; });
 }
-function openDetails(card, t, toSimilar) {
+// director/creator, writers and the top cast with photos, from TMDB (one small call per title, kept for the session)
+const creditsCache = new Map();
+function loadCredits(t) {
+  if (!creditsCache.has(t.id)) creditsCache.set(t.id, fn({ action: "credits", tmdb_id: t.tmdb_id, media_type: t.media_type }, "title-info").catch((e) => { creditsCache.delete(t.id); throw e; }));
+  return creditsCache.get(t.id);
+}
+const initials = (n) => String(n || "").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+function faceHTML(p, media) {
+  const role = p.eps ? `${p.role ? p.role + " · " : ""}${p.eps} ep${p.eps > 1 ? "s" : ""}` : p.role;
+  return `<button class="face" data-person="${p.id}" data-name="${esc(p.name)}" data-photo="${esc(p.photo || "")}" data-media="${media}">${p.photo ? `<img loading="lazy" src="${poster(p.photo, "w185")}" alt="">` : `<i>${esc(initials(p.name))}</i>`}<b>${esc(p.name)}</b>${role ? `<span>${esc(role)}</span>` : ""}</button>`;
+}
+function peopleHTML(t, c) {
+  const crew = c?.crew || [], cast = c?.cast || [];
+  if (!crew.length && !cast.length) return "";
+  return (crew.length ? `<div class="muted small sec-l">🎬 ${t.media_type === "tv" ? "Created by" : "Made by"}</div><div class="faces">${crew.map((p) => faceHTML(p, t.media_type)).join("")}</div>` : "")
+    + (cast.length ? `<div class="muted small sec-l">🎭 Cast</div><div class="faces">${cast.map((p) => faceHTML(p, t.media_type)).join("")}</div>` : "");
+}
+// tap a face: who they are and their best-known films (or series), tap one to open it
+async function personSheet(d) {
+  const media = d.media === "tv" ? "tv" : "movie";
+  sheet(`<div class="ps-head">${d.photo ? `<img src="${poster(d.photo, "w185")}" alt="">` : `<i>${esc(initials(d.name))}</i>`}<div><h3 style="margin:0">${esc(d.name)}</h3><div class="muted small">${media === "tv" ? "Series" : "Films"}, best known first</div></div></div>
+    <div class="ps-grid"><div class="muted small">Loading…</div></div>`, () => {});
+  const grid = $("sheet-body").querySelector(".ps-grid");
+  try {
+    const { results = [] } = await fn({ action: "person", person_id: d.person, media_type: media });
+    if (!grid.isConnected) return;
+    const said = { want: "♥ Want", maybe: "? Maybe", no: "✕ Not tonight", watched: "👁 Seen" };
+    grid.innerHTML = results.length ? results.map((r) => { const id = `${media}:${r.tmdb_id}`, me = S.swipes.get(id);
+      return tile({ id, title: r.title, poster_path: r.poster_path }, me ? said[me.status] || "" : r.year || ""); }).join("") : `<div class="muted small">Nothing found.</div>`;
+    grid.querySelectorAll(".tile").forEach((el) => el.onclick = async () => { el.style.opacity = ".5"; const t = await ensureTitle(el.dataset.id); el.style.opacity = ""; if (t) titleSheet(t); else toast("Couldn't open that one"); });
+  } catch (e) { if (grid.isConnected) grid.innerHTML = `<div class="muted small">${esc(e.message)}</div>`; }
+}
+function openDetails(card, t) {
   const info = card.querySelector(".info"), more = card.querySelector(".more");
   card._tok = (card._tok || 0) + 1;
   const first = titleTop(card);
   card.classList.add("expanded"); fillDetails(card, t); info.scrollTop = 0;
   spinIcon(card.querySelector(".info-btn"), "✕");
   if (navigator.vibrate) navigator.vibrate(8);
-  const scrollToSimilar = () => { // scroll only the card's own panel, never the page behind it
-    const label = toSimilar && more.querySelector(".morelike")?.previousElementSibling; if (!label) return;
-    info.scrollTo({ top: info.scrollTop + label.getBoundingClientRect().top - info.getBoundingClientRect().top - 90, behavior: RM.matches ? "auto" : "smooth" });
-  };
-  if (RM.matches) { anim(info, { opacity: [0.4, 1] }, { duration: 0.15 }); return scrollToSimilar(); }
+  if (RM.matches) return anim(info, { opacity: [0.4, 1] }, { duration: 0.15 });
   const dy = first - titleTop(card);
-  anim(info, { y: [dy, 0] }, SPRING_OPEN).then(scrollToSimilar);
+  anim(info, { y: [dy, 0] }, SPRING_OPEN);
   anim(more.children, { opacity: [0, 1], y: [14, 0] }, { ...SPRING_OPEN, step: 0.04, startDelay: 0.07 });
 }
 async function closeDetails(card) {
@@ -1244,16 +1271,108 @@ async function closeDetails(card) {
   if (RM.matches) return;
   anim(info, { y: [first - titleTop(card), 0] }, SPRING_CLOSE);
 }
-$("deck").addEventListener("click", (e) => {
-  const simTile = e.target.closest(".more .tile");
-  if (simTile) { e.stopPropagation(); return titleSheet(S.titles.get(simTile.dataset.id)); }
-  const b = e.target.closest("[data-exp]"); if (!b) return;
-  e.stopPropagation();
-  const card = b.closest(".card"), t = S.deck[0]; if (!card || !t) return;
-  if (b.dataset.exp === "trailer") return playTrailer(t);
-  if (card.classList.contains("expanded")) { if (b.dataset.exp === "info") closeDetails(card); return; }
-  openDetails(card, t, b.dataset.exp === "sim");
-});
+function cardActs(box, topOf) {
+  box.addEventListener("click", (e) => {
+    const face = e.target.closest(".face[data-person]");
+    if (face) { e.stopPropagation(); return personSheet(face.dataset); }
+    const b = e.target.closest("[data-exp]"); if (!b) return;
+    e.stopPropagation();
+    const card = b.closest(".card"), t = topOf(); if (!card || !t || card.classList.contains("back")) return;
+    if (b.dataset.exp === "trailer") return playTrailer(t);
+    if (b.dataset.exp === "sim") return openSimilar(t);
+    if (card.classList.contains("expanded")) { if (b.dataset.exp === "info") closeDetails(card); return; }
+    openDetails(card, t);
+  });
+}
+cardActs($("deck"), () => S.deck[0]);
+
+// ---------- "More like this": its own swipe deck of titles like one card ----------
+// TMDB's recommendations for the title plus the closest titles already in the app, every one of them (earlier swipes are
+// shown, tagged "You said …"), ordered by closeness. It can be finished: an end card says you've seen them all and takes
+// you back to the main deck, which stays exactly where you left it. Swipes count like any swipe (matches included);
+// a left swipe on a title you'd already answered just moves on, so "not tonight" never undoes a match.
+var SIM = null, simUndoT = null;
+const SAID = { want: "Want", maybe: "Maybe", no: "Not tonight" };
+const saidOf = (x) => !x ? "" : x.status === "watched" ? (x.liked === true ? "Seen it, liked it" : x.liked === false ? "Seen it, not for me" : "Seen it") : SAID[x.status] || "";
+async function openSimilar(t) {
+  const tok = {}; SIM = { src: t, list: null, i: 0, hist: [], tok };
+  clearTimeout(simUndoT); $("sim-undo").classList.add("hidden");
+  $("tab-swipe").classList.add("sim-on"); $("sim").classList.remove("hidden");
+  $("sim-title").textContent = t.title; $("sim-count").textContent = ""; $("sim-prog").style.width = "0%";
+  $("simdeck").innerHTML = `<div class="empty"><div class="spinner"></div><div>Finding titles like <b>${esc(t.title)}</b>…</div></div>`;
+  if (navigator.vibrate) navigator.vibrate(8);
+  if (!RM.matches) anim($("sim"), { opacity: [0, 1], y: [24, 0] }, SPRING_OPEN);
+  try {
+    const { results = [] } = await fn({ action: "similar", title_id: t.id, n: 25 }, "title-info");
+    if (SIM?.tok !== tok) return;
+    for (const x of results) S.titles.set(x.id, { ...S.titles.get(x.id), ...x });
+    SIM.list = results;
+  } catch (e) {
+    if (SIM?.tok !== tok) return;
+    console.error(e); SIM.list = []; SIM.err = e.message;
+  }
+  renderSim(true);
+}
+function renderSim(deal) {
+  if (!SIM?.list) return;
+  const d = $("simdeck"), L = SIM.list, i = SIM.i;
+  $("sim-count").textContent = L.length ? `${Math.min(i + 1, L.length)} of ${L.length}` : "";
+  $("sim-prog").style.width = L.length ? `${Math.round((Math.min(i, L.length) / L.length) * 100)}%` : "0%";
+  d.innerHTML = "";
+  if (i >= L.length) {
+    d.innerHTML = `<div class="empty sim-end">${L.length
+      ? `<div style="font-size:44px">🎬</div><div><b>You've seen everything like ${esc(SIM.src.title)}</b></div><div class="muted small">That's all ${L.length} similar ${L.length === 1 ? "title" : "titles"}.</div>`
+      : `<div style="font-size:40px">🔍</div><div>${SIM.err ? "Couldn't load similar titles." : `Nothing similar to <b>${esc(SIM.src.title)}</b> yet.`}</div>${SIM.err ? `<div class="muted small">${esc(SIM.err)}</div>` : ""}`}
+      <button class="btn btn-red sm" id="sim-back">Back to your deck</button></div>`;
+    $("sim-back").onclick = () => closeSimilar();
+    if (L.length && !RM.matches) anim(d.firstElementChild.children, { opacity: [0, 1], y: [12, 0] }, { ...SPRING_OPEN, step: 0.05 });
+    return;
+  }
+  const prep = (t) => ({ ...t, _prev: saidOf(S.swipes.get(t.id)) });
+  const top = L[i], next = L[i + 1];
+  if (next) d.appendChild(backCard(prep(next)));
+  const c = document.createElement("div"); c.className = "card"; c.dataset.id = top.id;
+  c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(prep(top));
+  d.appendChild(c); drag(c, top, simDecide);
+  if (deal) dealIn(d, 0);
+  for (const t of L.slice(i + 2, i + 5)) { const im = new Image(); im.src = poster(t.poster_path); }
+}
+function simDecide(t, status, liked = null) {
+  if (!SIM || SIM.list?.[SIM.i]?.id !== t.id) return;
+  const prev = S.swipes.get(t.id), same = prev && prev.status === status && (status !== "watched" || prev.liked === liked);
+  const u = { t, status, prev, local: S.localSwipes.get(t.id), saved: false };
+  SIM.hist.push(u); SIM.i++;
+  if (!(prev && (status === "no" || same))) {
+    u.saved = true;
+    u.saving = saveSwipe(t, status, status === "watched" ? liked : null);
+    // answered now, so the main deck won't deal it again
+    if (S.deck.some((x) => x.id === t.id)) { S.deck = S.deck.filter((x) => x.id !== t.id); saveSnap(); }
+    S.session.swipes++; if (S.session.swipes % 20 === 0) maybeLearn();
+  }
+  const b = $("sim-undo"); b.classList.remove("hidden"); b.style.animation = "none"; void b.offsetWidth; b.style.animation = "";
+  clearTimeout(simUndoT); simUndoT = setTimeout(() => b.classList.add("hidden"), 8000);
+  renderSim();
+}
+async function simUndo() {
+  clearTimeout(simUndoT); $("sim-undo").classList.add("hidden");
+  const u = SIM?.hist.pop(); if (!u) return;
+  SIM.i = Math.max(0, SIM.i - 1); renderSim();
+  const el = $("simdeck").querySelector(".card:not(.back)");
+  if (el && !RM.matches) {
+    const dir = ACT_DIR[u.status], x = { right: 600, left: -600, up: 0, down: 0 }[dir], y = { up: -900, down: 900, right: 60, left: 60 }[dir];
+    el.animate([{ transform: `translate(${x}px, ${y}px) rotate(${x / 20}deg)` }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
+  }
+  if (u.saved) { S.session.swipes = Math.max(0, S.session.swipes - 1); await revertSwipe(u); renderSim(); }
+}
+function closeSimilar() {
+  if (!SIM) return;
+  SIM = null; clearTimeout(simUndoT);
+  $("sim").classList.add("hidden"); $("tab-swipe").classList.remove("sim-on"); $("simdeck").innerHTML = ""; $("sim-undo").classList.add("hidden");
+  renderDeck(); moveChipPill(false);
+}
+$("sim-close").onclick = () => closeSimilar();
+$("sim-undo").onclick = () => simUndo();
+cardActs($("simdeck"), () => SIM?.list?.[SIM.i]);
 
 // ---------- category switch transition ----------
 // chip responds instantly (sliding pill + haptic), old deck slides out, new deck deals in from the other side;
@@ -1363,7 +1482,7 @@ function renderBackCard(d, cur) {
   for (const t of S.deck.slice(2, 5)) { const i = new Image(); i.src = poster(t.poster_path); }
 }
 
-function drag(el, t) {
+function drag(el, t, onDecide = decide) {
   let sx = 0, sy = 0, dx = 0, dy = 0, down = false, moved = false;
   const stamps = { right: el.querySelector(".stamp.want"), left: el.querySelector(".stamp.no"), up: el.querySelector(".stamp.seen"), down: el.querySelector(".stamp.maybe") };
   el.addEventListener("pointerdown", (e) => { if (e.target.closest("button") || el.classList.contains("expanded")) return; el.getAnimations().forEach((a) => a.finish()); down = true; moved = false; sx = e.clientX; sy = e.clientY; el.setPointerCapture(e.pointerId); el.style.transition = "none"; });
@@ -1381,7 +1500,7 @@ function drag(el, t) {
     if (!moved) { el.classList.toggle("open"); return; }
     const dir = dirOf(dx, dy, 100), v = G.seenVerdict(dx, dy, 100);
     legendDir(null);
-    if (dir) return fling(el, dir, t, v);
+    if (dir) return fling(el, dir, t, v, onDecide);
     el.style.transition = "transform .25s"; el.style.transform = ""; Object.values(stamps).forEach((s) => s && (s.style.opacity = 0));
   };
   el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
@@ -1397,13 +1516,13 @@ function setSeenStamp(st, v) {
 const DIR_ACT = { right: "want", left: "no", up: "watched", down: "maybe" };
 const ACT_DIR = { want: "right", no: "left", watched: "up", maybe: "down" };
 
-function fling(el, dir, t, verdict = "meh") {
+function fling(el, dir, t, verdict = "meh", onDecide = decide) {
   if (el) el.dataset.flung = 1;
   const x = { right: 600, left: -600, up: { liked: 260, nope: -260, meh: 0 }[verdict] ?? 0, down: 0 }[dir], y = { up: -900, down: 900, right: 60, left: 60 }[dir];
   if (dir === "up") setSeenStamp(el.querySelector(".stamp.seen"), verdict);
   el.style.transition = "transform .3s ease-out"; el.style.transform = `translate(${x}px, ${y}px) rotate(${x / 20}deg)`;
   const st = el.querySelector(`.stamp.${{ right: "want", left: "no", up: "seen", down: "maybe" }[dir]}`); if (st) st.style.opacity = 1;
-  setTimeout(() => decide(t, DIR_ACT[dir], dir === "up" ? G.VERDICT_LIKED[verdict] ?? null : null), 220);
+  setTimeout(() => onDecide(t, DIR_ACT[dir], dir === "up" ? G.VERDICT_LIKED[verdict] ?? null : null), 220);
 }
 
 // while dragging up, the "seen it" bar at the top lights the verdict the drag is heading for
@@ -1431,8 +1550,15 @@ function replayTips() {
 // arrow keys on a computer stand in for the old buttons; Ctrl/Cmd+Z undoes
 document.addEventListener("keydown", (e) => {
   if (e.target.closest?.("input, textarea, [contenteditable]") || $("tab-swipe").classList.contains("hidden") || !$("sheet").classList.contains("hidden") || !$("usher").classList.contains("hidden")) return;
-  if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); return undoSwipe(); }
   const dir = { ArrowRight: "right", ArrowLeft: "left", ArrowUp: "up", ArrowDown: "down" }[e.key];
+  if (SIM) {
+    if (e.key === "Escape") return closeSimilar();
+    if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); return simUndo(); }
+    const st = SIM.list?.[SIM.i], sel = $("simdeck").querySelector(".card:not(.back)");
+    if (!dir || !st || !sel || sel.dataset.flung) return;
+    e.preventDefault(); return fling(sel, dir, st, "meh", simDecide);
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); return undoSwipe(); }
   const top = S.deck[0], el = $("deck").querySelector(".card:not(.back):not(.skeleton)");
   if (!dir || !top || !el || el.dataset.flung) return;
   e.preventDefault(); fling(el, dir, top);
@@ -1461,6 +1587,11 @@ async function undoSwipe() {
     el.animate([{ transform: `translate(${x}px, ${y}px) rotate(${x / 20}deg)` }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
   }
   if (u.seasonKey) { const g = JSON.parse(store.get("seasonGone") || "{}"); delete g[u.seasonKey]; store.set("seasonGone", JSON.stringify(g)); return; }
+  await revertSwipe(u);
+}
+// puts a swipe back to how it was before (the earlier answer, or no answer at all), on the phone and the server
+async function revertSwipe(u) {
+  const id = u.t.id;
   await u.saving?.catch(() => {}); // let the swipe land first, so the undo can't be overtaken by it
   const box = outbox(); delete box[id]; saveOutbox(box);
   if (u.prev) {
@@ -1949,6 +2080,7 @@ function removeCustomMood(id) {
 }
 $("media-seg").querySelectorAll("button").forEach((b) => b.onclick = () => {
   if (S.media === b.dataset.media) return;
+  closeSimilar();
   $("media-seg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
   if (navigator.vibrate) navigator.vibrate(8);
   startDeckSwitch(b.dataset.media === "tv" ? 1 : -1, b.dataset.media === "tv" ? "📺 Series" : "🎬 Films");
@@ -2168,13 +2300,14 @@ function renderReviews() {
     if (vis("match-pop") || vis("sheet") || vis("usher")) return false;
     if (vis("login")) return true;
     if (vis("setup")) return !S.room;
-    return vis("main") && vis("tab-swipe");
+    return vis("main") && vis("tab-swipe") && !vis("sim");
   };
   function stepBack() {
     if (vis("match-pop")) return $("match-pop").classList.add("hidden");
     if (vis("sheet")) return $("sheet").classList.add("hidden");
     if (vis("usher")) return closeUsher();
     if (vis("setup") && S.room) return show("main");
+    if (vis("main") && vis("tab-swipe") && vis("sim")) return closeSimilar();
     if (vis("main") && !vis("tab-swipe")) return showTab("swipe");
   }
   function sync() {
@@ -2189,7 +2322,7 @@ function renderReviews() {
   let queued = false;
   const schedule = () => { if (!queued) { queued = true; setTimeout(() => { queued = false; sync(); }, 0); } };
   const obs = new MutationObserver(schedule);
-  for (const id of ["sheet", "match-pop", "usher", "login", "setup", "main", "tab-swipe", "tab-matches", "tab-library", "tab-room"])
+  for (const id of ["sheet", "match-pop", "usher", "login", "setup", "main", "tab-swipe", "tab-matches", "tab-library", "tab-room", "sim"])
     obs.observe($(id), { attributes: true, attributeFilter: ["class"] });
 })();
 
