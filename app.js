@@ -819,13 +819,47 @@ S.mood = store.get("mood") || "any";
 // A chip is a filter, not a nudge: with one on, the deck holds only that category's cards (taste still sets their order).
 // ✨ Any is untouched. "Swipe other cards meanwhile" on the loading screen (moodBypass) lifts it until the category has cards.
 const catMode = () => S.mood !== "any" && !S.moodBypass;
-// swiped cards that may come back inside a category: an unmatched want/maybe straight away, a single left swipe after 2 days.
-// Never a title someone has seen, and never one passed on twice.
+// "Back again" cards: a swiped title only ever returns inside a category you picked (never in ✨ Any),
+// and only once its wait is over (left once: 30–45 days; want/maybe: 60–80 days). Never a title someone has seen,
+// never one passed on twice, never one the room already matched. At most BACK_PER_DAY a day, spaced out in the deck.
 function comesBackInCategory(id) {
   const s = S.swipes.get(id); if (!s) return false;
-  if (s.status === "want" || s.status === "maybe") return S.members.length < 2 || S.members.some((m) => !swipeOf(m.id, id));
-  if (s.status === "no") return (s.rounds || 1) === 1 && daysAgo(s.updated_at) >= 2;
-  return false;
+  if (s.status === "no" && (s.rounds || 1) !== 1) return false;
+  if (!["no", "want", "maybe"].includes(s.status)) return false;
+  if (s.status !== "no" && !(S.members.length < 2 || S.members.some((m) => !swipeOf(m.id, id)))) return false;
+  const t = S.titles?.get(id) || s.titles;
+  if (t && ["perfect", "good", "maybe", "rewatch"].includes(groupTier(t)?.tier)) return false;
+  const at = dueAt(s); return at != null && at <= Date.now();
+}
+const BACK_PER_DAY = 3, BACK_EVERY = 15, BACK_GAP = 10;
+function backToday() {
+  const k = "backDay-" + S.user.id, today = new Date().toDateString();
+  let b; try { b = JSON.parse(store.get(k) || "null"); } catch { b = null; }
+  return b && b.day === today ? b : { day: today, ids: [] };
+}
+function countBack(t) {
+  if (!t?.back) return;
+  const b = backToday(); if (b.ids.includes(t.id)) return;
+  b.ids.push(t.id); store.set("backDay-" + S.user.id, JSON.stringify(b));
+}
+// keep only today's allowance of back cards (oldest-due first; the rest wait for another day), then space them out
+function paceBack(deck) {
+  const b = backToday(), left = Math.max(0, BACK_PER_DAY - b.ids.length);
+  const backs = deck.filter((t) => t.back);
+  const fresh = backs.filter((t) => !b.ids.includes(t.id)).sort((x, y) => (dueAt(S.swipes.get(x.id)) || 0) - (dueAt(S.swipes.get(y.id)) || 0));
+  const keep = new Set([...backs.filter((t) => b.ids.includes(t.id)), ...fresh.slice(0, left)].map((t) => t.id));
+  const rest = deck.filter((t) => !t.back);
+  const placed = [];
+  let prev = -Infinity;
+  for (const t of deck.filter((t) => t.back && keep.has(t.id))) {
+    const want = Math.max(deck.indexOf(t), placed.length ? prev + BACK_EVERY : 3);
+    const i = Math.min(want, rest.length + placed.length);
+    if (i - prev < BACK_GAP) continue; // no room to keep it apart today: it waits
+    placed.push([i, t]); prev = i;
+  }
+  const out = rest.slice();
+  for (const [i, t] of placed) out.splice(Math.min(i, out.length), 0, t);
+  deck.length = 0; deck.push(...out);
 }
 // "no"/👎 teach strongly, ♥/? only nudge; everything fades over ~2 months
 // a left swipe means "not tonight", not "never": it only leans away a little
@@ -1021,7 +1055,8 @@ async function loadDeck(opt = {}) {
     .filter((s) => s.status === "maybe" && (s.rounds || 1) === 1 && daysAgo(s.updated_at) >= 7 && s.titles?.media_type === S.media && allMaybe(s.title_id) && tierOf(s.title_id) === "maybe")
     .sort((a, b) => new Date(a.updated_at) - new Date(b.updated_at))[0]?.title_id ?? null;
   const bothMaybe = (id) => id === reask;
-  const due = (id) => { const s = S.swipes.get(id); return s && ((s.resurface_at && new Date(s.resurface_at).getTime() <= now && !["perfect", "good", "maybe", "rewatch"].includes(tierOf(id))) || bothMaybe(id)); };
+  // ✨ Any never brings swiped cards back (they return only inside a category); the one exception is the rare everyone-said-maybe re-ask
+  const due = (id) => bothMaybe(id);
   const shown0 = JSON.parse(store.get("shown-" + S.user.id) || "{}");
   // a show you rated comes back once when a new season starts (left swipe just dismisses it, your 👍 stays)
   const gone = JSON.parse(store.get("seasonGone") || "{}");
@@ -1067,6 +1102,7 @@ async function loadDeck(opt = {}) {
     const j = i + 1 + Math.floor(Math.random() * (S.deck.length - i - 1));
     const [w] = S.deck.splice(j, 1); S.deck.splice(i, 0, { ...w, wildcard: true });
   }
+  paceBack(S.deck);
   if (S.qTop && !catMode()) S.deck.unshift(S.qTop); // question cards wait for ✨ Any
   prepareTasteQ();
   const moodKey = S.mood + S.media;
@@ -1464,6 +1500,7 @@ function renderDeckCards() {
   if (top.qcard) { const c = document.createElement("div"); c.className = "card qcard"; c.dataset.id = top.id; c.innerHTML = qcardHTML(top); d.appendChild(c); bindQcard(c, top); drag(c, top); return; }
   const c = document.createElement("div"); c.className = "card"; c.dataset.id = top.id; c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(top);
   const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"); shown[top.id] = Date.now(); store.set("shown-" + S.user.id, JSON.stringify(shown));
+  countBack(top);
   d.appendChild(c); drag(c, top);
   if (!$("tab-swipe").classList.contains("hidden")) coach(c);
   saveSnap();
@@ -1649,11 +1686,23 @@ async function decide(t, status, liked = null) {
   u.saving = saveSwipe(t, status, status === "watched" ? liked : null); // the verdict comes with the swipe: no follow-up question
 }
 
-// how long until a swiped title comes back, by answer and how many times it's been given (days; null = never)
-const LADDER = { no: [2, 7, 30, 90, null], maybe: [60, 90, null], want: [60, 90, null], seen: [365, null], disliked: [null] };
-function resurfaceAt(status, liked, rounds) {
+// how long until a swiped title may come back, by answer and how many times it's been given ([min, max] days; null = never).
+// Each title gets its own spot in the range, so a big swiping session doesn't all come due on the same day.
+const LADDER = { no: [[30, 45], [90, 120], null], maybe: [[60, 80], [90, 120], null], want: [[60, 80], [90, 120], null], seen: [[365, 400], null], disliked: [null] };
+const jitter01 = (id) => { let h = 2166136261; for (const c of String(id)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); h ^= h >>> 15; h = Math.imul(h, 2246822507); h ^= h >>> 13; return (h >>> 0) / 4294967296; };
+function waitDays(status, liked, rounds, id) {
   const key = status === "watched" ? (liked === false ? "disliked" : "seen") : status;
-  const steps = LADDER[key]; const d = steps[Math.min(rounds, steps.length) - 1];
+  const steps = LADDER[key]; if (!steps) return null;
+  const r = steps[Math.min(rounds || 1, steps.length) - 1];
+  return r == null ? null : r[0] + (r[1] - r[0]) * jitter01(id);
+}
+// worked out from the swipe itself, so swipes saved under the old, shorter ladder follow the new waits too
+function dueAt(s) {
+  if (!s) return null;
+  const d = waitDays(s.status, s.liked, s.rounds, s.title_id); return d == null ? null : new Date(s.updated_at).getTime() + d * 864e5;
+}
+function resurfaceAt(status, liked, rounds, id) {
+  const d = waitDays(status, liked, rounds, id);
   return d == null ? null : new Date(Date.now() + d * 864e5).toISOString();
 }
 async function saveSwipe(t, status, liked, opts = {}) {
@@ -1662,7 +1711,7 @@ async function saveSwipe(t, status, liked, opts = {}) {
   // adding a 👍/👎 right after "seen it" is the same decision, not a new round
   const ratingOnly = prev && prev.status === "watched" && status === "watched" && prev.liked == null && liked != null && daysAgo(prev.updated_at) < 1;
   const rounds = ratingOnly ? (prev.rounds || 1) : prev && prev.status === status ? (prev.rounds || 1) + 1 : 1;
-  const row = { user_id: S.user.id, title_id: t.id, status, liked, rounds, resurface_at: resurfaceAt(status, liked, rounds), updated_at: new Date().toISOString() };
+  const row = { user_id: S.user.id, title_id: t.id, status, liked, rounds, resurface_at: resurfaceAt(status, liked, rounds, t.id), updated_at: new Date().toISOString() };
   S.swipes.set(t.id, { ...row, titles: t }); S.titles.set(t.id, t); S.localSwipes.set(t.id, { ...row, titles: t });
   const box = outbox(); box[t.id] = { ...row, titles: t }; saveOutbox(box); // on the phone first, so a closed app or no signal can't lose it
   const error = await sendSwipe({ ...row, titles: t });
