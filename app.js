@@ -1291,6 +1291,8 @@ cardActs($("deck"), () => S.deck[0]);
 // shown, tagged "You said …"), ordered by closeness. It can be finished: an end card says you've seen them all and takes
 // you back to the main deck, which stays exactly where you left it. Swipes count like any swipe (matches included);
 // a left swipe on a title you'd already answered just moves on, so "not tonight" never undoes a match.
+// a phone can hold an older cached index.html while app.js always loads fresh, so build the deck's markup if it's missing
+if (!$("sim")) $("deck-wrap").insertAdjacentHTML("afterend", `<div class="sim hidden" id="sim"><div class="sim-head"><button class="sim-x" id="sim-close" aria-label="Back to your deck">✕</button><div class="sim-t"><span class="muted small">More like</span><b id="sim-title"></b></div><div class="sim-n" id="sim-count"></div></div><div class="sim-bar"><i id="sim-prog"></i></div><div class="deck-wrap sim-wrap no-legend"><div class="deck" id="simdeck"></div><button id="sim-undo" class="undo-pill hidden" title="Undo last swipe">↶ Undo</button></div></div>`);
 var SIM = null, simUndoT = null;
 const SAID = { want: "Want", maybe: "Maybe", no: "Not tonight" };
 const saidOf = (x) => !x ? "" : x.status === "watched" ? (x.liked === true ? "Seen it, liked it" : x.liked === false ? "Seen it, not for me" : "Seen it") : SAID[x.status] || "";
