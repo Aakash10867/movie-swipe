@@ -122,29 +122,39 @@ Deno.serve(async (req) => {
     // wall, step 1: the closest titles already in the app (by meaning), then the picker keeps the ones that really fit.
     // "specific" is false for a wish with nothing to go on ("anything good"): the app then fills the wall from their taste.
     if (b.wall === "near") {
-      const wish = notes.join(". ");
-      let rows: any[] = [];
-      const v = wish ? await embedOne(`${kind} someone wants to watch: ${wish}`) : null;
+      // "agreed": titles everyone watching already said yes to (the room's matches in Movie Night, their Want/Maybe list alone)
+      const wish = notes.join(". "), agreedIds = list(b.agreed, 120);
+      const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      let agreed: any[] = [], near: any[] = [];
+      const [ag, v] = await Promise.all([
+        agreedIds.length ? admin.from("titles").select("id,title,year,genres,keywords,original_language").in("id", agreedIds) : Promise.resolve({ data: [] }),
+        wish ? embedOne(`${kind} someone wants to watch: ${wish}`) : Promise.resolve(null),
+      ]);
+      agreed = (ag as any).data ?? [];
       if (v) {
-        const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
         const { data, error } = await admin.rpc("label_candidates", { q: JSON.stringify(v), media, n: 80 });
         if (error) console.error("label_candidates", error.message);
-        rows = data ?? [];
+        const have = new Set(agreed.map((r) => r.id));
+        near = (data ?? []).filter((r: any) => !have.has(r.id));
       }
+      const rows = [...agreed, ...near], nA = agreed.length;
+      const line = (r: any, i: number) => `${i}. ${i < nA ? "[agreed] " : ""}${r.title} (${r.year ?? "?"}; ${(r.genres ?? []).slice(0, 3).join("/")}; ${r.original_language ?? "?"}${r.keywords?.length ? "; " + r.keywords.slice(0, 4).join(", ") : ""})`;
       const np = `${b.group ? "A small group in India" : "A person in India"} wants ${kind} to watch. What they said (oldest first; "NOW" lines matter most):
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing)"}
 ${b.limits ? `Hard limits: ${String(b.limits).slice(0, 300)}\n` : ""}
-1) "specific": true if they gave anything to go on (a mood, genre, feel, reference like "like X", era, language, length, something to avoid); false if it's only "anything good", "surprise me", "something to watch" and the like.
-2) From these titles, which fit what they said? Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it.
-${rows.map((r, i) => `${i}. ${r.title} (${r.year ?? "?"}; ${(r.genres ?? []).slice(0, 3).join("/")}; ${r.original_language ?? "?"}${r.keywords?.length ? "; " + r.keywords.slice(0, 4).join(", ") : ""})`).join("\n") || "(no titles)"}
-Return JSON: {"specific": boolean, "fits": [numbers, best fit first], "why": {"<number>": string (max 10 words) for the top 6 only}}`;
+1) "specific": true if they gave anything to go on (a mood, genre, feel, reference like "like X", era, language, length, something to avoid); false if it's only "anything good", "surprise me", "help us pick" and the like.
+2) "only_agreed": true only if they asked to choose from ${b.group ? "their matches (titles they all already said yes to)" : "their own list (titles they already want to watch)"}, like "${b.group ? "pick from our matches" : "something from my list"}".
+3) From these titles, which fit what they said? ("[agreed]" ones are ${b.group ? "their matches" : "on their own list"}.) Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it. If they gave nothing specific, return all the [agreed] ones.
+${rows.map(line).join("\n") || "(no titles)"}
+Return JSON: {"specific": boolean, "only_agreed": boolean, "fits": [numbers, best fit first], "why": {"<number>": string (max 10 words) for the top 6 only}}`;
+      const out = (fits: number[], why: Record<string, string> = {}) => fits.map((i) => ({ id: rows[i].id, agreed: i < nA, why: why[String(i)] ? String(why[String(i)]).slice(0, 80) : undefined }));
       try {
         const r = await ask(np);
         const fits = [...new Set((Array.isArray(r.out?.fits) ? r.out.fits : []).map(Number))].filter((i) => rows[i as number]) as number[];
-        return json({ specific: r.out?.specific !== false, ids: fits.map((i) => ({ id: rows[i].id, why: r.out?.why?.[String(i)] ? String(r.out.why[String(i)]).slice(0, 80) : undefined })), model: r.model });
-      } catch (e) {   // no model: the nearest by meaning only
-        const top = rows[0]?.sim ?? 0;
-        return json({ specific: !!wish, ids: rows.filter((r) => r.sim >= top - 0.08).map((r) => ({ id: r.id })), model: "embedding" });
+        return json({ specific: r.out?.specific !== false, only_agreed: r.out?.only_agreed === true, ids: out(fits, r.out?.why ?? {}), model: r.model });
+      } catch {   // no model: every agreed title, then the nearest by meaning
+        const top = near[0]?.sim ?? 0;
+        return json({ specific: !!wish, only_agreed: false, ids: out(rows.map((_, i) => i).filter((i) => i < nA || rows[i].sim >= top - 0.08)), model: "embedding" });
       }
     }
 

@@ -2606,7 +2606,7 @@ async function startUsher(mode) {
   U.mode = mode; U.lines = []; U.shown = []; U.short = new Set(); U.votes = new Map(); U.joiners = new Map(); U.proposal = null; U.muted = false;
   B = B || await import("./usher/brief.js?v=" + Date.now());
   F = F || await import("./usher/funnel.js?v=" + Date.now());
-  U.brief = loadBrief(); U.qs = null; U.fun = null; U.final = null; U.why = new Map(); U.wall = null;
+  U.brief = loadBrief(); U.qs = null; U.fun = null; U.final = null; U.why = new Map(); U.wall = null; U.agreed = new Set();
   buildWall($("u-wall"), []); $("u-count").textContent = "";   // the wall starts empty; their first words fill it (fillWall)
   $("u-mute").textContent = "🔇 Mute";
   uShow("u-live"); setUState("connecting"); renderUCards(); renderShort(); renderPeople2(); renderBrief(); renderQ();
@@ -2833,16 +2833,18 @@ function wallReady(set, score) {
   paintWall(); renderQ(); nightWall(true);
 }
 // no particular wish ("anything good"): ~100 from the app picked by everyone's taste, as before
-async function startWall({ fresh = false } = {}) {
+async function startWall({ fresh = false, first = [] } = {}) {
   try {
     const { ok, score } = wallRules(fresh);
     const { data, error } = await sb.from("titles").select(WALL_COLS).eq("media_type", U.brief.media).not("poster_path", "is", null).limit(3000);
     if (error || !data?.length) throw new Error(error?.message || "no titles");
-    const cands = data.filter(ok), sc = new Map(cands.map((t) => [t.id, score(t)]));
-    if (cands.length < 12) throw new Error("too few titles");
-    const set = F.startSet(cands, (t) => sc.get(t.id) || 0);
-    U.why = new Map();
-    buildWall($("u-wall"), []); await growWall(set); wallReady(set, sc);
+    const have = new Set(first.map((t) => t.id));
+    const cands = data.filter((t) => !have.has(t.id) && ok(t)), sc = new Map([...first, ...cands].map((t) => [t.id, score(t) + (U.agreed.has(t.id) ? 0.3 : 0)]));
+    if (cands.length + first.length < 12) throw new Error("too few titles");
+    const rest = F.startSet(cands, (t) => sc.get(t.id) || 0, Math.max(0, F.START - first.length));
+    if (!first.length) U.why = new Map();
+    if (!first.length) buildWall($("u-wall"), []);
+    await growWall(rest); const set = [...first, ...rest]; wallReady(set, sc);
     return true;
   } catch (e) { console.warn("wall:", e.message); U.fun = null; U.wall = null; $("u-wall").innerHTML = ""; $("u-count").textContent = ""; return false; }
 }
@@ -2853,17 +2855,31 @@ async function fillWall({ fresh = false } = {}) {
   const grid = $("u-wall"); buildWall(grid, []); renderQ();
   try {
     const { ok, score } = wallRules(fresh);
-    const base = { media_type: U.brief.media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night" };
-    const near = await fn({ ...base, wall: "near" }, "usher-pick");
-    if (near?.specific === false) return await startWall({ fresh });
-    const ids = (near?.ids || []).map((x) => x.id);
-    let set = [];
-    if (ids.length) {
+    const media = U.brief.media;
+    // already agreed: the room's matches in Movie Night; your own Want and Maybe list in Just Me
+    const agreedIds = (U.mode === "night" ? matchIds() : [...S.swipes.values()].filter((x) => x.status === "want" || x.status === "maybe").map((x) => x.title_id))
+      .filter((id) => id.startsWith(media + ":"));
+    U.agreed = new Set(agreedIds);
+    const base = { media_type: media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night" };
+    const near = await fn({ ...base, wall: "near", agreed: agreedIds.slice(0, 120) }, "usher-pick");
+    const rowsFor = async (ids) => {
+      if (!ids.length) return [];
       const { data } = await sb.from("titles").select(WALL_COLS).in("id", ids);
       const byId = new Map((data || []).map((t) => [t.id, t]));
-      set = ids.map((id) => byId.get(id)).filter(ok).slice(0, F.START);
-      for (const x of near.ids) if (x.why) U.why.set(x.id, x.why);
+      return ids.map((id) => byId.get(id)).filter(ok);
+    };
+    for (const x of near?.ids || []) if (x.why) U.why.set(x.id, x.why);
+    const fits = (near?.ids || []).map((x) => x.id), fitsAg = fits.filter((id) => U.agreed.has(id));
+    // which agreed titles go first: the ones that fit what was said; all of them when nothing specific was said
+    let first = await rowsFor(near?.specific === false ? [...fitsAg, ...agreedIds.filter((id) => !fitsAg.includes(id))] : fitsAg);
+    if (near?.only_agreed && !first.length) first = await rowsFor(agreedIds);
+    first = first.slice(0, F.START);
+    if (near?.only_agreed && first.length) {   // "pick from our matches": only those, however few
+      await growWall(first); wallReady(first, new Map(first.map((t, i) => [t.id, 1 - 0.5 * i / first.length + 0.4 * score(t)])));
+      return { from: first.length, only: true };
     }
+    if (near?.specific === false) { await growWall(first); return await startWall({ fresh, first }); }   // vague: agreed first, the rest from taste
+    let set = [...first, ...(await rowsFor(fits.filter((id) => !U.agreed.has(id))))].slice(0, F.START);
     const nearN = set.length;
     await growWall(set);
     if (set.length < F.START) {
@@ -2874,11 +2890,11 @@ async function fillWall({ fresh = false } = {}) {
       set = [...set, ...more];
       await growWall(more);
     }
-    if (set.length < 12) return await startWall({ fresh });   // too little fits: fall back to their taste
-    const sc = new Map(set.map((t, i) => [t.id, (i < nearN ? 1 - 0.5 * i / nearN : 0.8 - 0.5 * (i - nearN) / (set.length - nearN)) + 0.4 * score(t)]));
+    if (set.length < 12) { buildWall(grid, []); return await startWall({ fresh }); }   // too little fits: fall back to their taste
+    const sc = new Map(set.map((t, i) => [t.id, (i < nearN ? 1 - 0.5 * i / nearN : 0.8 - 0.5 * (i - nearN) / (set.length - nearN)) + 0.4 * score(t) + (U.agreed.has(t.id) ? 0.3 : 0)]));
     wallReady(set, sc);
-    return { from: set.length, inApp: nearN };
-  } catch (e) { console.warn("fill:", e.message); return await startWall({ fresh }); }
+    return { from: set.length, inApp: nearN, agreed: first.length };
+  } catch (e) { console.warn("fill:", e.message); buildWall(grid, []); return await startWall({ fresh }); }
 }
 // tiles join the wall one after another and the count goes up (instant with reduced motion)
 async function growWall(titles) {
@@ -2889,6 +2905,7 @@ async function growWall(titles) {
     const el = grid.lastElementChild;
     el.querySelector("img").dataset.src = poster(t.poster_path, "w185");
     el.querySelector(".wt-cap").textContent = t.title;
+    el.querySelector(".wt-ag").textContent = U.agreed?.has(t.id) ? agMark() : "";
     el.onclick = () => openTitle(el.dataset.id);
     const n = grid.children.length; grid.dataset.from = grid.dataset.left = n;
     count.innerHTML = `<b>${n}</b> found`;
@@ -2950,7 +2967,9 @@ function afterFill(r) {
   if (!U.talk) return;
   const q = U.fun?.open();
   if (!U.fun) return U.talk.nudge("(App: the wall couldn't be filled just now. Say so in a few words and offer to just suggest a few: call recommend if they want that.)");
-  const how = r?.inApp != null ? ` (${r.inApp} from the app, ${U.wallFrom - r.inApp} new ones from outside it)` : " (picked from their taste)";
+  const ag = U.mode === "night" ? "the room's matches" : "their own Want/Maybe list";
+  const how = r?.only ? ` (only ${ag}, as they asked)` : r?.inApp != null ? ` (${r.agreed ? `${r.agreed} from ${ag}, marked, then ` : ""}${r.inApp - (r.agreed || 0)} more from the app, ${U.wallFrom - r.inApp} new ones from outside it)`
+    : ` (${U.agreed.size ? `${ag} first, marked, then ` : ""}picked from their taste)`;
   U.talk.nudge(q ? `(App: the wall is full: ${U.wallFrom} titles${how}. The first question is on the card: "${q.question}" Answers: ${q.options.map((o) => o.label).join(" / ")}. Ask it now in one short sentence, the count first, like "${U.wallFrom} to start with!")`
     : `(App: the wall has ${U.wallFrom} titles${how}. Call recommend now.)`);
 }
@@ -2984,7 +3003,8 @@ function renderBrief() {
 }
 
 // --- drawing the wall (the host's and a guest's use the same code) ---
-const wallEl = (id) => `<div class="wt" data-id="${esc(id)}"><div class="wt-in"><img data-src="" alt=""><div class="wt-cap"></div><div class="wt-tag"></div></div></div>`;
+const wallEl = (id) => `<div class="wt" data-id="${esc(id)}"><div class="wt-in"><img data-src="" alt=""><div class="wt-cap"></div><div class="wt-tag"></div><div class="wt-ag"></div></div></div>`;
+const agMark = () => U.mode === "night" ? "💞" : "★";   // already agreed: a room match / on your own list
 function buildWall(grid, titles) {
   grid.classList.remove("final");
   grid.innerHTML = titles.map((t) => wallEl(t.id)).join("");
@@ -2992,6 +3012,7 @@ function buildWall(grid, titles) {
     const t = titles[i];
     el.querySelector("img").dataset.src = poster(t.poster_path, "w185");
     el.querySelector(".wt-cap").textContent = t.title;
+    el.querySelector(".wt-ag").textContent = t.ag || "";
     el.onclick = () => openTitle(el.dataset.id);
   });
   grid.dataset.from = titles.length; grid.dataset.left = titles.length;
@@ -3063,7 +3084,7 @@ function tickCount(el, a, b, from, final) {
 // Movie Night: the guests see the same wall and the same cuts
 function nightWall(to = null) {
   if (!U.fun || U.mode !== "night") return;
-  const titles = U.fun.order.map((id) => { const t = S.titles.get(id) || U.fun.titles.get(id); return { id, title: t.title, year: t.year, poster_path: t.poster_path }; });
+  const titles = U.fun.order.map((id) => { const t = S.titles.get(id) || U.fun.titles.get(id); return { id, title: t.title, year: t.year, poster_path: t.poster_path, ag: U.agreed?.has(id) ? "💞" : "" }; });
   if (to || U.wallSentFor !== U.fun) { U.wallSentFor = U.fun; nightSend("wall", { titles }); }
   nightSend("alive", { ids: wallIds(), final: U.final ? { picks: U.final.picks, surprise: U.final.surprise } : null, from: U.wallFrom });
 }

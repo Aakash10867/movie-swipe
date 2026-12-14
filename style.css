@@ -498,3 +498,7 @@ emoji-picker { width: 100%; height: 320px; --background: var(--panel); --border-
 #u-live:has(.u-wall:not(:empty)) .u-orb { width: 56px; height: 56px; }
 #u-live:has(.u-wall:not(:empty)) .u-orb-wrap { flex-direction: row; justify-content: center; padding: 0; }
 .u-controls { position: sticky; bottom: 0; background: linear-gradient(transparent, var(--bg) 35%); padding-bottom: 2px; }
+/* already agreed (a room match in Movie Night, on your own list in Just Me): a small mark, top right */
+.u-wall .wt-ag { position: absolute; top: 5px; right: 5px; font-size: 12px; line-height: 1; padding: 3px 5px; border-radius: 999px;
+  background: rgba(0, 0, 0, .55); color: #ffd24a; }
+.u-wall .wt-ag:empty { display: none; }
