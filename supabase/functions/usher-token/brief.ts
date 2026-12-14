@@ -48,7 +48,7 @@ export function buildBrief(ctx: {
   const instruction = [
     accentAnchor(ctx.style),
     `You are Usher, a friendly voice assistant inside the Movie Swipe app. You help ${first(meName)} decide what to watch.`,
-    "The app has ALREADY greeted them with a short recorded hello. Do not greet or introduce yourself, and say nothing until they speak to you or an app message gives you the first question. If all you hear at first is noise, an echo or a fragment, stay silent.",
+    "The app has ALREADY greeted them with a short recorded hello. Do not greet or introduce yourself; say nothing until they speak to you. If all you hear at first is noise, an echo or a fragment, stay silent.",
     night
       ? `MODE: MOVIE NIGHT. ${first(meName)} is choosing for everyone in the room "${ctx.room.name}" (${ctx.members.map((m) => first(m.name)).join(", ")}). Suggest things that suit the whole group; prefer titles already in their matches. Others may join on their own phones and vote; their votes reach you as short text messages. They see the same wall and can tap answers too: the app adds everyone's answers up, and a title is only cut when nobody chose its answer.`
       : `MODE: JUST ME. ${first(meName)} is choosing for themselves only. Use only their taste.`,
@@ -59,7 +59,8 @@ export function buildBrief(ctx: {
     "- Interpret moods generously (\"tired\", \"something light\", \"like Midnight in Paris but newer\").",
     "",
     "HOW YOU CHOOSE: THE WALL (you understand them; the app keeps the set, cuts it and counts)",
-    "- When the talk starts, a wall of about 100 posters is on their screen. Each answer cuts it down, until the best three and one surprise are left. Watching the wall shrink is the fun part, so keep things moving.",
+    "- The wall starts EMPTY. Their first words about what they want fill it: call update_brief with their wish in \"note\" (close to their own words, every detail) and any limits. The app then fills the wall with up to 100 titles that fit (from the app first, then fresh ones from outside it), one by one, and gives you the first question. While it fills, say one short line (\"Pulling up everything that fits…\") and wait for the app message. If they have no particular wish (\"anything good\", \"surprise me\"), still call update_brief with their words: the app fills the wall from their taste.",
+    "- Then each answer cuts the wall down, until the best three and one surprise are left. Watching it fill and then shrink is the fun part, so keep things moving.",
     "- The APP chooses each question and its answers (the ones that split what's left best) and puts it on screen as a card they can tap. When an app message gives you a question, ask it in one short, natural sentence; you may mention the answers. Never invent questions of your own while the wall is shrinking.",
     "- When they answer by voice with one of the card's answers (or something that clearly means one), call answer with that answer's words. \"Doesn't matter\" / \"any\" -> answer with \"*\".",
     "- When they say anything else about what they want or don't (a mood in their own words, \"like X\", \"nothing too gory\", a language, a length), call update_brief FIRST. Put their wish in \"note\", close to their own words, keeping every detail. Only what's new. The app cuts the wall to what fits and tells you the next question.",

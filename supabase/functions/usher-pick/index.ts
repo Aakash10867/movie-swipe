@@ -84,6 +84,29 @@ async function ask(prompt: string): Promise<{ out: any; model: string }> {
 
 const list = (a: unknown, n: number) => (Array.isArray(a) ? a : []).map((x) => String(x).slice(0, 200)).filter(Boolean).slice(0, n);
 
+// ---------- the wall's first fill (Dec 14 2026): what they first say decides which ~100 titles appear ----------
+// Same embedding model and settings as the catalogue (deck/extras/labels), so a wish can be compared with every title's vector.
+async function embedOne(text: string): Promise<number[] | null> {
+  for (const m of ["gemini-embedding-001", "text-embedding-004"]) {
+    try {
+      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:embedContent?key=${GEMINI}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(8000),
+        body: JSON.stringify({ model: `models/${m}`, content: { parts: [{ text }] }, taskType: "SEMANTIC_SIMILARITY", outputDimensionality: 768 }),
+      });
+      if (!r.ok) continue;
+      const v = (await r.json()).embedding?.values;
+      if (v?.length) { const n = Math.hypot(...v) || 1; return v.map((x: number) => x / n); }
+    } catch { /* next */ }
+  }
+  return null;
+}
+// run jobs a few at a time (TMDB doesn't like a hundred requests at once)
+async function pool<T, R>(items: T[], n: number, f: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length); let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await f(items[k]); } }));
+  return out;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
@@ -95,6 +118,72 @@ Deno.serve(async (req) => {
     const kind = media === "movie" ? "films" : "TV series";
     const notes = list(b.notes, 12), shortlist = list(b.shortlist, 4), avoid = list(b.avoid, 150);
     const t = b.taste ?? {};
+
+    // wall, step 1: the closest titles already in the app (by meaning), then the picker keeps the ones that really fit.
+    // "specific" is false for a wish with nothing to go on ("anything good"): the app then fills the wall from their taste.
+    if (b.wall === "near") {
+      const wish = notes.join(". ");
+      let rows: any[] = [];
+      const v = wish ? await embedOne(`${kind} someone wants to watch: ${wish}`) : null;
+      if (v) {
+        const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+        const { data, error } = await admin.rpc("label_candidates", { q: JSON.stringify(v), media, n: 80 });
+        if (error) console.error("label_candidates", error.message);
+        rows = data ?? [];
+      }
+      const np = `${b.group ? "A small group in India" : "A person in India"} wants ${kind} to watch. What they said (oldest first; "NOW" lines matter most):
+${notes.map((n) => "- " + n).join("\n") || "- (nothing)"}
+${b.limits ? `Hard limits: ${String(b.limits).slice(0, 300)}\n` : ""}
+1) "specific": true if they gave anything to go on (a mood, genre, feel, reference like "like X", era, language, length, something to avoid); false if it's only "anything good", "surprise me", "something to watch" and the like.
+2) From these titles, which fit what they said? Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it.
+${rows.map((r, i) => `${i}. ${r.title} (${r.year ?? "?"}; ${(r.genres ?? []).slice(0, 3).join("/")}; ${r.original_language ?? "?"}${r.keywords?.length ? "; " + r.keywords.slice(0, 4).join(", ") : ""})`).join("\n") || "(no titles)"}
+Return JSON: {"specific": boolean, "fits": [numbers, best fit first], "why": {"<number>": string (max 10 words) for the top 6 only}}`;
+      try {
+        const r = await ask(np);
+        const fits = [...new Set((Array.isArray(r.out?.fits) ? r.out.fits : []).map(Number))].filter((i) => rows[i as number]) as number[];
+        return json({ specific: r.out?.specific !== false, ids: fits.map((i) => ({ id: rows[i].id, why: r.out?.why?.[String(i)] ? String(r.out.why[String(i)]).slice(0, 80) : undefined })), model: r.model });
+      } catch (e) {   // no model: the nearest by meaning only
+        const top = rows[0]?.sim ?? 0;
+        return json({ specific: !!wish, ids: rows.filter((r) => r.sim >= top - 0.08).map((r) => ({ id: r.id })), model: "embedding" });
+      }
+    }
+
+    // wall, step 2: when the app has too few that fit, fresh titles from outside it, checked on TMDB, with what the questions need
+    if (b.wall === "fresh") {
+      const need = Math.max(1, Math.min(100, Number(b.need) || 40)), ask_n = Math.min(70, need + 10);
+      const fp = `Name ${ask_n} ${kind} that fit what ${b.group ? "a small group in India" : "a person in India"} said they want:
+${notes.map((n) => "- " + n).join("\n") || "- (nothing specific)"}
+${b.limits ? `Hard limits (never break these): ${String(b.limits).slice(0, 300)}\n` : ""}Make them varied: different years, famous ones and lesser-known gems, different lengths. Match tone and feel, not just genre. Real titles only, with the original release year.
+Do NOT name any of these: ${avoid.join("; ") || "(none)"}
+Return JSON: {"picks": [{"title": string, "year": number}]}`;
+      let named: any[] = [], model = "";
+      try { const r = await ask(fp); model = r.model; named = (Array.isArray(r.out) ? r.out : r.out?.picks ?? []).slice(0, ask_n); } catch (e) { console.error("fresh:", (e as Error).message); }
+      const yk = media === "movie" ? "year" : "first_air_date_year";
+      let hits: any[] = await pool(named, 10, async (p: any) => {
+        try {
+          const title = String(p.title ?? ""), year = Number(p.year) || undefined; if (!title) return null;
+          const r = await tmdb(`/search/${media}`, { query: title, include_adult: "false", ...(year ? { [yk]: year } : {}) });
+          return (r.results ?? []).filter((x: any) => x.poster_path).sort((a: any, c: any) => (c.vote_count ?? 0) - (a.vote_count ?? 0))[0] ?? null;
+        } catch { return null; }
+      });
+      if (!hits.some(Boolean)) {   // nothing from the models: well-loved titles within the languages
+        const d = await tmdb(`/discover/${media}`, { include_adult: "false", sort_by: "vote_count.desc", "vote_average.gte": 6.5, page: 1 + Math.floor(Math.random() * 4),
+          with_original_language: Array.isArray(b.langs) && b.langs.length ? b.langs.join("|") : undefined });
+        hits = (d.results ?? []).filter((x: any) => x.poster_path).slice(0, need);
+      }
+      const seen = new Set<number>();
+      hits = hits.filter((x) => x && !seen.has(x.id) && (seen.add(x.id), true));
+      const cands = (await pool(hits, 10, async (x: any) => {
+        try {
+          const d = await tmdb(`/${media}/${x.id}`);
+          return { id: `${media}:${d.id}`, tmdb_id: d.id, media_type: media, title: d.title ?? d.name, overview: d.overview ?? "",
+            year: Number((d.release_date ?? d.first_air_date ?? "").slice(0, 4)) || null, poster_path: d.poster_path,
+            rating: d.vote_average ? Math.round(d.vote_average * 10) / 10 : null, votes: d.vote_count ?? 0, original_language: d.original_language,
+            genres: (d.genres ?? []).map((g: any) => g.name), runtime: d.runtime ?? d.episode_run_time?.[0] ?? null, fresh: true };
+        } catch { return null; }
+      })).filter(Boolean);
+      return json({ cands, model: model || "fallback" });
+    }
 
     // the funnel (Dec 14 2026): the titles on their screen, numbered; say which still fit what they just said, best first
     if (Array.isArray(b.rank)) {

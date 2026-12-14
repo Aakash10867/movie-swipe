@@ -2606,8 +2606,8 @@ async function startUsher(mode) {
   U.mode = mode; U.lines = []; U.shown = []; U.short = new Set(); U.votes = new Map(); U.joiners = new Map(); U.proposal = null; U.muted = false;
   B = B || await import("./usher/brief.js?v=" + Date.now());
   F = F || await import("./usher/funnel.js?v=" + Date.now());
-  U.brief = loadBrief(); U.qs = null; U.fun = null; U.final = null; U.why = new Map(); U.firstAsked = false;
-  U.wallReady = startWall();   // the wall builds while Usher connects
+  U.brief = loadBrief(); U.qs = null; U.fun = null; U.final = null; U.why = new Map(); U.wall = null;
+  buildWall($("u-wall"), []); $("u-count").textContent = "";   // the wall starts empty; their first words fill it (fillWall)
   $("u-mute").textContent = "🔇 Mute";
   uShow("u-live"); setUState("connecting"); renderUCards(); renderShort(); renderPeople2(); renderBrief(); renderQ();
   $("u-lock").classList.toggle("hidden", mode !== "night");
@@ -2618,7 +2618,7 @@ async function startUsher(mode) {
       getHeaders: async () => ({ apikey: SUPABASE_KEY, Authorization: `Bearer ${(await sb.auth.getSession()).data.session?.access_token}` }),
       introBase: INTRO_BASE,   // intro2-Kore-<lang>.m4a lives in Storage (usher-intro); no intro.json there, so without a clip the mic opens straight away
       grantBody: ({ style }) => ({ room_id: S.room.id, mode, lang: "auto", style }),
-      onState: (s) => { setUState(s); if (s === "listening") firstQuestion(); },
+      onState: (s) => setUState(s),
       onTranscript: (lines) => { U.lines = lines; },
       onLevel: (l) => { $("u-orb").style.transform = `scale(${1 + Math.min(0.25, l * 4)})`; },
       onCall: usherCall,
@@ -2670,7 +2670,7 @@ const NOT_HEARD = { error: "Their own words asking for this were not heard, so n
 // --- titles: from the short ids the AI uses, or found by name (TMDB) ---
 async function ensureTitle(id) {
   if (!id) return null;
-  if (S.titles.get(id)) return S.titles.get(id);
+  const c = S.titles.get(id); if (c && !c.fresh) return c;   // a "fresh" wall title isn't in the app yet: add it when it's needed
   const { data } = await sb.from("titles").select(TCOLS).eq("id", id).maybeSingle();
   if (data) { S.titles.set(id, data); return data; }
   const [media, tmdb] = id.split(":");
@@ -2689,7 +2689,7 @@ async function usherCall(name, a) {
   try {
     if (name === "update_brief") return await uUpdateBrief(a);
     if (name === "answer") return await funAnswer(a.option, "voice");
-    if (name === "recommend") return U.fun ? await funFinish() : await uRecommend(a);
+    if (name === "recommend") return U.wall === "filling" ? { error: "The wall is still filling. Wait for the app message." } : U.fun ? await funFinish() : await uRecommend(a);
     if (name === "show_titles") {
       const ids = (a.ids || []).map(fromShort).filter(Boolean);
       const ts = (await Promise.all([...ids.map(ensureTitle), ...(a.names || []).slice(0, 6).map(findByName)])).filter(Boolean).slice(0, 6);
@@ -2770,11 +2770,15 @@ async function uUpdateBrief(a) {
   const media = U.brief.media;
   B.applyPatch(U.brief, p);
   saveBrief(); renderBrief();
-  if (!U.fun) return { ok: true, brief: B.describe(U.brief), next: "Call recommend if they want suggestions." };
+  if (U.wall === "filling") return { ok: true, next: "The wall is still filling; this is taken into account. Wait for the app message with the first question." };
+  if (!U.fun || a.fresh_start) {   // their first words (or "something completely different"): fill the wall from them
+    fillWall({ fresh: !!a.fresh_start }).then((r) => afterFill(r === true ? null : r));
+    return { ok: true, next: "The app is filling the wall from what they said. Say one short line (like \"Pulling up everything that fits…\") and wait for the app message with the first question." };
+  }
   // the wall: a new one for "something completely different" or a switch between films and series
-  if (a.fresh_start || U.brief.media !== media) {
-    await startWall({ fresh: true });
-    return { ok: true, ...funState(), next: "A new wall is on screen. " + funNext() };
+  if (U.brief.media !== media) {
+    fillWall({ fresh: true }).then((r) => afterFill(r === true ? null : r));
+    return { ok: true, next: "A new wall is filling. Say one short line and wait for the app message with the first question." };
   }
   for (const id of p.reject_ids || []) U.fun.reject(id);
   if (a.note) {
@@ -2805,36 +2809,92 @@ async function uRecommend(a = {}) {   // without a wall (it couldn't be built): 
 let F = null; // the funnel module, loaded with Usher
 const WALL_COLS = "id,tmdb_id,media_type,title,year,poster_path,rating,genres,runtime,original_language,votes,cast_names,directors,cert,mature,keywords,providers";
 const LANGN = { en: "English", hi: "Hindi", ta: "Tamil", te: "Telugu", ml: "Malayalam", ko: "Korean", ja: "Japanese", fr: "French", es: "Spanish" };
+// who counts and what may go on the wall: every person in play counts the same (Just Me: only you; Movie Night: everyone)
+function wallRules(fresh) {
+  const people = U.mode === "night" ? S.members : S.members.filter((m) => m.id === S.user.id);
+  const old = fresh && U.fun ? new Set(U.fun.order) : new Set();
+  const score = (t) => { const vals = people.map((m) => signal(m.id, t).v), mean = vals.reduce((a, b) => a + b, 0) / vals.length; return 0.7 * mean + 0.3 * Math.min(...vals); };
+  const ok = (t) => {
+    if (!t?.poster_path || t.media_type !== U.brief.media || old.has(t.id) || U.brief.rejected.includes(t.id)) return false;
+    if (t.media_type === "movie" && t.runtime && t.runtime < 60) return false;          // shorts and odd entries don't belong on the wall
+    if (!B.passesHard(U.brief, t) || people.some((m) => neverVeto(m.id, t))) return false;
+    const sig = people.map((m) => signal(m.id, t));
+    if (sig.some((x) => x.veto)) return false;                                         // someone said no
+    return !(U.mode === "night" ? sig.every((x) => x.watched) : sig.some((x) => x.watched));
+  };
+  return { ok, score };
+}
+// a wall built from the set: the funnel over it, the first question, the guests' copy
+function wallReady(set, score) {
+  for (const t of set) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
+  U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t) });
+  U.final = null; U.wallFrom = set.length; U.wall = "ready";
+  U.fun.nextQuestion();
+  paintWall(); renderQ(); nightWall(true);
+}
+// no particular wish ("anything good"): ~100 from the app picked by everyone's taste, as before
 async function startWall({ fresh = false } = {}) {
   try {
-    const media = U.brief.media;
-    const { data, error } = await sb.from("titles").select(WALL_COLS).eq("media_type", media).not("poster_path", "is", null).limit(3000);
+    const { ok, score } = wallRules(fresh);
+    const { data, error } = await sb.from("titles").select(WALL_COLS).eq("media_type", U.brief.media).not("poster_path", "is", null).limit(3000);
     if (error || !data?.length) throw new Error(error?.message || "no titles");
-    // every person in play counts the same (Just Me: only you; Movie Night: everyone in the room)
-    const people = U.mode === "night" ? S.members : S.members.filter((m) => m.id === S.user.id);
-    const old = fresh && U.fun ? new Set(U.fun.order) : new Set();
-    const score = new Map(), cands = [];
-    for (const t of data) {
-      if (old.has(t.id) || U.brief.rejected.includes(t.id)) continue;
-      if (media === "movie" && t.runtime && t.runtime < 60) continue;          // shorts and odd entries don't belong on the wall
-      if (people.some((m) => neverVeto(m.id, t))) continue;
-      const sig = people.map((m) => signal(m.id, t));
-      if (sig.some((x) => x.veto)) continue;                                   // someone said no
-      if (U.mode === "night" ? sig.every((x) => x.watched) : sig.some((x) => x.watched)) continue;
-      const vals = sig.map((x) => x.v), mean = vals.reduce((a, b) => a + b, 0) / vals.length;
-      score.set(t.id, 0.7 * mean + 0.3 * Math.min(...vals));
-      cands.push(t);
-    }
+    const cands = data.filter(ok), sc = new Map(cands.map((t) => [t.id, score(t)]));
     if (cands.length < 12) throw new Error("too few titles");
-    const set = F.startSet(cands, (t) => score.get(t.id) || 0);
-    for (const t of set) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
-    U.fun = new F.Funnel(set, { score, media, limits: (t) => B.passesHard(U.brief, t) });
-    U.final = null; U.why = new Map(); U.wallFrom = set.length;
-    U.fun.nextQuestion();
-    buildWall($("u-wall"), set); paintWall(); renderQ();
-    nightWall();
+    const set = F.startSet(cands, (t) => sc.get(t.id) || 0);
+    U.why = new Map();
+    buildWall($("u-wall"), []); await growWall(set); wallReady(set, sc);
     return true;
-  } catch (e) { console.warn("wall:", e.message); U.fun = null; $("u-wall").innerHTML = ""; $("u-count").textContent = ""; return false; }
+  } catch (e) { console.warn("wall:", e.message); U.fun = null; U.wall = null; $("u-wall").innerHTML = ""; $("u-count").textContent = ""; return false; }
+}
+// (owner, Dec 14 2026) the wall starts empty; what they first say fills it: the closest fits already in the app, then, if
+// that's under 100, fresh ones from outside it. They arrive one by one and the count goes up; then the questions cut it down.
+async function fillWall({ fresh = false } = {}) {
+  U.wall = "filling"; U.fun = null; U.final = null; U.why = new Map();
+  const grid = $("u-wall"); buildWall(grid, []); renderQ();
+  try {
+    const { ok, score } = wallRules(fresh);
+    const base = { media_type: U.brief.media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night" };
+    const near = await fn({ ...base, wall: "near" }, "usher-pick");
+    if (near?.specific === false) return await startWall({ fresh });
+    const ids = (near?.ids || []).map((x) => x.id);
+    let set = [];
+    if (ids.length) {
+      const { data } = await sb.from("titles").select(WALL_COLS).in("id", ids);
+      const byId = new Map((data || []).map((t) => [t.id, t]));
+      set = ids.map((id) => byId.get(id)).filter(ok).slice(0, F.START);
+      for (const x of near.ids) if (x.why) U.why.set(x.id, x.why);
+    }
+    const nearN = set.length;
+    await growWall(set);
+    if (set.length < F.START) {
+      const have = new Set(set.map((t) => t.id)), seen = seenIds();
+      const avoid = [...set, ...[...seen].map((id) => S.titles.get(id)).filter(Boolean)].map(nameYear).slice(0, 150);
+      const r = await fn({ ...base, wall: "fresh", need: F.START - set.length, avoid }, "usher-pick");
+      const more = (r?.cands || []).filter((t) => !have.has(t.id) && !seen.has(t.id) && ok(t)).slice(0, F.START - set.length);
+      set = [...set, ...more];
+      await growWall(more);
+    }
+    if (set.length < 12) return await startWall({ fresh });   // too little fits: fall back to their taste
+    const sc = new Map(set.map((t, i) => [t.id, (i < nearN ? 1 - 0.5 * i / nearN : 0.8 - 0.5 * (i - nearN) / (set.length - nearN)) + 0.4 * score(t)]));
+    wallReady(set, sc);
+    return { from: set.length, inApp: nearN };
+  } catch (e) { console.warn("fill:", e.message); return await startWall({ fresh }); }
+}
+// tiles join the wall one after another and the count goes up (instant with reduced motion)
+async function growWall(titles) {
+  const grid = $("u-wall"), count = $("u-count");
+  for (const t of titles) {
+    if (!S.titles.has(t.id)) S.titles.set(t.id, t);
+    grid.insertAdjacentHTML("beforeend", wallEl(t.id));
+    const el = grid.lastElementChild;
+    el.querySelector("img").dataset.src = poster(t.poster_path, "w185");
+    el.querySelector(".wt-cap").textContent = t.title;
+    el.onclick = () => openTitle(el.dataset.id);
+    const n = grid.children.length; grid.dataset.from = grid.dataset.left = n;
+    count.innerHTML = `<b>${n}</b> found`;
+    if (!RM.matches) { el.classList.add("back"); requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove("back"))); await new Promise((r) => setTimeout(r, 22)); }
+  }
+  trickle(grid);
 }
 const wallIds = () => U.final ? [...U.final.picks, U.final.surprise].filter(Boolean) : U.fun.alive();
 function funState() { return { left: U.fun.alive().length, of: U.wallFrom, answers: U.fun.answers() }; }
@@ -2885,11 +2945,14 @@ async function rankCut() {
   } catch (e) { console.warn("rank:", e.message); }
   finally { $("u-wall").classList.remove("busy"); }
 }
-async function firstQuestion() {
-  if (U.firstAsked || !U.talk) return; U.firstAsked = true;
-  if (!(await U.wallReady) || !U.fun?.open()) return;
-  const q = U.fun.open();
-  U.talk.nudge(`(App: the wall of ${U.wallFrom} titles is on their screen and the first question is on the card: "${q.question}" Answers: ${q.options.map((o) => o.label).join(" / ")}. If they haven't said what they want yet, ask it now in one short sentence.)`);
+// once the wall is full, Usher asks the first question
+function afterFill(r) {
+  if (!U.talk) return;
+  const q = U.fun?.open();
+  if (!U.fun) return U.talk.nudge("(App: the wall couldn't be filled just now. Say so in a few words and offer to just suggest a few: call recommend if they want that.)");
+  const how = r?.inApp != null ? ` (${r.inApp} from the app, ${U.wallFrom - r.inApp} new ones from outside it)` : " (picked from their taste)";
+  U.talk.nudge(q ? `(App: the wall is full: ${U.wallFrom} titles${how}. The first question is on the card: "${q.question}" Answers: ${q.options.map((o) => o.label).join(" / ")}. Ask it now in one short sentence, the count first, like "${U.wallFrom} to start with!")`
+    : `(App: the wall has ${U.wallFrom} titles${how}. Call recommend now.)`);
 }
 async function tapAnswer(label) {
   if (!U.fun?.open() || !U.talk) return;
@@ -2947,7 +3010,7 @@ function trickle(grid) {
 }
 async function openTitle(id) {
   let t = S.titles.get(id);
-  if (!t || t.overview === undefined) { const { data } = await sb.from("titles").select(TCOLS).eq("id", id).maybeSingle(); if (data) { S.titles.set(id, data); t = data; } }
+  if (!t || t.overview === undefined || t.fresh) { const { data } = await sb.from("titles").select(TCOLS).eq("id", id).maybeSingle(); if (data) { S.titles.set(id, data); t = data; } else if (t?.fresh) t = await ensureTitle(id) || t; }
   titleSheet(t);
 }
 function paintWall() { if (U.fun) animateWall($("u-wall"), $("u-count"), wallIds(), U.final, U.wallFrom); }
