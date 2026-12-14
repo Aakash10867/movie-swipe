@@ -2588,6 +2588,7 @@ function warmUsher() {
   fetch(`${SUPABASE_URL}/functions/v1/usher-token`, { method: "POST", headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY }, body: JSON.stringify({ warm: 1 }) }).catch(() => {});
   fetch(clip).then((r) => { if (!r.ok) fn({ voice: "Kore", lang }, "usher-intro").then(() => fetch(clip)).catch(() => {}); }).catch(() => {});
   import("./usher/brief.js?v=" + Date.now()).then((m) => { B = B || m; }).catch(() => {});
+  import("./usher/funnel.js?v=" + Date.now()).then((m) => { F = F || m; }).catch(() => {});
 }
 $("btn-usher").onclick = () => { if (U.talk) return $("usher").classList.remove("hidden"); uShow("u-start"); $("usher").classList.remove("hidden"); warmUsher(); };
 $("u-close").onclick = () => closeUsher();
@@ -2604,7 +2605,9 @@ function setUState(s) {
 async function startUsher(mode) {
   U.mode = mode; U.lines = []; U.shown = []; U.short = new Set(); U.votes = new Map(); U.joiners = new Map(); U.proposal = null; U.muted = false;
   B = B || await import("./usher/brief.js?v=" + Date.now());
-  U.brief = loadBrief(); U.qs = null;
+  F = F || await import("./usher/funnel.js?v=" + Date.now());
+  U.brief = loadBrief(); U.qs = null; U.fun = null; U.final = null; U.why = new Map(); U.firstAsked = false;
+  U.wallReady = startWall();   // the wall builds while Usher connects
   $("u-mute").textContent = "🔇 Mute";
   uShow("u-live"); setUState("connecting"); renderUCards(); renderShort(); renderPeople2(); renderBrief(); renderQ();
   $("u-lock").classList.toggle("hidden", mode !== "night");
@@ -2615,7 +2618,7 @@ async function startUsher(mode) {
       getHeaders: async () => ({ apikey: SUPABASE_KEY, Authorization: `Bearer ${(await sb.auth.getSession()).data.session?.access_token}` }),
       introBase: INTRO_BASE,   // intro2-Kore-<lang>.m4a lives in Storage (usher-intro); no intro.json there, so without a clip the mic opens straight away
       grantBody: ({ style }) => ({ room_id: S.room.id, mode, lang: "auto", style }),
-      onState: setUState,
+      onState: (s) => { setUState(s); if (s === "listening") firstQuestion(); },
       onTranscript: (lines) => { U.lines = lines; },
       onLevel: (l) => { $("u-orb").style.transform = `scale(${1 + Math.min(0.25, l * 4)})`; },
       onCall: usherCall,
@@ -2685,9 +2688,8 @@ const briefT = (t) => ({ id: shortId(t.id), title: t.title, year: t.year, stream
 async function usherCall(name, a) {
   try {
     if (name === "update_brief") return await uUpdateBrief(a);
-    if (name === "recommend") return await uRecommend(a);
-    if (name === "start_questions") return uStartQuestions(a.questions);
-    if (name === "ask_question") return uAskQuestion(a);
+    if (name === "answer") return await funAnswer(a.option, "voice");
+    if (name === "recommend") return U.fun ? await funFinish() : await uRecommend(a);
     if (name === "show_titles") {
       const ids = (a.ids || []).map(fromShort).filter(Boolean);
       const ts = (await Promise.all([...ids.map(ensureTitle), ...(a.names || []).slice(0, 6).map(findByName)])).filter(Boolean).slice(0, 6);
@@ -2765,16 +2767,25 @@ async function showPicks(picks) {
 async function uUpdateBrief(a) {
   const p = { ...a };
   if (Array.isArray(a.reject_ids)) p.reject_ids = a.reject_ids.map(fromShort).filter(Boolean);
+  const media = U.brief.media;
   B.applyPatch(U.brief, p);
-  if (U.qs?.open && (a.note || a.reject_ids?.length)) { B.answered(U.qs); renderQ(); }
   saveBrief(); renderBrief();
-  if (U.qs && B.questionsLeft(U.qs) > 0) return { ok: true, brief: B.describe(U.brief), next: `Ask the next question with ask_question (${B.questionsLeft(U.qs)} to go). Don't suggest titles yet.` };
-  if (U.qs) { U.qs = null; renderQ(); return { ok: true, brief: B.describe(U.brief), next: "That was the last question: call recommend now." }; }
-  return { ok: true, brief: B.describe(U.brief), next: "Call recommend if they want suggestions." };
+  if (!U.fun) return { ok: true, brief: B.describe(U.brief), next: "Call recommend if they want suggestions." };
+  // the wall: a new one for "something completely different" or a switch between films and series
+  if (a.fresh_start || U.brief.media !== media) {
+    await startWall({ fresh: true });
+    return { ok: true, ...funState(), next: "A new wall is on screen. " + funNext() };
+  }
+  for (const id of p.reject_ids || []) U.fun.reject(id);
+  if (a.note) {
+    if (U.final) { U.final = null; U.fun.reopen(); U.fun.steps = U.fun.steps.filter((s) => s.kind === "reject"); }   // after the final picks a new wish widens again, then cuts
+    U.fun.skipOpen();
+    await rankCut();
+  }
+  if (U.final && p.reject_ids?.length) return await funFinish();
+  return funAfter();
 }
-async function uRecommend(a = {}) {
-  if (U.qs && B.questionsLeft(U.qs) > 0 && !a.stop_questions) return { error: `Question mode: ${B.questionsLeft(U.qs)} question(s) still to ask. Use ask_question. Only pass stop_questions if they asked to stop the questions.` };
-  if (U.qs) { U.qs = null; renderQ(); }
+async function uRecommend(a = {}) {   // without a wall (it couldn't be built): the picker suggests, as before Dec 14 2026
   const b = U.brief;
   const shortlist = b.shortlist.map((id) => nameYear(S.titles.get(id))).filter(Boolean);
   const avoid = [...new Set([...b.shown, ...b.rejected, ...seenIds()])].filter((id) => !b.shortlist.includes(id)).map((id) => nameYear(S.titles.get(id))).filter(Boolean).slice(-150);
@@ -2785,45 +2796,215 @@ async function uRecommend(a = {}) {
   const shown = await showPicks(picks);
   return { shown, brief: B.describe(b), say: "Talk about these only: a few words each on why it fits what they said. 'kept' ones were already on screen and still fit; the wildcard is a surprise, say so." };
 }
-function uStartQuestions(n) {
-  U.qs = B.startQuestions(n); renderQ();
-  return { ok: true, questions: U.qs.target, next: `Question mode: ask ${U.qs.target} questions, one at a time, with ask_question. Write each about what is still unclear from the brief, never about what they already said. Brief: ${B.describe(U.brief)}` };
+
+// =====================================================================================================================
+// ---------- the wall (owner, Dec 14 2026): Usher opens with ~100 posters and every answer cuts them down (usher/funnel.js) ----------
+// The set lives on the phone, so a cut is instant; the code picks the question that splits what's left best; the voice model
+// says it. 3 columns, scroll; posters load one after another (not all at once) so the data trickles in.
+// =====================================================================================================================
+let F = null; // the funnel module, loaded with Usher
+const WALL_COLS = "id,tmdb_id,media_type,title,year,poster_path,rating,genres,runtime,original_language,votes,cast_names,directors,cert,mature,keywords,providers";
+const LANGN = { en: "English", hi: "Hindi", ta: "Tamil", te: "Telugu", ml: "Malayalam", ko: "Korean", ja: "Japanese", fr: "French", es: "Spanish" };
+async function startWall({ fresh = false } = {}) {
+  try {
+    const media = U.brief.media;
+    const { data, error } = await sb.from("titles").select(WALL_COLS).eq("media_type", media).not("poster_path", "is", null).limit(3000);
+    if (error || !data?.length) throw new Error(error?.message || "no titles");
+    // every person in play counts the same (Just Me: only you; Movie Night: everyone in the room)
+    const people = U.mode === "night" ? S.members : S.members.filter((m) => m.id === S.user.id);
+    const old = fresh && U.fun ? new Set(U.fun.order) : new Set();
+    const score = new Map(), cands = [];
+    for (const t of data) {
+      if (old.has(t.id) || U.brief.rejected.includes(t.id)) continue;
+      if (media === "movie" && t.runtime && t.runtime < 60) continue;          // shorts and odd entries don't belong on the wall
+      if (people.some((m) => neverVeto(m.id, t))) continue;
+      const sig = people.map((m) => signal(m.id, t));
+      if (sig.some((x) => x.veto)) continue;                                   // someone said no
+      if (U.mode === "night" ? sig.every((x) => x.watched) : sig.some((x) => x.watched)) continue;
+      const vals = sig.map((x) => x.v), mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+      score.set(t.id, 0.7 * mean + 0.3 * Math.min(...vals));
+      cands.push(t);
+    }
+    if (cands.length < 12) throw new Error("too few titles");
+    const set = F.startSet(cands, (t) => score.get(t.id) || 0);
+    for (const t of set) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
+    U.fun = new F.Funnel(set, { score, media, limits: (t) => B.passesHard(U.brief, t) });
+    U.final = null; U.why = new Map(); U.wallFrom = set.length;
+    U.fun.nextQuestion();
+    buildWall($("u-wall"), set); paintWall(); renderQ();
+    nightWall();
+    return true;
+  } catch (e) { console.warn("wall:", e.message); U.fun = null; $("u-wall").innerHTML = ""; $("u-count").textContent = ""; return false; }
 }
-function uAskQuestion(a) {
-  if (!U.qs) U.qs = B.startQuestions(1);
-  const opts = (a.options || []).map((x) => String(x).slice(0, 40)).filter(Boolean).slice(0, 4);
-  B.asked(U.qs, String(a.question || "").slice(0, 140), opts); renderQ();
-  return { ok: true, number: U.qs.answered + 1, of: U.qs.target, next: "Say the question now (one short sentence). When they answer, call update_brief with their answer and any extra details they give." };
+const wallIds = () => U.final ? [...U.final.picks, U.final.surprise].filter(Boolean) : U.fun.alive();
+function funState() { return { left: U.fun.alive().length, of: U.wallFrom, answers: U.fun.answers() }; }
+function funNext() {
+  const q = U.fun.open();
+  return q ? `Next question, on their screen: "${q.question}" Answers: ${q.options.map((o) => o.label).join(" / ")}. Ask it now in one short sentence (the count first, like "Down to 31!").`
+    : "Say something short; the app will finish.";
+}
+// after any change: cut the wall, then the next question or the final picks
+async function funAfter() {
+  const q = U.fun.nextQuestion();
+  if (!q) return await funFinish();
+  paintWall(); renderQ(); nightWall();
+  return { ok: true, ...funState(), next: funNext() };
+}
+async function funAnswer(label, via) {
+  if (!U.fun) return { error: "There's no question on screen. Use update_brief with what they said." };
+  const q = U.fun.open();
+  if (!q) return { error: "There's no question open. Use update_brief with what they said, or recommend." };
+  const r = U.fun.answer(String(label || "").trim() === "*" || /^(any|doesn'?t matter|either)$/i.test(String(label || "").trim()) ? "*" : label);
+  if (!r) return { error: `"${label}" isn't one of the answers on the card (${q.options.map((o) => o.label).join(" / ")}). If they said something else, use update_brief with their words.` };
+  B.applyPatch(U.brief, { note: `${q.question} → ${r.label === "*" ? "doesn't matter" : r.label}` }); saveBrief(); renderBrief();
+  return await funAfter();
+}
+async function funFinish() {
+  if (!U.fun) return await uRecommend();
+  U.final = U.fun.finish();
+  const ids = [...U.final.picks, U.final.surprise].filter(Boolean);
+  const full = (await Promise.all(ids.map(ensureTitle))).filter(Boolean);
+  paintWall(); renderQ(); nightWall();
+  const why = U.fun.answers().join(", ");
+  return { ok: true, final: true, of: U.wallFrom,
+    picks: full.map((t) => ({ ...briefT(t), why: U.why.get(t.id) || why || "high on your list", ...(t.id === U.final.surprise ? { surprise: true } : {}) })),
+    say: "These are the final picks on screen (the wall shrank to them). Talk about these only: a few words each on why it fits; the surprise was cut along the way but is worth a look, say so. Then ask which one." };
+}
+// a free-form wish: the picker reads what's left and says which fit (a few seconds); the wall shows it's thinking
+async function rankCut() {
+  const ids = U.fun.alive(); if (ids.length <= F.FLOOR) return;
+  const rows = ids.slice(0, 120).map((id, i) => { const t = S.titles.get(id) || U.fun.titles.get(id);
+    return { i, line: `${t.title} (${t.year || "?"}; ${(t.genres || []).slice(0, 3).join("/")}; ${LANGN[t.original_language] || t.original_language}${t.runtime && t.media_type === "movie" ? `; ${t.runtime} min` : ""})` }; });
+  $("u-wall").classList.add("busy");
+  try {
+    const people = U.mode === "night" ? S.members.map((m) => `${m.name?.split(" ")[0] || "Someone"}${m.note ? `: "${m.note}"` : ""}`) : [];
+    const r = await fn({ media_type: U.brief.media, notes: B.notesForPicker(U.brief), rank: rows, group: U.mode === "night", people }, "usher-pick");
+    const fits = (r?.fits || []).map((i) => ids[i]).filter(Boolean);
+    for (const [k, v] of Object.entries(r?.why || {})) if (ids[k]) U.why.set(ids[k], v);
+    if (fits.length) U.fun.keep(fits);
+  } catch (e) { console.warn("rank:", e.message); }
+  finally { $("u-wall").classList.remove("busy"); }
+}
+async function firstQuestion() {
+  if (U.firstAsked || !U.talk) return; U.firstAsked = true;
+  if (!(await U.wallReady) || !U.fun?.open()) return;
+  const q = U.fun.open();
+  U.talk.nudge(`(App: the wall of ${U.wallFrom} titles is on their screen and the first question is on the card: "${q.question}" Answers: ${q.options.map((o) => o.label).join(" / ")}. If they haven't said what they want yet, ask it now in one short sentence.)`);
 }
 async function tapAnswer(label) {
-  if (!U.qs?.open || !U.talk) return;
-  const q = U.qs.open.question;
-  B.applyPatch(U.brief, { note: `${q} → ${label}` }); B.answered(U.qs); renderBrief();
-  const left = B.questionsLeft(U.qs);
-  if (!left) { U.qs = null; }
-  renderQ();
-  U.talk.nudge(left ? `(App: they tapped "${label}" for "${q}". It's in the brief. Ask the next question with ask_question.)` : `(App: they tapped "${label}" for "${q}". That was the last question: call recommend now.)`);
+  if (!U.fun?.open() || !U.talk) return;
+  const q = U.fun.open().question;
+  const r = await funAnswer(label === "Doesn't matter" ? "*" : label, "tap");
+  if (r.final) U.talk.nudge(`(App: they tapped "${label}" for "${q}". That finished it: the final picks are on screen: ${r.picks.map((p) => `${p.title} [${p.id}]${p.surprise ? " (surprise)" : ""} — ${p.why}`).join("; ")}. Talk about them.)`);
+  else if (!r.error) U.talk.nudge(`(App: they tapped "${label}" for "${q}". Down to ${r.left} of ${r.of}. ${r.next})`);
 }
+$("u-ask").onclick = async () => {   // "Just pick": stop narrowing
+  if (!U.talk || !U.fun || U.final) return;
+  const r = await funFinish();
+  U.talk.nudge(`(App: they tapped "Just pick". The final picks are on screen: ${r.picks.map((p) => `${p.title} [${p.id}]${p.surprise ? " (surprise)" : ""} — ${p.why}`).join("; ")}. Talk about them.)`);
+};
 function renderQ() {
-  const q = U.qs?.open, box = $("u-q");
+  const q = U.fun && !U.final ? U.fun.open() : null, box = $("u-q");
   box.classList.toggle("hidden", !q);
-  $("u-ask").classList.toggle("hidden", !!U.qs);
+  $("u-ask").classList.toggle("hidden", !U.fun || !!U.final);
   if (q) {
-    box.innerHTML = `<div class="q-meta">Question ${U.qs.answered + 1} of ${U.qs.target} · or just say it in your own words</div><div class="q-text">${esc(q.question)}</div>
-      <div class="q-opts">${q.options.map((l) => `<button data-o="${esc(l)}">${esc(l)}</button>`).join("")}<button data-o="Doesn't matter" class="any">Doesn't matter</button></div>`;
+    const n = U.fun.steps.filter((s) => s.kind === "q").indexOf(q) + 1;
+    box.innerHTML = `<div class="q-meta">Question ${n} · tap or just say it</div><div class="q-text">${esc(q.question)}</div>
+      <div class="q-opts">${q.options.map((o) => `<button data-o="${esc(o.label)}">${esc(o.label)}</button>`).join("")}<button data-o="Doesn't matter" class="any">Doesn't matter</button></div>`;
     box.querySelectorAll("[data-o]").forEach((b) => b.onclick = () => tapAnswer(b.dataset.o));
   }
-  nightSend("ask", q ? { id: U.qs.asked, text: q.question, options: q.options } : { id: null });
+  nightSend("ask", q ? { id: q.id, text: q.question, options: q.options.map((o) => o.label) } : { id: null });
 }
 function renderBrief() {
   const n = U.brief?.notes || [], lim = U.brief ? B.limitsText(U.brief) : "";
   $("u-brief").textContent = n.length || lim ? "🧭 " + [lim, ...n.slice(-3).map((x) => x.text)].filter(Boolean).join(" · ") : "";
 }
-$("u-ask").onclick = () => {
-  if (!U.talk || !B) return;
-  const r = uStartQuestions(4);
-  U.talk.nudge(`(App: they tapped "Ask me questions". ${r.next.slice(0, 200)})`);
-};
+
+// --- drawing the wall (the host's and a guest's use the same code) ---
+const wallEl = (id) => `<div class="wt" data-id="${esc(id)}"><div class="wt-in"><img data-src="" alt=""><div class="wt-cap"></div><div class="wt-tag"></div></div></div>`;
+function buildWall(grid, titles) {
+  grid.classList.remove("final");
+  grid.innerHTML = titles.map((t) => wallEl(t.id)).join("");
+  grid.querySelectorAll(".wt").forEach((el, i) => {
+    const t = titles[i];
+    el.querySelector("img").dataset.src = poster(t.poster_path, "w185");
+    el.querySelector(".wt-cap").textContent = t.title;
+    el.onclick = () => openTitle(el.dataset.id);
+  });
+  grid.dataset.from = titles.length; grid.dataset.left = titles.length;
+  trickle(grid);
+}
+// posters load one after another, two at a time, top first (owner: "one after the other, not at the same time")
+function trickle(grid) {
+  const queue = [...grid.querySelectorAll("img")].filter((im) => !im.src && im.dataset.src);
+  const next = () => {
+    const im = queue.shift(); if (!im) return;
+    if (!grid.isConnected) return;
+    im.onload = im.onerror = () => { im.closest(".wt")?.classList.add("ready"); next(); };
+    im.src = im.dataset.src;
+  };
+  next(); next();
+}
+async function openTitle(id) {
+  let t = S.titles.get(id);
+  if (!t || t.overview === undefined) { const { data } = await sb.from("titles").select(TCOLS).eq("id", id).maybeSingle(); if (data) { S.titles.set(id, data); t = data; } }
+  titleSheet(t);
+}
+function paintWall() { if (U.fun) animateWall($("u-wall"), $("u-count"), wallIds(), U.final, U.wallFrom); }
+// the cut: tiles that leave flip away, the rest slide together (FLIP), the count ticks down; at the end the picks grow big
+function animateWall(grid, count, ids, final, from) {
+  const keep = new Set(ids), still = RM.matches;
+  const els = [...grid.children];
+  const shown = (e) => !e.classList.contains("hide");
+  const leaving = els.filter((e) => shown(e) && !keep.has(e.dataset.id));
+  const entering = els.filter((e) => !shown(e) && keep.has(e.dataset.id));
+  tickCount(count, Number(grid.dataset.left) || from, ids.length, from, final);
+  grid.dataset.left = ids.length;
+  const settle = () => {
+    const stay = els.filter((e) => shown(e) && keep.has(e.dataset.id));
+    const first = new Map(stay.map((e) => [e, e.getBoundingClientRect()]));
+    for (const e of leaving) { e.classList.add("hide"); e.classList.remove("out"); }
+    for (const e of entering) { e.classList.remove("hide"); e.classList.add("back"); }
+    grid.classList.toggle("final", !!final);
+    if (final) {   // the picks in order, the surprise last, with why lines
+      ids.forEach((id, i) => { const e = els.find((x) => x.dataset.id === id); if (!e) return; grid.appendChild(e);
+        e.querySelector(".wt-tag").textContent = final.surprise === id ? "✨ Surprise" : `#${i + 1}`;
+        const im = e.querySelector("img"), t = S.titles.get(id); if (t?.poster_path) im.src = poster(t.poster_path, "w342"); });
+      grid.scrollIntoView({ behavior: still ? "auto" : "smooth", block: "start" });
+    } else els.forEach((e) => { e.querySelector(".wt-tag").textContent = ""; });
+    if (!still) for (const [e, r] of first) {
+      const n = e.getBoundingClientRect(); if (!n.width) continue;
+      e.style.transition = "none";
+      e.style.transform = `translate(${r.left - n.left}px, ${r.top - n.top}px) scale(${r.width / n.width})`;
+      e.style.transformOrigin = "top left";
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      for (const e of first.keys()) { e.style.transition = ""; e.style.transform = ""; }
+      for (const e of entering) e.classList.remove("back");
+    }));
+  };
+  if (still || !leaving.length) return settle();
+  leaving.forEach((e, i) => setTimeout(() => e.classList.add("out"), Math.min(i * 8, 260)));
+  setTimeout(settle, Math.min(leaving.length * 8, 260) + 340);
+}
+function tickCount(el, a, b, from, final) {
+  if (final) { el.innerHTML = `<b>Your 3</b> + a surprise <span class="muted">from ${from}</span>`; return; }
+  const t0 = performance.now(), dur = RM.matches || a === b ? 0 : 650;
+  const step = (now) => {
+    const k = dur ? Math.min(1, (now - t0) / dur) : 1, v = Math.round(a + (b - a) * (1 - Math.pow(1 - k, 3)));
+    el.innerHTML = `<b>${v}</b> left <span class="muted">of ${from}</span>`;
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+// Movie Night: the guests see the same wall and the same cuts
+function nightWall(to = null) {
+  if (!U.fun || U.mode !== "night") return;
+  const titles = U.fun.order.map((id) => { const t = S.titles.get(id) || U.fun.titles.get(id); return { id, title: t.title, year: t.year, poster_path: t.poster_path }; });
+  if (to || U.wallSentFor !== U.fun) { U.wallSentFor = U.fun; nightSend("wall", { titles }); }
+  nightSend("alive", { ids: wallIds(), final: U.final ? { picks: U.final.picks, surprise: U.final.surprise } : null, from: U.wallFrom });
+}
+
 // Movie Night: people who joined answer the same card on their phones; their answers go into the brief with their name
 function renderJoinQ() {
   const q = U.jQ, box = $("j-q");
@@ -2895,7 +3076,7 @@ function subscribeNight() {
     if (!(U.mode === "night" && U.talk)) return;
     U.joiners.set(p.from, p.name || "Someone"); renderPeople2();
     U.talk.nudge(`(App message: ${p.name} joined Movie Night on their own phone. They can see the titles you show and vote on them.)`);
-    if (U.shown.length) showOnUsher(U.shown); renderShort(); if (B) renderQ();
+    if (U.shown.length) showOnUsher(U.shown); renderShort(); if (B && F) renderQ(); nightWall(true);
   });
   on("leave", (p) => { if (U.joiners.delete(p.from)) { renderPeople2(); U.talk?.nudge(`(App message: ${p.name} left Movie Night.)`); } });
   on("vote", (p) => {
@@ -2905,12 +3086,17 @@ function subscribeNight() {
     const t = S.titles.get(p.id);
     U.talk.nudge(`(App message: ${p.name} voted ${p.v > 0 ? "thumbs up 👍" : "thumbs down 👎"} on ${t?.title || "a title"}. Take it into account; you don't have to answer this message.)`);
   });
-  on("answer", (p) => {
-    if (!(U.mode === "night" && U.talk) || !U.joiners.has(p.from) || !U.qs?.open || U.qs.asked !== p.qid) return;
+  on("answer", (p) => {   // a guest's tap cuts the wall too; titles go only when NOBODY chose their answer
+    if (!(U.mode === "night" && U.talk) || !U.joiners.has(p.from) || !U.fun || U.final) return;
     const who = (p.name || "").split(" ")[0];
-    B.applyPatch(U.brief, { note: `${who}: ${U.qs.open.question} → ${p.o}` }); renderBrief();
-    U.talk.nudge(`(App message: ${who} answered "${p.o}" on their phone. It's in the brief; carry on.)`);
+    const r = U.fun.answer(p.o === "Doesn't matter" ? "*" : p.o, p.qid, false);
+    if (!r) return;
+    B.applyPatch(U.brief, { note: `${who}: ${r.step.question} → ${p.o}` }); renderBrief();
+    paintWall(); nightWall();
+    U.talk.nudge(`(App message: ${who} tapped "${p.o}" on their phone for "${r.step.question}". The wall now has ${U.fun.alive().length}. Carry on; you don't have to answer this.)`);
   });
+  on("wall", (p) => { if (U.joinedHost === p.from) { for (const t of p.titles || []) if (!S.titles.has(t.id)) S.titles.set(t.id, t); U.jWall = p.titles || []; buildWall($("j-wall"), U.jWall); renderJoinCards(); } });
+  on("alive", (p) => { if (U.joinedHost === p.from && U.jWall?.length) animateWall($("j-wall"), $("j-count"), p.ids || [], p.final, p.from); });
   on("note", (p) => { if (U.mode === "night" && U.talk && U.joiners.has(p.from)) U.talk.nudge(`(App message: ${p.name} typed: "${String(p.text).slice(0, 80)}")`); });
   on("confirm", (p) => onConfirm(p));
   // ---- room membership changes ----
@@ -3001,7 +3187,8 @@ function showNightBanner(p) {
 function hideNightBanner() { $("night-banner").classList.add("hidden"); }
 function joinNight(host, name) {
   hideNightBanner();
-  U.joinedHost = host; U.jCards = []; U.jShort = []; U.myVotes = new Map(); U.jQ = null; U.jA = null; renderJoinQ();
+  U.joinedHost = host; U.jCards = []; U.jShort = []; U.myVotes = new Map(); U.jQ = null; U.jA = null; U.jWall = []; renderJoinQ();
+  $("j-wall").innerHTML = ""; $("j-count").textContent = "";
   $("u-join-title").textContent = `🍿 Movie Night with ${(name || "your room").split(" ")[0]}`;
   uShow("u-join"); $("usher").classList.remove("hidden");
   renderJoinCards(); renderJoinShort();
@@ -3018,7 +3205,7 @@ function renderJoinCards() {
   $("j-cards").innerHTML = (U.jCards || []).map((t) => {
     const v = U.myVotes?.get(t.id) || 0;
     return `<div class="uc">${tile(t)}<div class="vb"><button data-v="1" data-id="${esc(t.id)}" class="${v > 0 ? "on" : ""}">👍</button><button data-v="-1" data-id="${esc(t.id)}" class="${v < 0 ? "on" : ""}">👎</button></div></div>`;
-  }).join("") || `<div class="muted small">Waiting for Usher to suggest something…</div>`;
+  }).join("") || (U.jWall?.length ? "" : `<div class="muted small">Waiting for Usher to suggest something…</div>`);
   $("j-cards").querySelectorAll(".tile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id)));
   $("j-cards").querySelectorAll("[data-v]").forEach((b) => b.onclick = () => {
     const v = Number(b.dataset.v); U.myVotes.set(b.dataset.id, v); renderJoinCards();

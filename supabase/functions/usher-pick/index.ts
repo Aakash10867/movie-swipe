@@ -95,6 +95,28 @@ Deno.serve(async (req) => {
     const kind = media === "movie" ? "films" : "TV series";
     const notes = list(b.notes, 12), shortlist = list(b.shortlist, 4), avoid = list(b.avoid, 150);
     const t = b.taste ?? {};
+
+    // the funnel (Dec 14 2026): the titles on their screen, numbered; say which still fit what they just said, best first
+    if (Array.isArray(b.rank)) {
+      const rows = b.rank.slice(0, 120).map((r: any) => `${Number(r.i)}. ${String(r.line ?? "").slice(0, 160)}`);
+      const rp = `${b.group ? "A small group in India is" : "A person in India is"} narrowing down ${kind} to watch. These are the titles still on their screen:
+${rows.join("\n")}
+
+What they've said (oldest first; "NOW" lines matter most):
+${notes.map((n) => "- " + n).join("\n") || "- (nothing yet)"}
+
+Which of the titles above fit what they said, especially the NOW lines? Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it.
+Return JSON: {"fits": [numbers, best fit first], "why": {"<number>": string (max 10 words) for the top 4 only}}`;
+      try {
+        const r = await ask(rp);
+        const valid = new Set(b.rank.map((x: any) => Number(x.i)));
+        const fits = (Array.isArray(r.out?.fits) ? r.out.fits : []).map(Number).filter((i: number) => valid.has(i));
+        const why: Record<string, string> = {};
+        for (const [k, v] of Object.entries(r.out?.why ?? {})) if (valid.has(Number(k))) why[k] = String(v).slice(0, 80);
+        return json({ fits: [...new Set(fits)], why, model: r.model });
+      } catch (e) { return json({ error: (e as Error).message }, 502); }
+    }
+
     const prompt = `You pick ${kind} for ${b.group ? "a small group in India watching together" : "a person in India"}. Suggest what they asked for in THIS conversation.
 
 What they've said in this conversation (oldest first; "NOW" lines matter most, earlier lines still count unless the NOW lines change them):

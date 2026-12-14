@@ -8,7 +8,7 @@ Swipe films and series together, see what you both want, and get AI picks that l
 - **Edge function `labels`:** which of a room's own categories each title is in (many per title): fingerprint match, then one batched Gemini check. A category chip shows only its own cards; ✨ Any is unaffected; swipes never change labels
 - **Data:** TMDB (posters, details, where to stream in India)
 
-Swipe: → want · ← not interested · ↑ watched (then 👍/👎) · ↓ maybe (labels sit on the card edges; arrow keys work on a computer). Tap a card for the full summary. Undo appears for 8 s after each swipe; Usher is the 🎤 in the header.
+Swipe: → want · ← not interested · ↑ watched (then 👍/👎) · ↓ maybe (labels sit on the card edges; arrow keys work on a computer). Tap a card for the full summary. Undo appears for 8 s after each swipe; Usher is the 🎤 in the header. Usher opens with a wall of about 100 posters (3 columns, loading one by one); each answer, tapped or spoken, cuts the wall at once until the best 3 plus a surprise are left (usher/funnel.js; in Movie Night a title goes only when nobody chose its answer).
 
 Room icon: the header shows only the room's icon; tap it for the room sheet (switch rooms, settings), tap the big icon to change it — Emoji, **Ours** (the room's own cut-out stickers, photos and GIFs; ＋ adds, long-press removes), Stickers (Noto animated emoji + GIPHY search). Background removal runs on the phone (@imgly/background-removal).
 
