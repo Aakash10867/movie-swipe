@@ -3336,12 +3336,14 @@ const hushed = () => !!(U.quiet && U.fun && !U.final && !U.fun.open()?.offer);
 const uSay = (text) => { const t = U.talk; if (!t || !text || hushed()) return; (t.say || t.nudge)(text); };
 const uSayNow = (text) => { const t = U.talk; if (!t || !text || hushed()) return; (t.sayNow || t.say || t.nudge)(text); };
 const uHush = () => U.talk?.hush?.();
-// the mic follows the mode: off while Usher is quiet ("🎙 Talk" turns it on), back on for the picks
+// (Dec 16 2026, owner: don't turn the mic off) the mic stays as they set it (Mute / Unmute is always there); while the
+// questions are on screen, silence is normal, so the talk doesn't ask "Still there?"
 function applyMic() {
   const t = U.talk, h = hushed();
-  if (U.micHushed !== h) { U.micHushed = h; U.muted = h; }
-  if (t && (U.micSent !== U.muted || U.micTalk !== t)) { U.micSent = U.muted; U.micTalk = t; t.setMuted(U.muted); }
-  const b = $("u-mute"); if (b) b.textContent = U.muted ? (h ? "🎙 Talk" : "🎙 Unmute") : "🔇 Mute";
+  if (t && U.micTalk !== t) { U.micTalk = t; U.micSent = undefined; U.micScreen = undefined; }
+  if (t && U.micSent !== U.muted) { U.micSent = U.muted; t.setMuted(U.muted); }
+  if (t && U.micScreen !== h) { U.micScreen = h; t.setOnScreen?.(h); }
+  const b = $("u-mute"); if (b) b.textContent = U.muted ? "🎙 Unmute" : "🔇 Mute";
 }
 async function busyWhile(p) { const t = U.talk; t?.hold?.(true); try { return await p; } finally { t?.hold?.(false); } }
 const fromShort = (s) => { const m = String(s || "").trim().replace(/^\[|\]$/g, "").match(/^([mt])(\d+)$/i); return m ? `${m[1].toLowerCase() === "t" ? "tv" : "movie"}:${m[2]}` : null; };
@@ -3393,7 +3395,7 @@ function setUState(s) {
 
 async function startUsher(mode) {
   U.paused = false; renderResume();
-  U.mode = mode; U.lines = []; U.shown = []; U.short = new Set(); U.votes = new Map(); U.joiners = new Map(); U.proposal = null; U.muted = false; U.quiet = false; U.micHushed = undefined; U.micSent = undefined;
+  U.mode = mode; U.lines = []; U.shown = []; U.short = new Set(); U.votes = new Map(); U.joiners = new Map(); U.proposal = null; U.muted = false; U.quiet = false; U.micTalk = null;
   B = B || await import("./usher/brief.js?v=" + Date.now());
   F = F || await import("./usher/funnel.js?v=" + Date.now());
   U.brief = loadBrief(); U.qs = null; U.fun = null; U.final = null; U.why = new Map(); U.wall = null; U.agreed = new Set();
@@ -3523,7 +3525,7 @@ async function usherCall(name, a) {
   try {
     if (name === "update_brief") return await uUpdateBrief(a);
     if (name === "answer") return await funAnswer(a.option, "voice");
-    if (name === "recommend") return U.wall === "filling" ? { error: "The wall is still filling. Wait for the app message." } : U.fun ? await funFinish() : await uRecommend(a);
+    if (name === "recommend") return U.wall === "filling" ? { error: "The wall is still filling. Wait for the app message." } : U.fun ? (U.final ? { ok: true, final: true, note: "Usher's picks are already on screen and stay as they are." } : await funFinish(U.fun.open()?.offer ? offerPicks(U.fun.open()) : null)) : await uRecommend(a);
     if (name === "show_titles") {
       const ids = (a.ids || []).map(fromShort).filter(Boolean);
       const ts = (await Promise.all([...ids.map(ensureTitle), ...(a.names || []).slice(0, 6).map(findByName)])).filter(Boolean).slice(0, 6);
@@ -3607,12 +3609,12 @@ async function uUpdateBrief(a) {
   if (U.wall === "filling") {   // more of the wish arrived mid-fill: kept, and read on the wall as soon as it's ready (Dec 15 2026: no restart, no wait)
     if (a.fresh_start) { busyWhile(fillWall({ fresh: true })).then((r) => afterFill(r === true ? null : r)); return { ok: true, next: "A new wall is filling. Say one short line and wait for the app message with the first question." }; }
     if (a.note) U.pendingNote = true;
-    return { ok: true, next: "Got it; the app uses that as soon as the wall is ready. Say a few words back, then wait for the app message with the first question." };
+    return { ok: true, next: "Got it; the app uses that as soon as the wall is ready. Say a few words back and nothing else." };
   }
   if (!U.fun || a.fresh_start) {   // their first words (or "something completely different"): fill the wall from them
     U.pendingNote = false;
     busyWhile(fillWall({ fresh: !!a.fresh_start })).then((r) => afterFill(r === true ? null : r));
-    return { ok: true, next: "The app is filling the wall from what they said (a few seconds). Say one short line (like \"Pulling up what fits…\"), then ask ONE short, easy question about what matters most to them in it (a mood, how it should end, or anything else that fits their wish). Whatever they say goes into update_brief. The app message with the first card comes soon." };
+    return { ok: true, next: "The app is filling the wall from what they said (a few seconds). Say one short line (like \"Pulling up what fits…\") and nothing else: no questions (they'll show on screen). If they say more, it goes into update_brief." };
   }
   // the wall: a new one for "something completely different" or a switch between films and series
   if (U.brief.media !== media) {
@@ -3631,6 +3633,10 @@ async function uUpdateBrief(a) {
   if (act === "more") {
     const r = U.final ? await keepGoing(false) : await funAnswer("Keep going", "voice");
     if (String(a.note).trim().split(/\s+/).length <= 7) return r;
+  }
+  if (a.note && hushed()) {   // (Dec 16 2026) said out loud while questions are on screen: same as typing it
+    typeAnswer(a.note, { via: "voice", noted: true });
+    return { ok: true, next: "Say \"Got it\" or nothing at all: the next question is already on their screen. Don't read it out and don't ask them to type." };
   }
   if (a.note) {
     if (U.final) { U.final = null; U.fun.reopen(); paintWall(); }   // after the final picks they can keep going: nothing was cut
@@ -3689,6 +3695,7 @@ function wallReady(set, score, story = []) {
   for (const t of set) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
   U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t), story });
   U.final = null; U.wallFrom = set.length; U.wall = "ready"; U.ahead = new Map(); U.logged = new Set();
+  U.quiet = true; U.flat = 0; U.pivots = 0; U.qNo = 0;   // questions are on screen from here (Dec 16 2026)
   U.qsAll = [...story]; U.moreBusy = false; U.moreAgain = false; U.askingFresh = null;
   const q = U.fun.nextQuestion();
   paintWall(); renderQ(); nightWall(true); prepareAhead();
@@ -3892,7 +3899,7 @@ function funState(was) { return { front: U.fun.alive().length, of: U.fun.all().l
 function funNext() {
   const q = U.fun.open();
   if (!q) return "Say something short.";
-  if (hushed()) return "Say nothing, or two words at most (like \"Got it\"): the next question is on their screen and they tap or type the answer. Don't read it out or ask anything.";
+  if (hushed()) return "Say \"Got it\" or nothing at all: the next question is on their screen (they tap, type or say the answer). Don't read it out, don't ask anything, don't tell them to type.";
   const name = (id) => S.titles.get(id)?.title || U.fun.titles.get(id)?.title;
   if (q.offer) {
     const p = offerPicks(q), top = p.picks.map(name).filter(Boolean);
@@ -3903,9 +3910,83 @@ function funNext() {
   if (q.open) return "Ask ONE short, open question now, in your own words, about what's still unclear in their wish or what else matters to them. Whatever they say goes into update_brief.";
   return `Ask this now, out loud, in one short sentence: "${q.question}" (answers on the card: ${q.options.map((o) => o.label).join(" / ")}). You may start with a few words on what moved.`;
 }
+const IDK = /^\s*(i\s*don'?t\s*know|idk|no\s*idea|not\s*sure|anything|whatever|nothing|dunno|any)\b/i;
+const sameFront = (was) => { const now = U.fun.alive(); return now.length === was.size && now.every((id) => was.has(id)); };
+// (Dec 16 2026) when the questions stop helping, the kinds of question people can answer without knowing what they
+// want (Stitch Fix shows instead of asking, Akinator guesses and carries on, critiquing recommenders take "like this, but").
+// One at a time, in this order, round and round; each is built from the wall as it is now.
+const PIVOTS = ["pair", "guess", "evening", "avoid", "anchor"];
+const EVENING = [
+  { question: "How much energy do you have tonight?", options: ["Wide awake", "A bit tired", "Half asleep"] },
+  { question: "How much attention will you give it?", options: ["Full attention", "Half on my phone"] },
+  { question: "Laugh or cry tonight?", options: ["Laugh", "A good cry", "Neither, just gripped"] },
+];
+const tOf = (id) => S.titles.get(id) || U.fun?.titles.get(id) || null;
+function makePivot() {
+  const fun = U.fun; if (!fun) return null;
+  U.pivotUsed = U.pivotUsed || { pairs: new Set(), guessed: new Set(), ev: 0, avoid: false, anchors: new Set() };
+  const used = U.pivotUsed, front = fun.alive(), pool = (front.length >= 2 ? front : fun.all()).slice(0, 12);
+  for (let k = 0; k < PIVOTS.length; k++) {
+    const kind = PIVOTS[(U.pivots || 0) % PIVOTS.length]; U.pivots = (U.pivots || 0) + 1;
+    const mk = (question, labels, ids = null, extra = {}) => ({ facet: "pivot" + U.pivots, pivot: kind, source: "pivot:" + kind, question,
+      options: labels.map((label) => ({ label })), ids, ...extra });
+    if (kind === "pair" && pool.length >= 2) {
+      const a = pool.find((id) => ![...used.pairs].some((p) => p.includes(id))) || pool[0], ta = tOf(a); if (!ta) continue;
+      const diff = (id) => { const t = tOf(id); if (!t) return -1; const g1 = new Set(ta.genres || []), g2 = t.genres || [];
+        const shared = g2.filter((g) => g1.has(g)).length, all = new Set([...g1, ...g2]).size || 1;
+        return (1 - shared / all) + Math.min(1, Math.abs((t.year || 2000) - (ta.year || 2000)) / 30) + (t.original_language !== ta.original_language ? 0.5 : 0); };
+      const b = pool.filter((id) => id !== a && !used.pairs.has(a + "|" + id)).sort((x, y) => diff(y) - diff(x))[0], tb = tOf(b); if (!tb) continue;
+      used.pairs.add(a + "|" + b);
+      const la = ta.title, lb = tb.title === ta.title ? `${tb.title} (${tb.year})` : tb.title;
+      return mk("Which would you rather watch tonight?", [la, lb, "Neither"], { [la]: a, [lb]: b });
+    }
+    if (kind === "guess") {
+      const g = pool.find((id) => !used.guessed.has(id)), t = tOf(g); if (!t) continue;
+      used.guessed.add(g);
+      return mk(`Something like ${t.title}?`, ["Yes, like that", "Lighter", "Darker", "Newer", "Less known"], { _: g });
+    }
+    if (kind === "evening" && used.ev < EVENING.length) { const e = EVENING[used.ev++]; return mk(e.question, e.options); }
+    if (kind === "avoid" && !used.avoid) { used.avoid = true; return mk("What would ruin tonight?", ["Too slow", "Too sad", "Too long", "Subtitles", "Too violent"]); }
+    if (kind === "anchor") {
+      const mine = [...S.swipes.values()].filter((x) => x.titles?.media_type === U.brief.media && x.titles?.id && !used.anchors.has(x.titles.id));
+      const loved = mine.filter((x) => x.status === "watched" && x.liked === true), pick = (loved.length >= 3 ? loved : mine.filter((x) => x.status === "want" || (x.status === "watched" && x.liked === true)));
+      const four = pick.sort(() => Math.random() - 0.5).slice(0, 4).map((x) => x.titles); if (four.length < 2) continue;
+      four.forEach((t) => { used.anchors.add(t.id); if (!S.titles.has(t.id)) S.titles.set(t.id, t); });
+      const ids = {}; four.forEach((t) => { ids[t.title] = t.id; });
+      return mk("Pick one you loved lately", [...four.map((t) => t.title), "None of these"], ids);
+    }
+  }
+  return null;
+}
+// what a pivot answer means: moves that can be made at once, and their words for the picker (read in the background)
+function pivotApply(q, label) {
+  const fun = U.fun, ids = q.ids || {}, name = (id) => tOf(id)?.title || "that one";
+  if (q.pivot === "pair") {
+    const both = Object.values(ids);
+    if (label === "Neither") { fun.keep([], [], both); return `Neither ${name(both[0])} nor ${name(both[1])} appeals tonight`; }
+    const pick = ids[label], other = both.find((id) => id !== pick);
+    fun.keep([pick], [pick], []); return `Would rather watch ${name(pick)} than ${name(other)} tonight`;
+  }
+  if (q.pivot === "guess") {
+    const g = ids._, t = tOf(g) || {};
+    if (label === "Yes, like that") { fun.keep([g], [g], []); return `Something like ${t.title}`; }
+    if (label === "Newer") { const newer = fun.all().filter((id) => (tOf(id)?.year || 0) > (t.year || 0)); if (newer.length) fun.keep(newer.slice(0, 15), newer.slice(0, 15), []); }
+    return `Like ${t.title}, but ${label.toLowerCase()}`;
+  }
+  if (q.pivot === "avoid") return `Would ruin tonight: ${label.toLowerCase()}`;
+  if (q.pivot === "anchor") return label === "None of these" ? null : `Loved ${label} lately; something in that spirit`;
+  return `${q.question} → ${label}`;
+}
+function pivotBoost() {
+  const fun = U.fun; if (!fun) return;
+  busyWhile(rankBoost(() => U.fun === fun)).then(() => { if (U.fun !== fun || U.final) return; paintWall(); renderQ(); nightWall(); maybeAddMore(); });
+}
 // after any change: repaint, then the next question (an offer, a written question or an open one)
 async function funAfter(was) {
-  const q = U.fun.nextQuestion();
+  let q = U.fun.nextQuestion();
+  // (Dec 16 2026, owner: "I don't know what I want, that's why I'm here") two answers in a row that moved nothing, or
+  // nothing written to ask: another kind of question in place of "What else matters?"
+  if (q && !q.offer && !q.about && ((U.flat || 0) >= 2 || (q.open && !q.waiting))) { const p = makePivot(); if (p) { q = U.fun.swapLast(p) || q; U.flat = 0; } }
   paintWall(); renderQ(); nightWall(); prepareAhead();
   if (q?.open && q.waiting) waitForQuestions(q);
   return { ok: true, ...funState(was), next: funNext() };
@@ -3921,7 +4002,8 @@ async function funAnswer(label, via) {
     const yes = !any && /look good|happy|yes|these|done|ok/i.test(raw) && !/keep|more|go on|no\b/i.test(raw);
     U.fun.answer(yes ? "These look good" : "Keep going");
     logStep("answer", `${q.question} → ${yes ? "these look good" : "keep going"}`, [], via || null);
-    if (yes) return await funFinish();
+    if (yes) return await funFinish(offerPicks(q));
+    U.flat = 0;
     return await funAfter(snapFront());
   }
   const was = snapFront();
@@ -3929,14 +4011,18 @@ async function funAnswer(label, via) {
   if (!r) return { error: `"${label}" isn't one of the answers on the card (${q.options.map((o) => o.label).join(" / ")}). If they said something else, use update_brief with their words.` };
   addQs(U.ahead?.get(q.id + "|" + r.label)?.qs);   // the deeper questions written ahead for this answer
   logStep("answer", `${q.question} → ${r.label === "*" ? "doesn't matter" : r.label}`, [], via || null);
-  B.applyPatch(U.brief, { note: `${q.question} → ${r.label === "*" ? "doesn't matter" : r.label}` }); saveBrief(); renderBrief();
+  const note = q.pivot ? (r.label === "*" ? null : pivotApply(q, r.label)) : `${q.question} → ${r.label === "*" ? "doesn't matter" : r.label}`;
+  if (note) { q.note = note; B.applyPatch(U.brief, { note }); saveBrief(); renderBrief(); }
+  U.flat = q.pivot ? 0 : r.label === "*" || sameFront(was) ? (U.flat || 0) + 1 : 0;
   const after = await funAfter(was);
-  if (r.label !== "*") maybeAddMore();
+  if (q.pivot && note) pivotBoost();
+  else if (r.label !== "*") maybeAddMore();
   return after;
 }
-async function funFinish() {
+async function funFinish(lock = null) {
   if (!U.fun) return await uRecommend();
   U.final = U.fun.finish();
+  if (lock) U.final = { ...U.final, picks: [...lock.picks], surprise: lock.surprise, surpriseCut: false };
   const ids = [...U.final.picks, U.final.surprise].filter(Boolean);
   const full = (await Promise.all(ids.map(ensureTitle))).filter(Boolean);
   paintWall(); renderQ(); nightWall();
@@ -3978,7 +4064,9 @@ function waitForQuestions(q) {
   askFresh(() => { if (U.fun === fun && fun.open() === q && q.waiting) openNow(q); });
   setTimeout(() => { if (U.fun === fun && fun.open() === q && q.waiting) openNow(q); }, WAIT_QS_MS);
 }
-function openNow(q) {   // nothing written helps (yet): Usher asks in its own words
+function openNow(q) {   // nothing written helps (yet): another kind of question (or, failing that, Usher's own)
+  const p = U.fun && U.fun.open() === q ? makePivot() : null;
+  if (p && U.fun.swapLast(p)) { renderQ(); nightWall(); return; }
   q.waiting = false; renderQ();
   if (U.talk) uSay(`(App: ${funNext()})`);
 }
@@ -4063,11 +4151,14 @@ async function afterFill(r) {
   goQuiet(`The wall is ready: ${U.wallFrom} titles${how}; answers move titles forward or back, nothing is removed.`);
 }
 function goQuiet(about) {
-  uSay(`(App: ${about} Say this now, in one or two short sentences in their language: you'll show them questions on screen, they can tap an answer or type their own, and you'll be back when you have a few picks. Then stay silent. From now on don't ask questions out loud and don't speak unless they talk to you or the app asks you to.)`);
-  U.quiet = true; renderQ();
+  U.quiet = true;
+  const t = U.talk;
+  if (t) (t.say || t.nudge)(`(App: ${about} Say this now, in one or two short sentences in their language: the questions will show on their screen, they can tap an answer, type, or just say it, and you'll be back when you have a few picks. Then stay quiet: never read a question out loud, never ask one, never tell them to type. If they answer out loud, pass it on and say "Got it" at most.)`);
+  renderQ();
 }
-async function tapAnswer(label, many = null) {
+async function tapAnswer(label, many = null, qid = null) {
   if (!U.fun?.open() || !U.talk) return;
+  if (qid != null && U.fun.open().id !== qid) return;   // a tap on a card that has already gone doesn't count
   U.talk.active?.(); uHush();
   const r = many ? await funAnswerAll(many) : await funAnswer(label === "Doesn't matter" ? "*" : label, "tap");
   if (r.final) uSayNow(picksLine(`they tapped "${label}"`, r));
@@ -4077,19 +4168,21 @@ async function funAnswerAll(labels) {
   const q = U.fun.open(); if (!q || q.open || q.offer) return { error: "no card" };
   const was = snapFront(), r = U.fun.answerAll(labels); if (!r) return { error: "no answer" };
   logStep("answer", `${q.question} → ${r.label}`, [], "tap");
-  B.applyPatch(U.brief, { note: `${q.question} → ${r.label}` }); saveBrief(); renderBrief();
-  const after = await funAfter(was); maybeAddMore(); return after;
+  B.applyPatch(U.brief, { note: q.pivot ? pivotApply(q, r.label) : `${q.question} → ${r.label}` }); saveBrief(); renderBrief();
+  U.flat = q.pivot ? 0 : sameFront(was) ? (U.flat || 0) + 1 : 0;
+  const after = await funAfter(was); if (q.pivot) pivotBoost(); else maybeAddMore(); return after;
 }
 // (Dec 15 2026, owner: "I can type as well") their own words for the question on screen: the next question shows at once;
 // the picker reads the wall for those words in the background and the wall moves when it's done (nothing waits on it)
-async function typeAnswer(text) {
+async function typeAnswer(text, { via = "typed", noted = false } = {}) {
   text = String(text || "").trim().slice(0, 200);
   if (!text || !U.fun || U.final || !U.talk) return;
-  U.talk.active?.(); uHush();
+  U.talk.active?.(); if (via !== "voice") uHush();
   const q = U.fun.open();
   if (q?.offer) { const act = sayIntent(text); return tapAnswer(act === "good" ? "These look good" : "Keep going"); }
-  logStep("answer", `${q ? q.question : "(their own words)"} → in their words: ${text}`, [], "typed");
-  B.applyPatch(U.brief, { note: q && !q.open ? `${q.question} → ${text}` : text }); saveBrief(); renderBrief();
+  logStep("answer", `${q ? q.question : "(their own words)"} → in their words: ${text}`, [], via);
+  if (!noted) { B.applyPatch(U.brief, { note: q && !q.open ? `${q.question} → ${text}` : text }); saveBrief(); renderBrief(); }
+  U.flat = IDK.test(text) ? (U.flat || 0) + 1 : 0;
   U.fun.skipOpen(text);
   const step = q, fun = U.fun;
   const r = await funAfter(snapFront());
@@ -4107,15 +4200,15 @@ function goBack() {
   const ns = U.brief?.notes || [];
   for (let i = ns.length - 1; i >= 0; i--) {
     const t = String(ns[i]?.text ?? ns[i] ?? "");
-    if (t.startsWith(s.question + " →") || (s.said && t === s.said)) { ns.splice(i, 1); saveBrief(); renderBrief(); break; }
+    if (t.startsWith(s.question + " →") || (s.said && t === s.said) || (s.note && t === s.note)) { ns.splice(i, 1); saveBrief(); renderBrief(); break; }
   }
-  logStep("back", s.question, [], "tap");
+  delete s.note; logStep("back", s.question, [], "tap");
   paintWall(); renderQ(); nightWall();
 }
 $("u-ask").onclick = async () => {   // "Just pick": stop asking
   if (!U.talk || !U.fun || U.final) return;
   U.talk.active?.(); uHush();
-  const r = await funFinish();
+  const o = U.fun.open(), r = await funFinish(o?.offer ? offerPicks(o) : null);
   uSayNow(picksLine(`they tapped "Just pick"`, r));
 };
 const picksLine = (what, r) => `(App: ${what}. Usher's picks are on screen: ${r.picks.map((p) => `${p.title} [${p.id}]${p.surprise ? " (surprise)" : ""}: ${p.why}`).join("; ")}. Say a few words on each now, out loud, call the last one the surprise, then ask which one. They can tap Keep going to carry on.)`;
@@ -4135,9 +4228,12 @@ async function keepGoing(tap = true) {
   if (tap && U.talk) uSayNow(`(App: they tapped Keep going; the wall is back. ${r.next})`);
   return r;
 }
-// (Dec 15 2026, owner: "how Claude asks me questions and gives me options and I can type as well") the question card:
-// options as rows, each with how many titles up front fit it; "Pick several" when more than one can be true; "Doesn't
-// matter"; a box for their own words; Back takes the last answer back. While Usher is quiet the card IS the conversation.
+// (Dec 15-16 2026, owner: "how Claude asks me questions and gives me options and I can type as well"; then "the thinking
+// shouldn't look like a question") the question card, laid out like a Typeform / Duolingo step: question number and how
+// many films fit, the question, answers as big rows (two posters side by side for "which would you rather"), then
+// Doesn't matter, Pick several and a box for their own words. While the next question is being written there is no card
+// at all: one moving line, like ChatGPT's "Thinking".
+const KEEP_CHIPS = ["Seen them", "Too heavy", "Too light", "Too old", "Not the story I want"];
 function renderQ() {
   const off = U.paused && !U.talk;   // paused: the card waits for "Continue with Usher"
   const q = U.fun && !U.final && !off ? U.fun.open() : null, box = $("u-q");
@@ -4145,37 +4241,57 @@ function renderQ() {
   $("u-ask").classList.toggle("hidden", !U.fun || !!U.final || off);
   applyMic();
   if (q && !q.waiting && U.logged && !U.logged.has(q)) { U.logged.add(q); logStep("question", q.question, q.options.map((o) => o.label), q.source || null); }
-  if (!q) { box.dataset.key = ""; nightSend("ask", { id: null }); return; }
-  const quiet = hushed(), back = U.fun.canBack(), many = !!U.qMany && U.qMany.id === q.id;
+  if (!q) { box.dataset.key = ""; box.classList.remove("thinking"); nightSend("ask", { id: null }); return; }
+  const quiet = hushed(), back = U.fun.canBack(), many = !!U.qMany && U.qMany.id === q.id, front = U.fun.alive().length;
   const key = [q.id, q.waiting ? 1 : 0, quiet ? 1 : 0, back ? 1 : 0, many ? [...U.qMany.on].join("|") : "-", q.offer ? 1 : 0].join(":");
   const fits = () => {   // live: how many titles up front fit each answer
     const fr = U.fun.alive();
-    return q.options.map((o) => { const j = q.answers ? q.answers.indexOf(o.label) : -1; return j < 0 ? null : fr.filter((id) => (q.tags?.get(id) || []).includes(j)).length; });
+    return q.options.map((o) => { const j = q.tags && q.answers ? q.answers.indexOf(o.label) : -1; return j < 0 ? null : fr.filter((id) => (q.tags.get(id) || []).includes(j)).length; });
   };
+  const fitWord = (n) => n ? `${n} up front` : "none up front yet";
   if (box.dataset.key === key) {   // same card: only the counts move (a rebuild would lose what they're typing)
-    fits().forEach((n, i) => { const el = box.querySelector(`.q-row[data-i="${i}"] .q-n`); if (el && n != null) el.textContent = n ? `${n} up front` : "none up front yet"; });
+    fits().forEach((n, i) => { const el = box.querySelector(`.q-row[data-i="${i}"] .q-n`); if (el && n != null) el.textContent = fitWord(n); });
+    const fe = box.querySelector(".q-fit"); if (fe) fe.textContent = `${front} film${front === 1 ? "" : "s"} fit so far`;
     return;
   }
   const typed = box.querySelector(".q-type input")?.value || "";
-  box.dataset.key = key;
-  const meta = q.offer ? "Top 3 so far" : q.waiting ? "One moment" : q.open ? "In your own words" : quiet ? "Tap an answer or type your own · nothing gets removed" : "Tap or just say it · nothing gets removed";
-  const counts = fits(), rows = q.open || q.offer ? "" : `<div class="q-rows${many ? " many" : ""}">${q.options.map((o, i) => `<button class="q-row${many && U.qMany.on.has(o.label) ? " on" : ""}" data-i="${i}" data-o="${esc(o.label)}">
-      ${many ? `<span class="q-box"></span>` : ""}<span class="q-l">${esc(o.label)}</span>${counts[i] != null ? `<span class="q-n">${counts[i] ? `${counts[i]} up front` : "none up front yet"}</span>` : ""}</button>`).join("")}
-      ${many ? "" : `<button class="q-row any" data-o="Doesn't matter"><span class="q-l">Doesn't matter</span></button>`}</div>`;
-  const tools = q.open || q.offer || q.waiting ? "" : `<div class="q-tools">${q.options.length > 2 ? `<button class="q-many">${many ? "One answer" : "Pick several"}</button>` : ""}${many ? `<button class="q-done btn sm"${U.qMany.on.size ? "" : " disabled"}>Done${U.qMany.on.size ? ` (${U.qMany.on.size})` : ""}</button>` : ""}</div>`;
-  const type = q.offer ? "" : `<form class="q-type"><input type="text" maxlength="200" enterkeyhint="send" autocomplete="off" placeholder="${q.waiting ? "Or tell Usher what matters…" : q.open ? "Type what matters…" : "Or type your own answer…"}"><button type="submit" aria-label="Send">➤</button></form>`;
-  box.innerHTML = `<div class="q-head"><div class="q-meta">${meta}</div>${back && !q.offer ? `<button class="q-back">‹ Back</button>` : ""}</div>
-    <div class="q-text">${esc(q.waiting ? "Usher is picking the next question…" : q.question)}</div>${rows}${tools}${type}`;
+  box.dataset.key = key; box.classList.toggle("thinking", !!q.waiting);
+  if (q.waiting) {
+    box.innerHTML = `<div class="q-think" role="status"><span class="q-dots"><i></i><i></i><i></i></span><span class="q-shim">Thinking of a good next question…</span></div>`;
+    nightSend("ask", { id: null }); return;
+  }
+  const n = U.fun.steps.filter((x) => x.kind === "q" && !x.offer && !x.waiting).indexOf(q) + 1;
+  const counts = fits(), thumb = (id, big) => { const t = tOf(id); return t?.poster_path ? `<img class="${big ? "q-pimg" : "q-thumb"}" src="${poster(t.poster_path, big ? "w342" : "w92")}" alt="">` : ""; };
+  let body = "";
+  if (q.pivot === "pair") {
+    const opts = q.options.filter((o) => q.ids?.[o.label]);
+    body = `<div class="q-pair">${opts.map((o) => `<button class="q-pc" data-o="${esc(o.label)}">${thumb(q.ids[o.label], true)}<span>${esc(o.label)}</span></button>`).join("")}</div>
+      <div class="q-rows"><button class="q-row any" data-o="Neither"><span class="q-l">Neither</span></button></div>`;
+  } else if (q.open) {
+    body = q.about ? `<div class="q-chips">${KEEP_CHIPS.map((c) => `<button class="q-chip" data-t="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : "";
+  } else if (!q.offer) {
+    const canMany = q.options.length > 2 && (!q.pivot || q.pivot === "avoid");
+    body = `<div class="q-rows${many ? " many" : ""}">${q.options.map((o, i) => `<button class="q-row${many && U.qMany.on.has(o.label) ? " on" : ""}" data-i="${i}" data-o="${esc(o.label)}">
+      ${many ? `<span class="q-box"></span>` : ""}${q.pivot === "anchor" && q.ids?.[o.label] ? thumb(q.ids[o.label]) : ""}<span class="q-l">${esc(o.label)}</span>${counts[i] != null ? `<span class="q-n">${fitWord(counts[i])}</span>` : ""}</button>`).join("")}</div>
+      <div class="q-tools">${many || q.pivot === "anchor" ? "" : `<button class="q-any" data-o="Doesn't matter">Doesn't matter</button>`}${canMany ? `<button class="q-many">${many ? "One answer" : "Pick several"}</button>` : ""}${many ? `<button class="q-done btn sm"${U.qMany.on.size ? "" : " disabled"}>Done${U.qMany.on.size ? ` (${U.qMany.on.size})` : ""}</button>` : ""}</div>`;
+  }
+  const guess = q.pivot === "guess" && q.ids?._ ? thumb(q.ids._, true) : "";
+  const type = q.offer ? "" : `<form class="q-type"><input type="text" maxlength="200" enterkeyhint="send" autocomplete="off" placeholder="${q.open ? "Type or say what you think…" : "Or type or say your own answer…"}"><button type="submit" aria-label="Send">➤</button></form>`;
+  box.innerHTML = `<div class="q-head"><span class="q-step">Question ${n || 1}</span><span class="q-fit">${front} film${front === 1 ? "" : "s"} fit so far</span>${back && !q.offer ? `<button class="q-back">‹ Back</button>` : ""}</div>
+    <div class="q-main${guess ? " has-guess" : ""}">${guess}<div class="q-text">${esc(q.question)}</div></div>${body}${type}`;
+  if (!RM.matches) box.animate?.([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "cubic-bezier(.2,.8,.2,1)" });
   const inp = box.querySelector(".q-type input"); if (inp && typed) inp.value = typed;
-  box.querySelectorAll(".q-row").forEach((b) => b.onclick = () => {
-    if (!many || b.dataset.o === "Doesn't matter") { U.qMany = null; return tapAnswer(b.dataset.o); }
+  const qid = q.id;
+  box.querySelectorAll(".q-row, .q-pc, .q-any").forEach((b) => b.onclick = () => {
+    if (!many || b.dataset.o === "Doesn't matter") { U.qMany = null; return tapAnswer(b.dataset.o, null, qid); }
     const on = U.qMany.on; on.has(b.dataset.o) ? on.delete(b.dataset.o) : on.add(b.dataset.o); renderQ();
   });
+  box.querySelectorAll(".q-chip").forEach((b) => b.onclick = () => { if (U.fun?.open()?.id === qid) typeAnswer(b.dataset.t); });
   const mb = box.querySelector(".q-many"); if (mb) mb.onclick = () => { U.qMany = many ? null : { id: q.id, on: new Set() }; renderQ(); };
-  const dn = box.querySelector(".q-done"); if (dn) dn.onclick = () => { const on = [...(U.qMany?.on || [])]; U.qMany = null; if (on.length) tapAnswer(on.join(" or "), on); };
+  const dn = box.querySelector(".q-done"); if (dn) dn.onclick = () => { const on = [...(U.qMany?.on || [])]; U.qMany = null; if (on.length) tapAnswer(on.join(" or "), on, qid); };
   const bk = box.querySelector(".q-back"); if (bk) bk.onclick = () => { U.qMany = null; goBack(); };
-  const f = box.querySelector(".q-type"); if (f) f.onsubmit = (e) => { e.preventDefault(); const v = f.querySelector("input").value.trim(); if (!v) return; f.querySelector("input").value = ""; f.querySelector("input").blur(); U.qMany = null; typeAnswer(v); };
-  nightSend("ask", !q.offer && !q.open ? { id: q.id, text: q.question, options: q.options.map((o) => o.label) } : { id: null });
+  const f = box.querySelector(".q-type"); if (f) f.onsubmit = (e) => { e.preventDefault(); const v = f.querySelector("input").value.trim(); if (!v || U.fun?.open()?.id !== qid) return; f.querySelector("input").value = ""; f.querySelector("input").blur(); U.qMany = null; typeAnswer(v); };
+  nightSend("ask", !q.offer && !q.open && !q.pivot ? { id: q.id, text: q.question, options: q.options.map((o) => o.label) } : { id: null });
 }
 // (Dec 15 2026, owner: "the movies can keep on coming, keep on going out") tapping a poster on the host's wall: More like
 // this (moves similar ones up), Not this (moves it back, dimmed; it can come back), or Info. A guest's tap opens the title.
@@ -4255,13 +4371,18 @@ function paintWall() {
   // (Dec 15 2026, owner: the top 3 and the surprise never showed) the panel shows as soon as Usher offers the top 3,
   // with "These look good" and "Keep going" on it; after "These look good" it stays as Usher's picks
   if (U.final) renderPicks(grid, $("u-count"), U.final, keepGoing);
-  else if (offer) renderPicks(grid, $("u-count"), offerPicks(offer), () => tapAnswer("Keep going"), () => tapAnswer("These look good"));
+  else if (offer) renderPicks(grid, $("u-count"), offerPicks(offer), () => tapAnswer("Keep going", null, offer.id), () => tapAnswer("These look good", null, offer.id));
   else renderPicks(grid, $("u-count"), null, null);
 }
 // the offered 3 and a 4th as the surprise (the next best up front, or the best of the rest)
+// (Dec 16 2026, owner: a card changed while the 4 showed, and "looks good" brought a different 4) all 4 are fixed the moment
+// they're offered: the wall can keep moving behind them, and "These look good" keeps exactly these
 function offerPicks(q) {
-  const top = (q.top || U.fun.alive().slice(0, 3)).filter(Boolean), rest = U.fun.all().filter((id) => !top.includes(id));
-  return { picks: top, surprise: rest[0] || null, offer: true };
+  if (!q.shown) {
+    const top = (q.top || U.fun.alive().slice(0, 3)).filter(Boolean), rest = U.fun.all().filter((id) => !top.includes(id));
+    q.shown = { picks: top, surprise: rest[0] || null };
+  }
+  return { picks: [...q.shown.picks], surprise: q.shown.surprise, offer: true };
 }
 // (Dec 15 2026, owner: "it doesn't feel like we have reached the conclusion") when Usher settles: its 3 picks and the
 // surprise, big and numbered, above the wall, which folds away; "Keep going" brings the questions back. Guests see the same.
@@ -4787,7 +4908,7 @@ document.querySelectorAll(".bottom button").forEach((b) => {
 // bar; not on posters or the swipe card, which press in instead. On touch it waits a moment, so starting a scroll
 // doesn't flash every row the finger passes.
 (function ripple() {
-  const SEL = ".btn, .mbtn, .see, .chips button, .seg button, .mrow, .qm-row, .bottom button, .usher-btn, .card .pill, .card .info-btn, .sim-x, .u-x, .room-btn, .rs-row, .u-mode, .q-opts button, .q-row, .u-pmenu button, .q-type button, .undo-pill, .toast .undo, .person-pill, .vb button, .kick";
+  const SEL = ".btn, .mbtn, .see, .chips button, .seg button, .mrow, .qm-row, .bottom button, .usher-btn, .card .pill, .card .info-btn, .sim-x, .u-x, .room-btn, .rs-row, .u-mode, .q-opts button, .q-row, .q-pc, .q-chip, .u-pmenu button, .q-type button, .undo-pill, .toast .undo, .person-pill, .vb button, .kick";
   let cur = null;
   function host(el) {
     const h = el.matches(".bottom button") ? el.querySelector(".ic") || el : el;

@@ -207,6 +207,14 @@ export class Funnel {
     return s;
   }
   /** Is there an answer to step back from? */
+  /** (Dec 16 2026) when questions stop helping, the app asks another kind of question (two films, a guess, the evening,
+   *  what would ruin it, a film they loved) in place of the one just chosen; the one it replaces can come back later. */
+  swapLast(step) {
+    const i = this.steps.length - 1, last = this.steps[i];
+    if (!last || last.kind !== "q" || last.closed || last.offer) return null;
+    const s = { ...step, kind: "q", id: ++this.qid, answers: step.answers || step.options.map((o) => o.label) };
+    this.steps[i] = s; return s;
+  }
   canBack() { return this.steps.some((s) => s.kind === "q" && !s.offer && s.closed && (s.chosen?.size || s.said)); }
   /** Close the open question without an answer (they said something else instead). */
   /** Answers given since the last "Keep going" (a card answer, "doesn't matter" or their own words); Infinity if none. */

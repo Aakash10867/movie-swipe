@@ -97,6 +97,17 @@ assert.ok(hh.sincePass() >= 3, `waited for 3 answers after Keep going (got ${hh.
   k.skipOpen("something cosy"); assert.ok(k.canBack()); assert.equal(k.back(), q1); assert.ok(!q1.said);
 }
 
+// another kind of question in place of the one just chosen; answering it changes no tags; Back reopens it
+{
+  const pv = new F.Funnel(ts.slice(0, 10), { score });
+  const q0 = pv.nextQuestion(); assert.ok(q0 && !q0.closed);
+  const sw = pv.swapLast({ facet: "pivot1", pivot: "guess", question: "Something like X?", options: [{ label: "Yes, like that" }, { label: "Lighter" }] });
+  assert.ok(sw && pv.open() === sw && sw.id !== q0.id);
+  const before = pv.alive().join(",");
+  assert.equal(pv.answer("Lighter")?.label, "Lighter");
+  assert.equal(pv.alive().join(","), before);
+  assert.ok(pv.canBack()); assert.equal(pv.back(), sw); assert.equal(pv.open(), sw);
+}
 // the end comes only when they say so: best 3 + the 4th
 const { picks, surprise } = f.finish();
 assert.equal(picks.length, 3);

@@ -44,6 +44,7 @@ const TOOL_STALL_MS = 1800;            // the guide was answered about a highlig
 const NO_ANSWER_MS = 7000;             // the reader finished and nothing at all came back (the end of their turn was not noticed): the guide is told to go on
 const SLOW_AFTER_MS = 2500;            // still no answer this long after the reader stopped: the page is told (onSlow) so it can say "this is a big one, working on it"
 const PING_SECONDS = 15;               // how often the page tells the function the conversation is still going
+const SCREEN_IDLE_MS = 10 * 60 * 1000;   // questions on screen: no tap, word or answer this long ends the talk
 export const IDLE_SECONDS = 45;          // nobody speaking (either side) this long: the conversation ends
 export const WRAP_UP_SECONDS = 20;       // before the longest conversation ends, the guide is asked to close
 // Movie Swipe, Dec 15 2026 (owner: "it closes after the session is long"; "it shows the question but doesn't ask it out loud")
@@ -328,7 +329,7 @@ export function createTalk(opts) {
   const opened = new Map();      // story id -> the article's answer (a promise); an article is fetched once per conversation
   let runId = 0;                 // each start() is a run; stop() during connecting must stop THAT run from carrying on
   let inTurn = false, lastOutAt = 0;   // (Dec 15 2026) the guide is mid-reply: nothing from the app is sent until it finishes, so it is never cut off
-  let busy = 0, stillAsked = false, stillAt = 0, lastUserAt = 0, lastAudioAt = 0, renews = 0, renewing = false, sayId = 0, liveStyle = null;
+  let onScreen = false, busy = 0, stillAsked = false, stillAt = 0, lastUserAt = 0, lastAudioAt = 0, renews = 0, renewing = false, sayId = 0, liveStyle = null;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const sendText = (t) => { if (ws && ws.readyState === 1 && ready && !ending && t) ws.send(JSON.stringify({ realtimeInput: { text: String(t).slice(0, TEXT_MAX) } })); };
 
@@ -815,6 +816,8 @@ export function createTalk(opts) {
       // after IDLE_SECONDS of quiet the guide asks "Still there?", and only STILL_WAIT_SECONDS of quiet after that ends it
       idleTimer = setInterval(() => {
         if (muted || renewing) return;
+        // questions on screen (Dec 16 2026): they read and tap, so silence is normal; only a very long one ends it
+        if (onScreen) { if (Date.now() - lastActive > SCREEN_IDLE_MS) end("idle"); return; }
         if (busy > 0) { touch(); return; }
         const now = Date.now();
         if (!stillAsked && now - lastActive > IDLE_SECONDS * 1000) { stillAsked = true; stillAt = now; sendText("(App: nobody has said anything for a while. Ask if they're still there, in a few warm words, and nothing else.)"); return; }
@@ -842,6 +845,7 @@ export function createTalk(opts) {
     hush: () => { if (!ending) hush(); },
     hold: (on) => { busy = Math.max(0, busy + (on ? 1 : -1)); touch(); },
     active: () => { lastUserAt = Date.now(); stillAsked = false; touch(); },
+    setOnScreen: (on) => { if (onScreen !== !!on) { onScreen = !!on; stillAsked = false; touch(); } },
     skipIntro: () => { try { introWake?.(); introStop?.(); interrupt(); } catch { /* done */ } },
     setMuted: (m) => {
       muted = !!m;
