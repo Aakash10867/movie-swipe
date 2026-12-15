@@ -4007,7 +4007,7 @@ function funNext() {
   }
   if (q.open && q.waiting) return "Say ONE short line now that you're looking at what's left (like \"Let me see what tells these apart…\"). Don't ask a question yet: the app sends the next question in a few seconds.";
   if (q.open && q.about) return `They wanted to keep going past ${q.about.map(name).filter(Boolean).join(", ")}. Ask now, out loud, in one short sentence, what isn't quite right about those (too heavy? not the right story?). Pass what they say to update_brief; those titles move behind the others.`;
-  if (q.open) return "Ask ONE short, open question now, in your own words, about what's still unclear in their wish or what else matters to them. Whatever they say goes into update_brief.";
+  if (q.open) return "Say ONE short line now that you're looking at what's left. Don't ask a question: the app shows the next question in a few seconds.";
   return `Ask this now, out loud, in one short sentence: "${q.question}" (answers on the card: ${q.options.map((o) => o.label).join(" / ")}). You may start with a few words on what moved.`;
 }
 const IDK = /^\s*(i\s*don'?t\s*know|idk|no\s*idea|not\s*sure|anything|whatever|nothing|dunno|any)\b/i;
@@ -4133,7 +4133,7 @@ async function funAfter(was) {
   }
   let q = U.fun.nextQuestion();
   // (Dec 16 2026, owner: "I don't know what I want, that's why I'm here") two answers in a row that moved nothing, or
-  // nothing written to ask: another kind of question in place of "What else matters?"
+  // nothing written to ask: another kind of question (there is no open "What else matters?" question)
   if (q && !q.offer && !q.about && ((U.flat || 0) >= 2 || (q.open && !q.waiting))) { const p = makePivot(); if (p) { q = U.fun.swapLast(p) || q; U.flat = 0; } }
   paintWall(); renderQ(); nightWall(); prepareAhead();
   if (q?.open && q.waiting) waitForQuestions(q);
@@ -4215,11 +4215,18 @@ function waitForQuestions(q) {
   askFresh(() => { if (U.fun === fun && fun.open() === q && q.waiting) openNow(q); });
   setTimeout(() => { if (U.fun === fun && fun.open() === q && q.waiting) openNow(q); }, WAIT_QS_MS);
 }
-function openNow(q) {   // nothing written helps (yet): another kind of question (or, failing that, Usher's own)
-  const p = U.fun && U.fun.open() === q ? makePivot() : null;
-  if (p && U.fun.swapLast(p)) { renderQ(); nightWall(); return; }
-  q.waiting = false; renderQ();
-  if (U.talk) uSay(`(App: ${funNext()})`);
+// (Dec 16 2026, owner: "can we not just delete the existence of that question itself?") there is no open question any
+// more: nothing written helps, so another kind of question with answers to tap; if even that can't be built (an empty
+// wall), the thinking line stays while more films are found and questions written again
+function openNow(q) {
+  const fun = U.fun; if (!fun || fun.open() !== q) return;
+  const p = makePivot();
+  if (p && fun.swapLast(p)) { renderQ(); nightWall(); return; }
+  if ((q.tries = (q.tries || 0) + 1) > 2) return;
+  (async () => {
+    if (fun.alive().length < 3) await findMore(fun);
+    if (U.fun === fun && fun.open() === q && q.waiting) waitForQuestions(q);
+  })();
 }
 function askFresh(none = null) {
   const fun = U.fun; if (!fun || U.askingFresh === fun.qid) return;

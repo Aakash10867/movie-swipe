@@ -16,7 +16,7 @@
 // if later answers favour them. New titles that fit what was learned can join at any time (addTitles).
 // Questions: the one that best tells apart the titles up front right now (what's still unclear), any number of them.
 // It never ends by itself: when three titles clearly lead, it OFFERS them ("These look good" / "Keep going"); when no
-// written question helps, it asks an open one ("what else matters?") while the picker writes more.
+// written question helps, it waits (a "thinking" moment) while the picker writes more; the app then asks another kind of question with answers to tap (no open question, Dec 16 2026).
 
 export const START = 24;      // owner, Dec 15 2026: a smaller wall that loads fast (was 100); answers can add more
 export const ADD_BELOW = 8;   // fewer than this up front after an answer: look for a few more that fit
@@ -146,7 +146,7 @@ export class Funnel {
     // while the picker writes questions for what's up front; the app asks it out loud only if none arrives in time.
     // Right after "Keep going" it asks what isn't right about the 3 they just saw.
     const step = { kind: "q", id: ++this.qid, facet: "open" + this.qid, open: true, source: after ? "keepgoing" : "open", waiting: !after, about: after ? last.ids : null,
-      question: after ? "What's not quite right about these three?" : "What else matters to you in this one?", answers: [], options: [] };
+      question: after ? "What's not quite right about these three?" : "", answers: [], options: [] };   // (Dec 16 2026, owner) the open "What else matters?" question is gone: this step is only the "thinking" moment before a tap question
     this.steps.push(step); return step;
   }
   /** Among the written questions not asked yet: the one whose answers split the titles up front most evenly. Looks at the
