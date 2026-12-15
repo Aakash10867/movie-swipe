@@ -586,21 +586,27 @@ export function createTalk(opts) {
   async function playNow(name, { waitMs = 2000, clipWaitMs = waitMs } = {}) {
     if (!ctx || ending || !name) return false;
     const bytes = fetchClip(name);   // already downloaded at the start (preloadClips); this is the same promise
-    if (clipSrcs.size && (clipEnd - ctx.currentTime) * 1000 <= clipWaitMs) {
-      const until = Date.now() + clipWaitMs + 300;
-      while (!ending && clipSrcs.size && Date.now() < until) await wait(80);
+    // (Dec 16 2026) the guide's reply can start while the recording is still being fetched or the fade runs out; then the
+    // whole thing goes round again (up to 3 times) rather than the recording being skipped
+    for (let k = 0; k < 3 && !ending; k++) {
+      if (clipSrcs.size && (clipEnd - ctx.currentTime) * 1000 <= clipWaitMs) {
+        const until = Date.now() + clipWaitMs + 300;
+        while (!ending && clipSrcs.size && Date.now() < until) await wait(80);
+      }
+      if (playing.size) {
+        const c = turnClockActive && turnTotal ? Math.max(0, turnTotal - (ctx.currentTime - turnStart)) * 1000 : Infinity;
+        const until = Date.now() + Math.min(waitMs, c + 150);
+        while (!ending && playing.size && Date.now() < until) await wait(80);
+      }
+      if (ending) return false;
+      const fading = playing.size > 0;
+      hush();   // fades what's left (if anything), drops the rest of that reply and any line still waiting
+      if (!(await bytes)) return false;
+      if (fading) await wait(FADE_MS + 30);   // the fade ends
+      if (await playClip(name)) return true;
+      if (!playing.size) return false;
     }
-    if (playing.size) {
-      const c = turnClockActive && turnTotal ? Math.max(0, turnTotal - (ctx.currentTime - turnStart)) * 1000 : Infinity;
-      const until = Date.now() + Math.min(waitMs, c + 150);
-      while (!ending && playing.size && Date.now() < until) await wait(80);
-    }
-    if (ending) return false;
-    const fading = playing.size > 0;
-    hush();   // fades what's left (if anything), drops the rest of that reply and any line still waiting
-    if (!(await bytes)) return false;
-    if (fading) await wait(FADE_MS + 30);   // the fade ends
-    return playClip(name);
+    return false;
   }
   async function openArticle(raw) {
     const id = Math.floor(Number(String(raw ?? "").replace(/^[as]/i, "")));

@@ -4022,7 +4022,14 @@ const EVENING = [
   { question: "Laugh or cry tonight?", options: ["Laugh", "A good cry", "Neither, just gripped"] },
 ];
 const tOf = (id) => S.titles.get(id) || U.fun?.titles.get(id) || null;
+// (Dec 16 2026, owner: "if I knew what to look for, I would ask you") there is always one of these to ask: when every
+// kind has been used up, the films already paired or guessed come round again rather than an empty open question
 function makePivot() {
+  const p = makePivot1(); if (p) return p;
+  if (U.pivotUsed) { U.pivotUsed.pairs.clear(); U.pivotUsed.guessed.clear(); }
+  return makePivot1();
+}
+function makePivot1() {
   const fun = U.fun; if (!fun) return null;
   U.pivotUsed = U.pivotUsed || { pairs: new Set(), guessed: new Set(), ev: 0, avoid: false, anchors: new Set() };
   const used = U.pivotUsed, front = fun.alive(), pool = (front.length >= 2 ? front : fun.all()).slice(0, 12);

@@ -209,9 +209,14 @@ export class Funnel {
   /** Is there an answer to step back from? */
   /** (Dec 16 2026) when questions stop helping, the app asks another kind of question (two films, a guess, the evening,
    *  what would ruin it, a film they loved) in place of the one just chosen; the one it replaces can come back later. */
+  // (Dec 16 2026) the open question may no longer be the last step: their typed or spoken words are read in the
+  // background, and the wall move that comes back is a step of its own after it. Then a swap failed and the empty
+  // "What else matters?" card showed. The open question is swapped wherever it is.
   swapLast(step) {
-    const i = this.steps.length - 1, last = this.steps[i];
-    if (!last || last.kind !== "q" || last.closed || last.offer) return null;
+    let i = this.steps.length - 1;
+    while (i >= 0 && this.steps[i].kind !== "q") i--;
+    const last = this.steps[i];
+    if (!last || last.closed || last.offer) return null;
     const s = { ...step, kind: "q", id: ++this.qid, answers: step.answers || step.options.map((o) => o.label) };
     this.steps[i] = s; return s;
   }
