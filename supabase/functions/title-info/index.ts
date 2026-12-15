@@ -79,6 +79,60 @@ async function details(media: "movie" | "tv", id: number): Promise<Title> {
   };
 }
 
+// TMDB's genre ids, so a light card can show genres without a details call
+const GENRES: Record<number, string> = { 28: "Action", 12: "Adventure", 16: "Animation", 35: "Comedy", 80: "Crime", 99: "Documentary", 18: "Drama",
+  10751: "Family", 14: "Fantasy", 36: "History", 27: "Horror", 10402: "Music", 9648: "Mystery", 10749: "Romance", 878: "Science Fiction",
+  10770: "TV Movie", 53: "Thriller", 10752: "War", 37: "Western", 10759: "Action & Adventure", 10762: "Kids", 10763: "News", 10764: "Reality",
+  10765: "Sci-Fi & Fantasy", 10766: "Soap", 10767: "Talk", 10768: "War & Politics" };
+
+// a card from one entry of TMDB's recommendation list; meta_at stays empty so the deck function's backfill also catches it
+function liteTitle(media: "movie" | "tv", x: any) {
+  const date = media === "movie" ? x.release_date : x.first_air_date;
+  return {
+    id: `${media}:${x.id}`, tmdb_id: x.id, media_type: media, title: (media === "movie" ? x.title : x.name) ?? x.title ?? x.name ?? "Untitled",
+    year: date ? Number(String(date).slice(0, 4)) : null, overview: x.overview ?? "", poster_path: x.poster_path ?? null, backdrop_path: x.backdrop_path ?? null,
+    rating: x.vote_average ? Math.round(x.vote_average * 10) / 10 : null, genres: (x.genre_ids ?? []).map((g: number) => GENRES[g]).filter(Boolean),
+    votes: x.vote_count ?? null, original_language: x.original_language ?? null, updated_at: new Date().toISOString(),
+  };
+}
+
+// closeness of meaning to the source, nudged up for TMDB's own picks; app-only neighbours must be genuinely close
+function rank(rows: Map<string, any>, srcId: string, recRank: Map<string, number>, n: number) {
+  const sv = parseVec(rows.get(srcId)?.embedding);
+  const pool = [...rows.values()].filter((r) => r.id !== srcId && r.poster_path).map((r) => {
+    const v = parseVec(r.embedding), s = sv && v ? dot(unit(sv), unit(v)) : null, k = recRank.get(r.id);
+    const score = (s ?? 0.74) + (k != null ? 0.03 - k * 0.0005 : 0); // similarities here sit around 0.70-0.90
+    return { r, score, s, rec: k != null };
+  }).filter((x) => x.rec || (x.s ?? 0) >= 0.76);
+  pool.sort((a, b) => b.score - a.score);
+  return pool.slice(0, n).map(({ r }) => { const { embedding: _e, ...t } = r; return t; });
+}
+
+// a list made in the last week, read back in its order with full rows
+async function cached(admin: any, srcId: string) {
+  const { data } = await admin.from("similar_cache").select("ids,made_at").eq("title_id", srcId).maybeSingle();
+  if (!data?.ids?.length || Date.now() - new Date(data.made_at).getTime() > 7 * 864e5) return null;
+  const { data: rows } = await admin.from("titles").select("*").in("id", data.ids);
+  const by = new Map((rows ?? []).map((r: any) => [r.id, r]));
+  const out = data.ids.map((id: string) => by.get(id)).filter((r: any) => r?.poster_path).map((r: any) => { const { embedding: _e, ...t } = r; return t; });
+  return out.length >= Math.min(5, data.ids.length) ? out : null;
+}
+
+// after the answer: full details and embeddings for the light cards, then the final order goes into similar_cache
+async function finish(admin: any, media: "movie" | "tv", srcId: string, rows: Map<string, any>, liteIds: string[], recRank: Map<string, number>, n: number) {
+  const got = (await Promise.all(liteIds.slice(0, 30).map((id) => details(media, Number(id.split(":")[1])).catch(() => null)))).filter(Boolean) as Title[];
+  if (got.length) {
+    const vecs = await embed(got.map((t) => fingerprintText(t))).catch(() => [] as (number[] | null)[]);
+    const stored = got.map((t, i) => ({ ...t, ...(vecs[i] ? { embedding: JSON.stringify(vecs[i]) } : {}) }));
+    await admin.from("titles").upsert(stored);
+    for (const r of stored) rows.set(r.id, r);
+  }
+  const final = rank(rows, srcId, recRank, n).map((r) => r.id);
+  // light cards that couldn't be completed stay out of the kept list, so the next open shows full cards only
+  const ok = final.filter((id) => !liteIds.includes(id) || got.some((t) => t.id === id));
+  if (ok.length) await admin.from("similar_cache").upsert({ title_id: srcId, ids: ok, made_at: new Date().toISOString() });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
@@ -113,11 +167,19 @@ Deno.serve(async (req) => {
     }
 
     // ---- "More like this" deck: TMDB's recommendations for the title plus the closest titles already in the app,
-    // every one of them (earlier swipes aren't filtered out), ordered by closeness of meaning, up to `n` ----
+    // every one of them (earlier swipes aren't filtered out), up to `n`. Built to answer fast:
+    //  - a list made in the last week is served straight from similar_cache
+    //  - otherwise titles the app hasn't stored yet go out as light cards built from TMDB's own list (poster, title,
+    //    year, story); full details, embeddings and the final order are filled in after the answer has gone
+    //  - mode "peek" (the phone loading ahead before you tap) writes nothing; "open" stores the light cards first,
+    //    so swipes on them have a title to point at
     if (body.action === "similar") {
       const [mt, raw] = String(body.title_id ?? "").split(":"), tid = Number(raw), n = Math.min(Math.max(Number(body.n ?? 25), 5), 40);
       if ((mt !== "movie" && mt !== "tv") || !tid) return json({ error: "bad title" }, 400);
-      const media = mt as "movie" | "tv", srcId = `${media}:${tid}`;
+      const media = mt as "movie" | "tv", srcId = `${media}:${tid}`, peek = body.mode === "peek";
+      const fresh = await cached(admin, srcId);
+      if (fresh) return json({ source: srcId, results: fresh.slice(0, n), total: Math.min(fresh.length, n), cached: true });
+
       const okRec = (x: any) => x.poster_path && !x.adult && (x.vote_count ?? 0) >= 30;
       const [p1, p2, near] = await Promise.all([
         tmdb(`/${media}/${tid}/recommendations`, { page: 1 }).catch(() => ({ results: [] })),
@@ -129,35 +191,25 @@ Deno.serve(async (req) => {
         const s = await tmdb(`/${media}/${tid}/similar`).catch(() => ({ results: [] }));
         recs = [...recs, ...(s.results ?? []).filter(okRec)];
       }
-      const recIds = [...new Set(recs.map((x: any) => `${media}:${x.id}`))].filter((id) => id !== srcId).slice(0, 40);
-      const recRank = new Map(recIds.map((id, i) => [id, i]));
+      const recById = new Map<string, any>();
+      for (const x of recs) { const id = `${media}:${x.id}`; if (id !== srcId && !recById.has(id) && recById.size < 40) recById.set(id, x); }
+      const recIds = [...recById.keys()], recRank = new Map(recIds.map((id, i) => [id, i]));
       const ids = [...new Set([srcId, ...recIds, ...near.map((r: any) => r.id)])];
       const { data: have } = await admin.from("titles").select("*").in("id", ids);
       const rows = new Map<string, any>((have ?? []).map((r: any) => [r.id, r]));
-      // titles TMDB recommends that the app hasn't stored yet: fetch, embed and store them (a few seconds at most)
-      const missing = recIds.filter((id) => !rows.has(id)).slice(0, 30);
-      const got: Title[] = [];
-      for (let i = 0; i < missing.length; i += 10) {
-        const batch = await Promise.all(missing.slice(i, i + 10).map((id) => details(media, Number(id.split(":")[1])).catch(() => null)));
-        got.push(...(batch.filter(Boolean) as Title[]));
+      const lite = new Map<string, any>();
+      for (const id of recIds) if (!rows.has(id)) { const t = liteTitle(media, recById.get(id)); lite.set(id, t); rows.set(id, t); }
+      const results = rank(rows, srcId, recRank, n);
+
+      if (!peek) {
+        // light cards that made the list are stored now (one quick write); everything else happens after the answer
+        const shown = results.filter((r) => lite.has(r.id));
+        if (shown.length) await admin.from("titles").upsert(shown, { onConflict: "id", ignoreDuplicates: true });
+        const later = finish(admin, media, srcId, rows, [...lite.keys()], recRank, n).catch((e) => console.error("finish", e));
+        // @ts-ignore EdgeRuntime is provided by Supabase's runtime
+        if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(later);
       }
-      if (got.length) {
-        const vecs = await embed(got.map((t) => fingerprintText(t))).catch(() => [] as (number[] | null)[]);
-        const stored = got.map((t, i) => ({ ...t, ...(vecs[i] ? { embedding: JSON.stringify(vecs[i]) } : {}) }));
-        await admin.from("titles").upsert(stored);
-        for (const r of stored) rows.set(r.id, r);
-      }
-      const src = rows.get(srcId), sv = parseVec(src?.embedding);
-      const sim = (r: any) => { const v = parseVec(r.embedding); return sv && v ? dot(unit(sv), unit(v)) : null; };
-      const pool = [...rows.values()].filter((r) => r.id !== srcId && r.poster_path).map((r) => {
-        const s = sim(r), rank = recRank.get(r.id);
-        // closeness of meaning, nudged up for TMDB's own picks (what people who liked it also watched)
-        const score = (s ?? 0.74) + (rank != null ? 0.03 - rank * 0.0005 : 0); // similarities here sit around 0.70-0.90
-        return { r, score, s, rec: rank != null };
-      }).filter((x) => x.rec || (x.s ?? 0) >= 0.76); // app-only neighbours must be genuinely close
-      pool.sort((a, b) => b.score - a.score);
-      const results = pool.slice(0, n).map(({ r }) => { const { embedding: _e, ...t } = r; return t; });
-      return json({ source: srcId, results, total: results.length, added: got.length });
+      return json({ source: srcId, results, total: results.length, pending: lite.size });
     }
 
     return json({ error: "unknown action" }, 400);

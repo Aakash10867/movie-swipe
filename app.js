@@ -1341,15 +1341,56 @@ async function openSimilar(t) {
   if (navigator.vibrate) navigator.vibrate(8);
   if (!RM.matches) anim($("sim"), { opacity: [0, 1], y: [24, 0] }, SPRING_OPEN);
   try {
-    const { results = [] } = await fn({ action: "similar", title_id: t.id, n: 25 }, "title-info");
+    // a list loaded ahead while the card sat on top opens at once; the "open" call then stores its light cards.
+    // With nothing loaded ahead, the "open" call is the list itself.
+    const ahead = simAhead.get(t.id);
+    const open = fn({ action: "similar", title_id: t.id, n: 25, mode: "open" }, "title-info");
+    SIM.ready = open.catch(() => {});
+    let res = ahead ? await ahead.catch(() => null) : null;
+    if (!res?.results?.length) res = await open;
     if (SIM?.tok !== tok) return;
+    const results = res.results || [];
     for (const x of results) S.titles.set(x.id, { ...S.titles.get(x.id), ...x });
-    SIM.list = results;
+    SIM.list = results.map((x) => ({ ...x }));
+    simAhead.set(t.id, Promise.resolve(res));
+    if (results.some(isLite)) fillLite(tok);
   } catch (e) {
     if (SIM?.tok !== tok) return;
     console.error(e); SIM.list = []; SIM.err = e.message;
   }
   renderSim(true);
+}
+// Load ahead: when a card has sat on top of the main deck for a moment, quietly fetch its "More like this" list
+// (read-only on the server), so tapping the button usually opens with no wait. Kept for the session, 30 titles at most.
+const simAhead = new Map();
+let aheadT = null;
+function loadAhead(t) {
+  clearTimeout(aheadT);
+  if (!t || t.qcard || !/^(movie|tv):\d+$/.test(String(t.id)) || simAhead.has(t.id)) return;
+  aheadT = setTimeout(() => {
+    if (SIM || S.deck[0]?.id !== t.id || navigator.onLine === false || simAhead.has(t.id)) return;
+    if (simAhead.size >= 30) simAhead.delete(simAhead.keys().next().value);
+    simAhead.set(t.id, fn({ action: "similar", title_id: t.id, n: 25, mode: "peek" }, "title-info").catch((e) => { simAhead.delete(t.id); throw e; }));
+  }, 1200);
+}
+// a light card came straight from TMDB's list; its full details (where to stream, cast) arrive on the server a few
+// seconds later, so read them back and fill in the cards still to come (the card on screen keeps its place)
+const isLite = (x) => x && x.cast_names == null && x.directors == null;
+async function fillLite(tok) {
+  for (const wait of [4000, 8000, 15000]) {
+    await new Promise((r) => setTimeout(r, wait));
+    if (SIM?.tok !== tok || !SIM.list) return;
+    const ids = SIM.list.slice(SIM.i).filter(isLite).map((x) => x.id);
+    if (!ids.length) return;
+    const { data } = await sb.from("titles").select(TCOLS).in("id", ids);
+    if (SIM?.tok !== tok) return;
+    for (const r of data || []) {
+      if (isLite(r)) continue;
+      S.titles.set(r.id, { ...S.titles.get(r.id), ...r });
+      const k = SIM.list.findIndex((x, j) => j >= SIM.i && x.id === r.id);
+      if (k >= 0) SIM.list[k] = { ...SIM.list[k], ...r };
+    }
+  }
 }
 function renderSim(deal) {
   if (!SIM?.list) return;
@@ -1373,7 +1414,7 @@ function renderSim(deal) {
   c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(prep(top));
   d.appendChild(c); drag(c, top, simDecide);
   if (deal) dealIn(d, 0);
-  for (const t of L.slice(i + 2, i + 5)) { const im = new Image(); im.src = poster(t.poster_path); }
+  for (const t of L.slice(i + 2, i + 4)) { const im = new Image(); im.src = poster(t.poster_path); }
 }
 function simDecide(t, status, liked = null) {
   if (!SIM || SIM.list?.[SIM.i]?.id !== t.id) return;
@@ -1382,7 +1423,7 @@ function simDecide(t, status, liked = null) {
   SIM.hist.push(u); SIM.i++;
   if (!(prev && (status === "no" || same))) {
     u.saved = true;
-    u.saving = saveSwipe(t, status, status === "watched" ? liked : null);
+    u.saving = (SIM.ready || Promise.resolve()).then(() => saveSwipe(t, status, status === "watched" ? liked : null));
     // answered now, so the main deck won't deal it again
     if (S.deck.some((x) => x.id === t.id)) { S.deck = S.deck.filter((x) => x.id !== t.id); saveSnap(); }
     S.session.swipes++; if (S.session.swipes % 20 === 0) maybeLearn();
@@ -1506,6 +1547,7 @@ function renderDeckCards() {
   saveSnap();
   // preload
   for (const t of S.deck.slice(2, 5)) { const i = new Image(); i.src = poster(t.poster_path); }
+  loadAhead(top);
 }
 
 function backCard(t) {
