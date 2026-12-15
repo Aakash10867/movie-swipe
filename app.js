@@ -3557,11 +3557,16 @@ async function uUpdateBrief(a) {
   for (const id of p.reject_ids || []) U.fun.reject(id);
   if (a.note) {
     if (U.final) { U.final = null; U.fun.reopen(); U.fun.steps = U.fun.steps.filter((s) => s.kind === "reject"); }   // after the final picks a new wish widens again, then cuts
-    U.fun.skipOpen();
-    if (!(await rankCut())) {
+    U.fun.skipOpen(); renderQ();
+    // (Dec 15 2026, owner: no long silences) Usher gets its answer at once and says a line; the wall is cut behind it
+    const fun = U.fun;
+    rankCut().then(async (ok) => {
+      if (U.fun !== fun || !U.talk) return;
       const r = await funAfter();
-      return { ...r, warn: "The app couldn't narrow the wall by those words just now (the picker didn't answer). Tell them in a few words, then go on with the question on the card; they can say it again in a moment." };
-    }
+      if (r.final) return U.talk.nudge(`(App: cut by their words. The final picks are on screen: ${r.picks.map((x) => `${x.title} [${x.id}]${x.surprise ? " (surprise)" : ""} — ${x.why}`).join("; ")}. ${r.say})`);
+      U.talk.nudge(`(App: ${ok ? `cut by their words: down to ${r.left} of ${r.of}.` : "the app couldn't narrow the wall by those words just now. Tell them in a few words; they can say it again in a moment."} ${r.next})`);
+    });
+    return { ok: true, next: "The app is reading the wall for that now. Say one short, natural line while it works (like \"Let me see which of these fit…\"), then wait for the app message with what's left and the next question." };
   }
   if (U.final && p.reject_ids?.length) return await funFinish();
   return funAfter();
@@ -3605,9 +3610,9 @@ function wallRules(fresh) {
 function wallReady(set, score, story = []) {
   for (const t of set) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
   U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t), story });
-  U.final = null; U.wallFrom = set.length; U.wall = "ready";
+  U.final = null; U.wallFrom = set.length; U.wall = "ready"; U.ahead = new Map(); U.saidBackup = false; U.logged = new Set();
   U.fun.nextQuestion();
-  paintWall(); renderQ(); nightWall(true);
+  paintWall(); renderQ(); nightWall(true); prepareAhead();
 }
 // no particular wish ("anything good"): ~100 from the app picked by everyone's taste, as before
 async function startWall({ fresh = false, first = [], gen = U.fillGen } = {}) {
@@ -3623,7 +3628,10 @@ async function startWall({ fresh = false, first = [], gen = U.fillGen } = {}) {
     if (gen !== U.fillGen) return { stale: true };
     if (!first.length) buildWall($("u-wall"), []);
     await growWall(rest, gen); if (gen !== U.fillGen) return { stale: true };
-    const set = [...first, ...rest]; wallReady(set, sc);
+    const set = [...first, ...rest];
+    const qs = await writeQuestions(set, { media_type: U.brief.media, notes: B.notesForPicker(U.brief), group: U.mode === "night" });
+    if (gen !== U.fillGen) return { stale: true };
+    wallReady(set, sc, qs);
     return true;
   } catch (e) { console.warn("wall:", e.message); U.fun = null; U.wall = null; $("u-wall").innerHTML = ""; $("u-count").textContent = ""; return false; }
 }
@@ -3664,26 +3672,39 @@ async function fillWall({ fresh = false } = {}) {
     if (near?.only_agreed && first.length) {   // "pick from our matches": only those, however few
       await growWall(first, gen); if (stale()) return { stale: true };
       const sc = new Map(first.map((t, i) => [t.id, 1 - 0.5 * i / first.length + 0.4 * score(t)]));
-      wallReady(first, sc, first.length > F.DONE_AT * 2 ? await storyQuestions(first, base) : []);
+      const qs = first.length > F.DONE_AT * 2 ? await writeQuestions(first, base) : [];
+      if (stale()) return { stale: true };
+      wallReady(first, sc, qs);
       return { from: first.length, only: true };
     }
     if (near?.specific === false) { await growWall(first, gen); return await startWall({ fresh, first, gen }); }   // vague: agreed first, the rest from taste
     let set = [...first, ...(await rowsFor(fits.filter((id) => !U.agreed.has(id))))].slice(0, F.START);
     if (stale()) return { stale: true };
     const nearN = set.length;
+    // the questions for these start now, while the rest is found (owner, Dec 15 2026: no long silences)
+    let earlyDone = false;
+    const early = nearN >= 12 ? writeQuestions(set, base, { quiet: true }).finally(() => { earlyDone = true; }) : null;
     await growWall(set, gen); if (stale()) return { stale: true };
+    let more = [];
     if (set.length < F.START) {
+      if (U.talk && nearN >= 12) U.talk.nudge(`(App: ${nearN} found in the app so far; still looking for more outside it. Say one short, warm line about that, like "Found ${nearN} already, finding a few more…". Don't ask anything yet.)`);
       const have = new Set(set.map((t) => t.id)), seen = seenIds();
       const avoid = [...set, ...[...seen].map((id) => S.titles.get(id)).filter(Boolean)].map(nameYear).slice(0, 150);
       const r = await fn({ ...base, wall: "fresh", need: F.START - set.length, avoid, kind: U.wish?.kind, look_for: U.wish?.look_for }, "usher-pick");
       if (stale()) return { stale: true };
-      const more = (r?.cands || []).filter((t) => !have.has(t.id) && !seen.has(t.id) && ok(t)).slice(0, F.START - set.length);
+      more = (r?.cands || []).filter((t) => !have.has(t.id) && !seen.has(t.id) && ok(t)).slice(0, F.START - set.length);
       set = [...set, ...more];
       await growWall(more, gen); if (stale()) return { stale: true };
     }
     if (set.length < 12) { buildWall(grid, []); const w = await startWall({ fresh, gen }); return w === true ? { degraded: near?.specific ? "taste" : false } : w; }   // too little fits: their taste, and Usher says so
     const sc = new Map(set.map((t, i) => [t.id, (i < nearN ? 1 - 0.5 * i / nearN : 0.8 - 0.5 * (i - nearN) / (set.length - nearN)) + 0.4 * score(t) + (U.agreed.has(t.id) ? 0.3 : 0)]));
-    const story = await storyQuestions(set, base);
+    let story;
+    if (early) {
+      $("u-count").innerHTML = `<b>${set.length}</b> found · reading the stories…`;
+      if (!earlyDone && U.talk && more.length) U.talk.nudge(`(App: the wall has ${set.length} now; the app is reading their stories to ask good questions about them. Say one short line about it, like "${set.length} on the wall, give me a second to sort them…". Don't ask anything yet.)`);
+      story = await early;
+      if (story.length && more.length) await tagMore(story, more, base);   // the ones found outside get the same questions
+    } else story = await writeQuestions(set, base);
     if (stale()) return { stale: true };
     wallReady(set, sc, story);
     return { from: set.length, inApp: nearN, agreed: first.length, degraded: near?.degraded ? "rough" : false };
@@ -3692,14 +3713,58 @@ async function fillWall({ fresh = false } = {}) {
     buildWall(grid, []); const w = await startWall({ fresh, gen }); return w === true ? { degraded: "taste" } : w;
   }
 }
-// the questions about the stories on this wall (a few seconds; none if the picker can't, and the usual questions still work)
-async function storyQuestions(set, base) {
+// questions written for this wish and this person (owner, Dec 15 2026): ~12, broad to specific, about the titles on the
+// wall, with every title tagged; none if the picker can't (the fixed ones then step in, and Usher says so)
+const qLine = (t) => `${t.title} (${t.year || "?"}${(t.genres || []).length ? "; " + t.genres.slice(0, 2).join("/") : ""}): ${String(t.overview || "").slice(0, 160)}`;
+async function withPlots(titles) {
+  const miss = titles.filter((t) => t.overview === undefined && !String(t.id).startsWith("x")).map((t) => t.id);
+  if (miss.length) try {
+    const { data } = await sb.from("titles").select("id,overview").in("id", miss.slice(0, 120));
+    const by = new Map((data || []).map((r) => [r.id, r.overview || ""]));
+    for (const t of titles) if (by.has(t.id)) t.overview = by.get(t.id);
+  } catch { /* titles without plots still get questions from their names */ }
+  return titles;
+}
+const tasteForQs = () => { if (U.mode === "night") return {}; try { const t = tasteFor(U.brief.media); return { loved: t.loved, disliked: t.disliked }; } catch { return {}; } };
+const toQs = (list) => (list || []).map((q) => ({ question: q.question, answers: q.answers, level: q.level, source: q.source, tags: new Map(Object.entries(q.tags || {})) }));
+async function writeQuestions(set, base, { quiet = false } = {}) {
   try {
-    $("u-count").innerHTML = `<b>${set.length}</b> found · reading the stories…`;
-    const titles = set.slice(0, F.START).map((t) => ({ id: t.id, line: `${t.title} (${t.year || "?"}): ${String(t.overview || "").slice(0, 170)}` }));
-    const r = await fn({ ...base, wall: "facets", titles }, "usher-pick");
-    return (r?.questions || []).map((q) => ({ question: q.question, answers: q.answers, tags: new Map(Object.entries(q.tags || {})) }));
-  } catch (e) { console.warn("story questions:", e.message); return []; }
+    if (!quiet) $("u-count").innerHTML = `<b>${set.length}</b> found · reading the stories…`;
+    const titles = (await withPlots(set.slice(0, F.START))).map((t) => ({ id: t.id, line: qLine(t) }));
+    const r = await fn({ ...base, wall: "traits", titles, look_for: U.wish?.look_for, kind: U.wish?.kind, taste: tasteForQs() }, "usher-pick");
+    return toQs(r?.questions);
+  } catch (e) { console.warn("questions:", e.message); return []; }
+}
+async function tagMore(qs, titles, base) {
+  try {
+    const rows = (await withPlots(titles)).map((t) => ({ id: t.id, line: qLine(t) }));
+    const r = await fn({ ...base, wall: "tag", titles: rows, questions: qs.map((q) => ({ question: q.question, answers: q.answers })) }, "usher-pick");
+    for (const [id, str] of Object.entries(r?.tags || {})) qs.forEach((q, k) => { const v = Number(String(str)[k]); if (Number.isInteger(v) && v >= 0 && v < q.answers.length) q.tags.set(id, [v]); });
+  } catch (e) { console.warn("tag:", e.message); }
+}
+// the next question, prepared ahead (owner, Dec 15 2026: "how can this be fast?"): while a question is on screen, the picker
+// writes fresh ones for what each answer would leave, so the one that matches is usually ready the moment they answer. If
+// it isn't, the phone asks the best of the ones written up front at once, and the fresh ones join for the questions after.
+function prepareAhead() {
+  const fun = U.fun, q = fun?.open();
+  if (!q || U.final || !U.ahead) return;
+  const base = { media_type: U.brief.media, notes: B.notesForPicker(U.brief), group: U.mode === "night" };
+  for (const o of q.options) {
+    const key = q.id + "|" + o.label; if (U.ahead.has(key)) continue;
+    const ids = fun.preview(o.label); if (ids.length <= F.DONE_AT * 2) continue;
+    const slot = { qs: null }; U.ahead.set(key, slot);
+    (async () => {
+      const ts = await withPlots(ids.slice(0, 60).map((id) => fun.titles.get(id) || S.titles.get(id)).filter(Boolean));
+      const r = await fn({ ...base, wall: "next", titles: ts.map((t) => ({ id: t.id, line: qLine(t) })), answered: [...fun.answers(), `${q.question} → ${o.label}`],
+        look_for: U.wish?.look_for, kind: U.wish?.kind, taste: tasteForQs() }, "usher-pick");
+      slot.qs = toQs(r?.questions);
+      if (U.fun === fun && q.chosen?.has(o.label)) fun.addQuestions(slot.qs, { lead: 0.05 });   // answered already: they count from the next question on
+    })().catch((e) => console.warn("ahead:", e.message));
+  }
+}
+// every question shown and every answer, kept so the questions can be checked later (owner, Dec 15 2026)
+function logStep(kind, text, options = [], source = null) {
+  try { sb.from("usher_steps").insert({ room_id: S.room?.id || null, mode: U.mode, kind, text: String(text).slice(0, 200), options, left_count: U.fun ? U.fun.alive().length : null, source }).then(() => {}, () => {}); } catch { /* best effort */ }
 }
 // tiles join the wall one after another and the count goes up (instant with reduced motion)
 async function growWall(titles, gen = U.fillGen) {
@@ -3723,14 +3788,15 @@ const wallIds = () => U.final ? [...U.final.picks, U.final.surprise].filter(Bool
 function funState() { return { left: U.fun.alive().length, of: U.wallFrom, answers: U.fun.answers() }; }
 function funNext() {
   const q = U.fun.open();
-  return q ? `Next question, on their screen: "${q.question}" Answers: ${q.options.map((o) => o.label).join(" / ")}. Ask it now in one short sentence (the count first, like "Down to 31!").`
-    : "Say something short; the app will finish.";
+  if (!q) return "Say something short; the app will finish.";
+  const backup = q.backup && !U.saidBackup ? (U.saidBackup = true, " This one is a general question because the app couldn't write one about their wish just now: say so in a few words first.") : "";
+  return `Next question, on their screen: "${q.question}" Answers: ${q.options.map((o) => o.label).join(" / ")}. Ask it now in one short sentence (the count first, like "Down to 31!").${backup}`;
 }
 // after any change: cut the wall, then the next question or the final picks
 async function funAfter() {
   const q = U.fun.nextQuestion();
   if (!q) return await funFinish();
-  paintWall(); renderQ(); nightWall();
+  paintWall(); renderQ(); nightWall(); prepareAhead();
   return { ok: true, ...funState(), next: funNext() };
 }
 async function funAnswer(label, via) {
@@ -3739,6 +3805,9 @@ async function funAnswer(label, via) {
   if (!q) return { error: "There's no question open. Use update_brief with what they said, or recommend." };
   const r = U.fun.answer(String(label || "").trim() === "*" || /^(any|doesn'?t matter|either)$/i.test(String(label || "").trim()) ? "*" : label);
   if (!r) return { error: `"${label}" isn't one of the answers on the card (${q.options.map((o) => o.label).join(" / ")}). If they said something else, use update_brief with their words.` };
+  const ready = U.ahead?.get(q.id + "|" + r.label);
+  if (ready?.qs?.length) U.fun.addQuestions(ready.qs, { lead: 0.05 });   // the fresh questions written ahead for this answer
+  logStep("answer", `${q.question} → ${r.label === "*" ? "doesn't matter" : r.label}`, [], via || null);
   B.applyPatch(U.brief, { note: `${q.question} → ${r.label === "*" ? "doesn't matter" : r.label}` }); saveBrief(); renderBrief();
   return await funAfter();
 }
@@ -3751,7 +3820,8 @@ async function funFinish() {
   const why = U.fun.answers().join(", ");
   return { ok: true, final: true, of: U.wallFrom,
     picks: full.map((t) => ({ ...briefT(t), why: U.why.get(t.id) || why || "high on your list", ...(t.id === U.final.surprise ? { surprise: true } : {}) })),
-    say: "These are the final picks on screen (the wall shrank to them). Talk about these only: a few words each on why it fits; the surprise was cut along the way but is worth a look, say so. Then ask which one." };
+    say: U.final.surpriseCut ? "These are the final picks on screen (the wall shrank to them). Talk about these only: a few words each on why it fits; the surprise was cut along the way but is worth a look, say so. Then ask which one."
+      : "The wall is down to these 4: the best 3 and the 4th as a surprise. Talk about these only: a few words each on why it fits what they asked for; call the 4th a surprise. Then ask which one." };
 }
 // a free-form wish: the picker reads what's left and says which fit (a few seconds); the wall shows it's thinking
 // (Dec 15 2026) the plot goes with each title, so a wish about the story can be judged; if the picker doesn't answer, one
@@ -3788,7 +3858,8 @@ function afterFill(r) {
   const ag = U.mode === "night" ? "the room's matches" : "their own Want/Maybe list";
   const how = r?.only ? ` (only ${ag}, as they asked)` : r?.inApp != null ? ` (${r.agreed ? `${r.agreed} from ${ag}, marked, then ` : ""}${r.inApp - (r.agreed || 0)} more from the app, ${U.wallFrom - r.inApp} new ones from outside it)`
     : ` (${U.agreed.size ? `${ag} first, marked, then ` : ""}picked from their taste)`;
-  U.talk.nudge(q ? `(App: the wall is full: ${U.wallFrom} titles${how}. The first question is on the card: "${q.question}" Answers: ${q.options.map((o) => o.label).join(" / ")}. Ask it now in one short sentence, the count first, like "${U.wallFrom} to start with!")`
+  const gen = q?.backup ? (U.saidBackup = true, " It's a general question because the app couldn't write one about their wish just now: say so in a few words.") : "";
+  U.talk.nudge(q ? `(App: the wall is full: ${U.wallFrom} titles${how}. The first question is on the card: "${q.question}" Answers: ${q.options.map((o) => o.label).join(" / ")}. Ask it now in one short sentence, the count first, like "${U.wallFrom} to start with!"${gen})`
     : `(App: the wall has ${U.wallFrom} titles${how}. Call recommend now.)`);
 }
 async function tapAnswer(label) {
@@ -3807,6 +3878,7 @@ function renderQ() {
   const q = U.fun && !U.final ? U.fun.open() : null, box = $("u-q");
   box.classList.toggle("hidden", !q);
   $("u-ask").classList.toggle("hidden", !U.fun || !!U.final);
+  if (q && U.logged && !U.logged.has(q)) { U.logged.add(q); logStep("question", q.question, q.options.map((o) => o.label), q.source || null); }
   if (q) {
     const n = U.fun.steps.filter((s) => s.kind === "q").indexOf(q) + 1;
     box.innerHTML = `<div class="q-meta">Question ${n} · tap or just say it</div><div class="q-text">${esc(q.question)}</div>

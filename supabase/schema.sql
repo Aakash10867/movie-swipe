@@ -290,3 +290,16 @@ alter table public.match_queue enable row level security; -- service role only
 
 -- rank_ids_by_vector(q text, ids text[], n int): the given titles (Usher's agreed list) ordered by closeness to a query
 -- vector (Usher's rewritten wish). Service role only; used by usher-pick wall:"near". See migration usher_rank_ids_by_vector.
+
+-- usher_steps: every question Usher showed and every answer (owner, Dec 15 2026: so the questions can be checked later).
+-- Each person inserts and reads only their own rows. See migration usher_steps.
+create table if not exists public.usher_steps (
+  id bigserial primary key,
+  reader uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  room_id uuid references public.rooms(id) on delete cascade,
+  mode text, kind text not null, text text, options text[] default '{}', left_count int, source text,
+  at timestamptz not null default now()
+);
+alter table public.usher_steps enable row level security;
+create policy usher_steps_insert on public.usher_steps for insert to authenticated with check (reader = auth.uid());
+create policy usher_steps_read on public.usher_steps for select to authenticated using (reader = auth.uid());

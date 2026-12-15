@@ -224,6 +224,68 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
 
     // wall, step 3 (Dec 15 2026): questions about the stories on this wall, written for it, with every title's answers,
     // so the phone can still cut the wall the moment one is tapped. The app asks mood, era, length, language and fame itself.
+    // questions written for THIS wish and THIS person (owner, Dec 15 2026: "the ask can be of infinite types; the same
+    // questions don't justify Usher"). wall:"traits" runs once while the wall fills: ~12 questions about the titles on it,
+    // broad to specific, each title tagged with its answer. wall:"next" runs after an answer, prepared ahead for each possible
+    // answer: 3 fresh questions for exactly what would be left, knowing what was already asked and answered. The phone picks
+    // the one that splits what's left closest to half. Tags come back as one short string per title (one character per
+    // question: the answer's index, or "-" when the story doesn't say), so 100 titles stay small and fast.
+    if (b.wall === "traits" || b.wall === "next") {
+      const next = b.wall === "next";
+      const ts = (Array.isArray(b.titles) ? b.titles : []).slice(0, 100).map((t: any) => ({ id: String(t.id ?? ""), line: String(t.line ?? "").slice(0, 220) })).filter((t: any) => t.id);
+      if (ts.length < 6) return json({ questions: [] });
+      const n = next ? 3 : 12;
+      const lookFor = String(b.look_for ?? "").slice(0, 400);
+      const answered = list(b.answered, 12);
+      const taste = b.taste ?? {};
+      const tasteLines = [taste.loved?.length ? `Loved: ${list(taste.loved, 12).join(", ")}` : "", taste.disliked?.length ? `Didn't like or ruled out: ${list(taste.disliked, 8).join(", ")}` : ""].filter(Boolean);
+      const qp = `${b.group ? "A small group in India is" : "A person in India is"} choosing ${kind} to watch, and you help them narrow down by asking questions, like a friend who has seen everything.
+What they asked for (their own words):
+${notes.map((x) => "- " + x).join("\n") || "- (nothing particular)"}
+${lookFor ? `What that means in film terms: ${lookFor}\n` : ""}${tasteLines.length ? `Their taste (from their swipes):\n${tasteLines.map((x) => "- " + x).join("\n")}\n` : ""}${answered.length ? `Already asked and answered (don't ask these again, build on them):\n${answered.map((x) => "- " + x).join("\n")}\n` : ""}
+The titles ${next ? "still left" : "on their screen"}:
+${ts.map((t: any, i: number) => `${i}. ${t.line}`).join("\n")}
+
+Write ${n} questions that help THIS person pick among THESE titles for THIS wish. Think about what really differs between these stories that would matter to someone who asked for this: for example what the trouble is, how it ends, how heavy or hopeful it gets, one person or a group, real or made up, the setting, the pace, the kind of hero. ${next ? "Go a level deeper than what was already answered." : "Start broad (level 1) and get more specific (level 3)."} Skip anything their taste or earlier answers already settle. Genre, year, length, language or fame only if the wish makes them matter.
+Each question: short, warm, spoken style, at most 9 words; 2 or 3 answers of at most 4 words. The answers should split the titles close to half and half (never one answer for almost all of them).
+Then tag every title: one character per question, in order: the index of the answer that fits it (0, 1 or 2), or "-" if you can't tell from what you know of the film.
+Return JSON: {"questions": [{"q": string, "answers": [string], "level": 1|2|3}], "tags": [string for title 0, string for title 1, ...]}`;
+      try {
+        const r = await ask(qp, next ? { timeout: 10000, budget: 14000 } : { timeout: 16000, budget: 26000 });
+        const qs = (Array.isArray(r.out?.questions) ? r.out.questions : []).slice(0, n)
+          .map((q: any) => ({ question: String(q?.q ?? "").slice(0, 90), answers: list(q?.answers, 3).map((a) => a.slice(0, 30)), level: [1, 2, 3].includes(Number(q?.level)) ? Number(q.level) : 2 }))
+          .filter((q: any) => q.question && q.answers.length >= 2);
+        const tags: any[] = Array.isArray(r.out?.tags) ? r.out.tags : [];
+        const at = (i: number, k: number) => { const row = tags[i]; const c = Array.isArray(row) ? row[k] : typeof row === "string" ? row[k] : undefined; const v = Number(c); return Number.isInteger(v) ? v : -1; };
+        const questions = qs.map((q: any, k: number) => {
+          const t: Record<string, number[]> = {};
+          ts.forEach((x: any, i: number) => { const v = at(i, k); if (v >= 0 && v < q.answers.length) t[x.id] = [v]; });
+          return { ...q, tags: t, source: next ? "fresh" : "wish" };
+        }).filter((q: any) => Object.keys(q.tags).length >= ts.length * 0.6);   // a question the picker couldn't tag isn't worth asking
+        return json({ questions, model: r.model });
+      } catch (e) { return json({ questions: [], error: (e as Error).message }); }
+    }
+
+    // wall:"tag": the questions are already written (for the titles found in the app); tag the fresh titles that joined later
+    if (b.wall === "tag") {
+      const ts = (Array.isArray(b.titles) ? b.titles : []).slice(0, 100).map((t: any) => ({ id: String(t.id ?? ""), line: String(t.line ?? "").slice(0, 220) })).filter((t: any) => t.id);
+      const qs = (Array.isArray(b.questions) ? b.questions : []).slice(0, 14).map((q: any) => ({ q: String(q?.question ?? "").slice(0, 90), answers: list(q?.answers, 3) })).filter((q: any) => q.q && q.answers.length >= 2);
+      if (!ts.length || !qs.length) return json({ tags: {} });
+      const tp = `For each film below, answer each question by the index of the answer that fits it, or "-" if you can't tell from what you know of the film.
+Questions:
+${qs.map((q: any, k: number) => `${k}. ${q.q} ${q.answers.map((a: string, j: number) => `[${j}] ${a}`).join(" ")}`).join("\n")}
+Films:
+${ts.map((t: any, i: number) => `${i}. ${t.line}`).join("\n")}
+Return JSON: {"tags": [one string per film, one character per question in order]}`;
+      try {
+        const r = await ask(tp, { timeout: 10000, budget: 14000 });
+        const rows: any[] = Array.isArray(r.out?.tags) ? r.out.tags : [];
+        const out: Record<string, string> = {};
+        ts.forEach((x: any, i: number) => { const row = rows[i]; if (typeof row === "string" || Array.isArray(row)) out[x.id] = (Array.isArray(row) ? row.join("") : row).slice(0, qs.length); });
+        return json({ tags: out, model: r.model });
+      } catch (e) { return json({ tags: {}, error: (e as Error).message }); }
+    }
+
     if (b.wall === "facets") {
       const ts = (Array.isArray(b.titles) ? b.titles : []).slice(0, 100).map((t: any) => ({ id: String(t.id ?? ""), line: String(t.line ?? "").slice(0, 200) })).filter((t: any) => t.id);
       if (ts.length < 8) return json({ questions: [] });

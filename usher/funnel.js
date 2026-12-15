@@ -4,17 +4,23 @@
 // decreasing set is very satisfying"): the set lives on the phone, so every answer cuts it AT ONCE — no model to wait for.
 // The code picks the question that splits what's left best (the Akinator / Guess Who idea) and offers only answers that
 // still have titles behind them; the voice model just says the question in its own words. Rules:
-//   - never fewer than 3 left: an answer that would leave fewer is kept as a preference (those titles move up) instead of a cut
+//   - never fewer than 4 left: an answer that would leave fewer is kept as a preference (those titles move up) instead of a cut
 //   - Movie Night: a title is cut only when NOBODY chose its answer (answers from everyone's phones are added together)
 //   - "Doesn't matter" cuts nothing; a free-form wish ("like Prisoners") cuts to the titles the picker says fit
-//   - done when 6 or fewer are left (or no useful question remains, or they say "just pick"): the best 3 + one surprise
-//   - story questions (Dec 15 2026): for a wish about the story ("people who keep doing right through hard times"), the picker
-//     writes 2-3 questions about the stories on this wall and tags each title with its answers, so a tap still cuts at once.
-//     They go before the fixed ones; a title with no tag for a question stays whatever is picked (unknown is not a no).
+//   - done at 4 (owner, Dec 15 2026: "stop not at 10 but at 4", the best 3 + the 4th as a surprise), or when no useful
+//     question remains, or they say "just pick"
+//   - questions written for THIS wish (owner, Dec 15 2026: "the ask can be of infinite types; the same questions don't justify
+//     Usher"): while the wall fills, the picker writes ~12 questions about the titles on it, fitted to the wish and to their
+//     taste, and tags every title with its answers; after each answer it writes a few more for what's left (prepared ahead
+//     for each possible answer, so nothing waits). The phone picks the one that splits what's left closest to half, so every
+//     answer keeps roughly half and the wall narrows gently (no answer keeps under a third, and none jumps below 4).
+//     A title with no tag for a question stays whatever is picked (unknown is not a no). The fixed questions below (mood,
+//     era, length, language, fame) are only a backup, used when no written question is left; the step says so.
 
 export const START = 100;     // owner, Dec 14 2026: 100 posters, 3 columns, scroll
-export const FLOOR = 3;
-export const DONE_AT = 6;
+export const FLOOR = 4;
+export const DONE_AT = 4;
+export const KEEP_MIN = 1 / 3;   // an answer keeps at least a third of what's left (owner: no premature jump to 4)
 
 // genre names from TMDB (films and series both)
 const G = (...g) => (t) => (t.genres || []).some((x) => g.includes(x));
@@ -63,18 +69,35 @@ export class Funnel {
   /** titles: light rows (id, genres, year, runtime, original_language, votes, media_type); score: id -> number (higher = better for them). */
   constructor(titles, { score = new Map(), media = "movie", limits = () => true, story = [] } = {}) {
     this.titles = new Map(titles.map((t) => [t.id, t]));
-    // story: [{ question, answers: [labels], tags: Map(id -> [answer indexes]) }] from the picker; built like FACETS
-    this.extra = {};
-    story.filter((s) => s && s.question && (s.answers || []).length >= 2).slice(0, 3).forEach((s, k) => {
-      const tags = s.tags instanceof Map ? s.tags : new Map(Object.entries(s.tags || {}));
-      this.extra["story" + k] = { question: s.question, lead: 0.3, build: () => s.answers.map((label, j) => ({ label,
-        test: (t) => { const a = tags.get(t.id); return !a || !a.length || a.includes(j); } })) };
-    });
+    // written questions: [{ question, answers: [labels], tags: Map(id -> [answer indexes]), level, source }] from the picker
+    this.extra = {}; this.nx = 0;
+    this.addQuestions(story);
     this.order = titles.map((t) => t.id);
     this.score = score; this.media = media; this.limits = limits;
     this.steps = []; this.qid = 0; this.done = false;
   }
   get startCount() { return this.order.length; }
+
+  /** More written questions (the ones made up front, or fresh ones for what's left after an answer). Same words twice are skipped. */
+  addQuestions(list = [], { lead = 0 } = {}) {
+    const have = new Set(Object.values(this.extra).map((q) => q.question.toLowerCase()));
+    let n = 0;
+    for (const s of list || []) {
+      if (!s || !s.question || (s.answers || []).length < 2 || have.has(String(s.question).toLowerCase())) continue;
+      const tags = s.tags instanceof Map ? s.tags : new Map(Object.entries(s.tags || {}));
+      const key = "w" + this.nx++;
+      this.extra[key] = { question: s.question, level: Number(s.level) || 2, lead, source: s.source || "wish",
+        build: () => s.answers.map((label, j) => ({ label, test: (t) => { const a = tags.get(t.id); return !a || !a.length || a.includes(j); } })) };
+      have.add(String(s.question).toLowerCase()); n++;
+    }
+    return n;
+  }
+  /** What would be left if the open question were answered with `label` (to prepare the next question ahead). */
+  preview(label) {
+    const s = this.open(); if (!s) return this.alive();
+    const had = s.chosen; s.chosen = new Set([label]);
+    try { return this.alive(); } finally { s.chosen = had; }
+  }
 
   /** Recomputes what's left from every step, in order (so an answer added later — a Movie Night guest's — can bring titles back). */
   alive() {
@@ -102,31 +125,39 @@ export class Funnel {
   /** The open question, if any. */
   open() { return this.steps.find((s) => s.kind === "q" && !s.closed) || null; }
 
-  /** Picks the question that leaves the fewest titles on average, among those not asked yet. Null when none helps. */
+  /** Picks the question whose answers each keep closest to half of what's left (broad ones first while the wall is big),
+   *  among those not asked yet: written ones first, the fixed ones only when no written one helps. Null when none helps. */
   nextQuestion() {
     if (this.done) return null;
     const pending = this.open(); if (pending) return pending;
     const ids = this.alive();
     if (ids.length <= DONE_AT) return null;
-    const ts = ids.map((id) => this.titles.get(id));
+    const ts = ids.map((id) => this.titles.get(id)), N = ts.length;
     const asked = new Set(this.steps.filter((s) => s.kind === "q").map((s) => s.facet));
-    let best = null;
-    const facet = (key) => this.extra[key] || FACETS[key];
-    const extras = Object.keys(this.extra);
-    for (const key of [...extras, ...ORDER]) {
-      if (best && extras.includes(best.key) && !extras.includes(key)) break;   // a story question that splits at all goes first
-      const f = facet(key);
-      if (asked.has(key) || (f.films && this.media !== "movie")) continue;
-      const min = Math.max(FLOOR, Math.ceil(ts.length * 0.08));   // every answer offered really leaves at least 3
-      const opts = f.build(ts).map((o) => ({ ...o, n: ts.filter(o.test).length })).filter((o) => o.n >= min && o.n < ts.length);
-      if (opts.length < 2) continue;
-      const expected = opts.reduce((a, o) => a + o.n, 0) / opts.length / ts.length;   // share left if one answer is picked at random
-      if (expected > 0.75) continue;
-      const cost = expected - (f.lead || 0);                                            // mood first when it splits at all well: it's the fun one
-      if (!best || cost < best.cost - 0.02) best = { key, opts, expected, cost };
-    }
+    const min = Math.max(FLOOR, Math.ceil(N * KEEP_MIN));          // every answer offered keeps at least a third, and at least 4
+    const rate = (f) => {
+      const opts = f.build(ts).map((o) => ({ ...o, n: ts.filter(o.test).length })).filter((o) => o.n >= min && o.n < N);
+      if (opts.length < 2) return null;
+      const shares = opts.map((o) => o.n / N);
+      if (Math.max(...shares) > 0.85) return null;                  // an answer that keeps almost everything doesn't help
+      const off = shares.reduce((a, x) => a + Math.abs(x - 0.5), 0) / shares.length;
+      const broad = N > 30 ? 0.04 * ((f.level || 2) - 1) : 0;       // broad questions while the wall is big, specific ones later
+      return { opts, cost: off + broad - (f.lead || 0) };
+    };
+    const pick = (keys, table) => {
+      let best = null;
+      for (const key of keys) {
+        const f = table[key];
+        if (asked.has(key) || (f.films && this.media !== "movie")) continue;
+        const r = rate(f); if (r && (!best || r.cost < best.cost)) best = { key, ...r, f };
+      }
+      return best;
+    };
+    let best = pick(Object.keys(this.extra), this.extra), backup = false;
+    if (!best) { best = pick(ORDER, FACETS); backup = !!best; }
     if (!best) return null;
-    const step = { kind: "q", id: ++this.qid, facet: best.key, question: facet(best.key).question, options: best.opts.map(({ label, test, n }) => ({ label, test, n })) };
+    const step = { kind: "q", id: ++this.qid, facet: best.key, question: best.f.question, backup, source: backup ? "backup" : best.f.source,
+      options: best.opts.map(({ label, test, n }) => ({ label, test, n })) };
     this.steps.push(step);
     return step;
   }
@@ -154,7 +185,8 @@ export class Funnel {
     return this.steps.filter((s) => s.kind === "q" && s.chosen?.size && !s.chosen.has("*")).map((s) => [...s.chosen].join(" or ") + (s.soft ? " (preferred)" : ""));
   }
 
-  /** The end: the best 3 still in play (topped up from the last cut if fewer) + one surprise from what was cut. */
+  /** The end: the best 3 still in play + a surprise. When the wall has narrowed to a handful, the surprise is the next one
+   *  left on it (the 4 left are the 4 shown); when they stop early ("just pick"), it's the best of what was cut. */
   finish(n = 3) {
     this.done = true; this.skipOpen();
     const alive = this.alive(), rejected = new Set(this.steps.filter((s) => s.kind === "reject").map((s) => s.id));
@@ -162,8 +194,9 @@ export class Funnel {
       .sort((a, b) => (this.score.get(b) || 0) - (this.score.get(a) || 0));
     const picks = alive.slice(0, n);
     while (picks.length < n && cut.length) picks.push(cut.shift());
-    const surprise = cut.find((id) => !picks.includes(id)) || alive[n] || null;
-    return { picks, surprise };
+    const near = alive.length <= DONE_AT + 3 && alive[n];
+    const surprise = near ? alive[n] : cut.find((id) => !picks.includes(id)) || alive[n] || null;
+    return { picks, surprise, surpriseCut: !near && !!surprise && !alive.includes(surprise) };
   }
   reopen() { this.done = false; }
 }
