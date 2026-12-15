@@ -528,3 +528,51 @@ emoji-picker { width: 100%; height: 320px; --background: var(--panel); --border-
 .ps-head { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
 .ps-head img, .ps-head i { width: 72px; height: 72px; border-radius: 50%; object-fit: cover; background: #2a2a31; display: grid; place-items: center; font-style: normal; font-weight: 700; color: var(--muted); flex: none; }
 .ps-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+
+/* Usher in three parts (Dec 15), borrowed from Gemini / ChatGPT voice (small orb and status on top, one bar of buttons at the
+   bottom), Netflix (a plain 3-column poster grid, one corner badge), Spotify (answer chips in one sideways row) and Maps (the
+   thing you act on in a card pinned near the thumb). Only the middle scrolls, so nothing can be pushed onto anything else. */
+.u-body > * { flex-shrink: 0; }                          /* never squeeze a box below its own text: this was the overlap */
+#u-live, #u-join { overflow: hidden; gap: 0; padding-top: 10px; }
+.u-head { display: flex; flex-direction: column; align-items: center; gap: 8px; padding-bottom: 8px; }
+.u-body > .u-mid { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column;
+  gap: 10px; padding: 6px 0 12px; scrollbar-width: none; }
+.u-mid > * { flex-shrink: 0; }
+.u-mid::-webkit-scrollbar { display: none; }
+.u-dock { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
+/* before the wall fills: the orb sits in the middle of the screen, big */
+#u-live:not(:has(.u-wall:not(:empty))) .u-head { flex: 1 1 auto; justify-content: center; }
+#u-live:not(:has(.u-wall:not(:empty))) .u-mid:not(:has(.tile)) { flex: 0 0 auto; padding: 0; }
+.u-brief { max-width: 100%; }
+/* once posters are up: one compact header row: small orb + what Usher is doing on the left, the count pill on the right */
+#u-live:has(.u-wall:not(:empty)) .u-head { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 10px; }
+#u-live:has(.u-wall:not(:empty)) .u-people { grid-column: 1 / -1; }
+#u-live:has(.u-wall:not(:empty)) .u-orb-wrap { flex-direction: row; justify-content: flex-start; gap: 10px; padding: 0; min-width: 0; }
+#u-live:has(.u-wall:not(:empty)) .u-orb { width: 36px; height: 36px; flex: none; box-shadow: 0 0 16px rgba(160, 90, 255, .5); }
+#u-live:has(.u-wall:not(:empty)) .u-state { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#u-live:has(.u-wall:not(:empty)) .u-brief { grid-column: 1 / -1; text-align: left; padding: 0; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; cursor: pointer; }
+.u-brief.open { white-space: normal !important; }
+.u-head .u-count { background: var(--panel); border-radius: 999px; padding: 5px 12px; font-size: 13px; white-space: nowrap; }
+.u-head .u-count b { font-size: 17px; margin-right: 3px; }
+.u-head .u-count .muted { font-size: 12px; }
+/* the join screen's header */
+#u-join .u-head { align-items: stretch; }
+#u-join .u-hello { font-size: 20px; margin: 0; }
+#u-join .u-head .u-count { align-self: flex-start; }
+/* the dock: the question card, then one row of buttons */
+.u-dock .u-q { background: var(--panel); border-radius: 18px; padding: 12px 14px; gap: 8px; box-shadow: 0 -8px 24px rgba(0, 0, 0, .35); }
+.u-dock .u-q .q-text { font-size: 17px; line-height: 1.25; }
+.u-dock .u-q .q-opts { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -14px; padding: 2px 14px;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 12px, #000 calc(100% - 28px), transparent);
+          mask-image: linear-gradient(90deg, transparent, #000 12px, #000 calc(100% - 28px), transparent); }
+.u-dock .u-q .q-opts::-webkit-scrollbar { display: none; }
+.u-dock .u-q .q-opts button { flex: none; white-space: nowrap; background: #2a2a2a; padding: 10px 16px; }
+.u-dock .u-q .q-opts button.any { background: transparent; }
+.u-dock .u-controls { position: static; background: none; margin: 0; padding: 0; flex-wrap: nowrap; gap: 8px; }
+.u-dock .u-controls .btn { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 999px;
+  padding: 11px 6px; font-size: 13px; }
+#u-join .u-dock .row { display: flex; gap: 8px; }
+#u-join .u-dock .row .input { flex: 1; min-width: 0; }
+/* poster marks never touch: the rank tag stops short of the agreed mark */
+.u-wall .wt-tag { max-width: calc(100% - 40px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -2813,6 +2813,28 @@ const U = { talk: null, mode: null, lines: [], shown: [], short: new Set(), vote
 const shortId = (id) => (id.startsWith("tv:") ? "t" : "m") + id.split(":")[1];
 const fromShort = (s) => { const m = String(s || "").trim().replace(/^\[|\]$/g, "").match(/^([mt])(\d+)$/i); return m ? `${m[1].toLowerCase() === "t" ? "tv" : "movie"}:${m[2]}` : null; };
 const uShow = (id) => ["u-start", "u-live", "u-join"].forEach((x) => $(x).classList.toggle("hidden", x !== id));
+// Usher's screen in three parts (Dec 15): a head that stays, a middle where only the posters scroll, and a dock near the thumb
+// with the question and the buttons. index.html has them, but a phone may keep an older saved copy: build them here if missing.
+function usherLayout() {
+  const parts = {
+    "u-live": [["#u-people", ".u-orb-wrap", "#u-count", "#u-brief"],
+      ["#u-short-label", "#u-short", "#u-cards-label", "#u-cards", "#u-wall"], ["#u-q", ".u-controls"]],
+    "u-join": [["#u-join-title", ".muted.small", "#j-count"],
+      ["#j-short-label", "#j-short", "#j-cards", "#j-wall"], ["#j-q", ".row", "#j-leave"]],
+  };
+  for (const [id, groups] of Object.entries(parts)) {
+    const box = $(id); if (!box) continue;
+    ["u-head", "u-mid", "u-dock"].forEach((cls, i) => {
+      let w = box.querySelector(":scope > ." + cls);
+      if (!w) { w = document.createElement("div"); w.className = cls; }
+      for (const sel of groups[i]) { const e = box.querySelector(sel); if (e && e.parentNode !== w && e !== w) w.appendChild(e); }
+      box.appendChild(w);   // keeps the order head, middle, dock
+    });
+  }
+  if ($("u-lock")) $("u-lock").textContent = "🔒 Lock in";
+  if ($("u-brief")) $("u-brief").onclick = () => $("u-brief").classList.toggle("open");   // the wish shows on one line; tap for all of it
+}
+try { usherLayout(); } catch (e) { console.warn("usher layout:", e.message); }
 
 // a faster start: the moment the panel opens (before a mode is tapped) wake the token function, make sure the intro
 // recording exists (usher-intro makes it once) and fetch it, so the tap plays it at once while connecting happens behind it
