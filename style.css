@@ -492,6 +492,8 @@ emoji-picker { width: 100%; height: 320px; --background: var(--panel); --border-
   background: linear-gradient(135deg, var(--pink), var(--red)); }
 .u-wall .wt-tag:empty { display: none; }
 .u-wall .wt.hide { display: none; }
+.u-wall .wt .wt-in { transition: opacity .35s, filter .35s, transform .35s; }
+.u-wall .wt.dim .wt-in { opacity: .38; filter: saturate(.35); transform: scale(.93); }   /* further back: still on the wall, can come forward */
 .u-wall .wt.out .wt-in { transform: perspective(500px) rotateY(85deg) scale(.7); opacity: 0; }   /* Guess Who: the face flips down */
 .u-wall .wt.back .wt-in { transform: scale(.6); opacity: 0; transition: none; }
 .u-wall.busy .wt.ready img { animation: wall-think 1.1s ease-in-out infinite alternate; }

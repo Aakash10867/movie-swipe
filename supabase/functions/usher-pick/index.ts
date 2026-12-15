@@ -141,9 +141,14 @@ ${notes.map((n) => "- " + n).join("\n") || "- (nothing)"}
 4) "look_for": 40 to 80 words describing the ${kind} that fit, in the words a film summary would use: situations, character arcs, themes, tone, the kind of ending. Keep every detail they gave. No titles.
 Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look_for": string}`;
       let specific = !!wish, onlyAg = false, wkind = "other", lookFor = wish, degraded = false;
-      if (wish) {
+      // b.more (Dec 15 2026, owner: "movies can be added after finding out more info"): the wish was read already; search
+      // with it plus what they've said since, leave out what's on the wall, and judge only the new ones
+      const more = b.more === true && typeof b.look_for === "string" && b.look_for.length > 10;
+      const exclude = new Set(list(b.exclude, 400));
+      if (more) { lookFor = `${String(b.look_for).slice(0, 600)} They have since said: ${notes.slice(-5).join("; ")}`.slice(0, 900); wkind = ["story", "mood", "like", "other"].includes(b.kind) ? b.kind : "other"; }
+      if (wish && !more) {
         try {
-          const r = await ask(up, { timeout: 7000, budget: 12000 });
+          const r = await ask(up, { timeout: 9000, budget: 16000 });
           specific = r.out?.specific !== false; onlyAg = r.out?.only_agreed === true;
           wkind = ["story", "mood", "like", "other"].includes(r.out?.kind) ? r.out.kind : "other";
           if (typeof r.out?.look_for === "string" && r.out.look_for.length > 10) lookFor = r.out.look_for.slice(0, 700);
@@ -156,12 +161,12 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
       const [ag, nr] = await Promise.all([
         q && agreedIds.length ? admin.rpc("rank_ids_by_vector", { q, ids: agreedIds, n: onlyAg ? 80 : 40 })
           : agreedIds.length ? admin.from("titles").select("id,title,year,genres,keywords,overview,original_language").in("id", agreedIds.slice(0, 40)) : Promise.resolve({ data: [] }),
-        q && !onlyAg ? admin.rpc("label_candidates", { q, media, n: 80 }) : Promise.resolve({ data: [] }),
+        q && !onlyAg ? admin.rpc("label_candidates", { q, media, n: more ? 120 : 80 }) : Promise.resolve({ data: [] }),
       ]);
       if ((ag as any).error) console.error("rank_ids_by_vector", (ag as any).error.message);
       if ((nr as any).error) console.error("label_candidates", (nr as any).error.message);
-      const agreed: any[] = (ag as any).data ?? [], have = new Set(agreed.map((r) => r.id));
-      const near: any[] = ((nr as any).data ?? []).filter((r: any) => !have.has(r.id)).slice(0, 70);
+      const agreed: any[] = ((ag as any).data ?? []).filter((r: any) => !exclude.has(r.id)).slice(0, more ? 10 : 80), have = new Set(agreed.map((r) => r.id));
+      const near: any[] = ((nr as any).data ?? []).filter((r: any) => !have.has(r.id) && !exclude.has(r.id)).slice(0, more ? 30 : 70);
       const rows = [...agreed, ...near], nA = agreed.length;
       const story = wkind === "story";
       const line = (r: any, i: number) => `${i}. ${r.title} (${r.year ?? "?"}; ${(r.genres ?? []).slice(0, 3).join("/")}; ${r.original_language ?? "?"}): ${String(r.overview ?? "").slice(0, story ? 220 : 140)}${r.keywords?.length ? ` [${r.keywords.slice(0, 5).join(", ")}]` : ""}`;
@@ -176,7 +181,7 @@ Return JSON: {"fits": [numbers, best fit first], "why": {"<number>": string (max
       const meta = { specific: true, only_agreed: onlyAg, kind: wkind, look_for: lookFor };
       if (!rows.length) return json({ ...meta, ids: [], degraded: true, model: "none" });
       try {
-        const r = await ask(np, { timeout: 15000, budget: 30000 });
+        const r = await ask(np, { timeout: 22000, budget: 40000 });
         const fits = [...new Set((Array.isArray(r.out?.fits) ? r.out.fits : []).map(Number))].filter((i) => rows[i as number]) as number[];
         return json({ ...meta, ids: out(fits, r.out?.why ?? {}), degraded, model: r.model });
       } catch {   // no model: the nearest by meaning only (saved ones that are close too), and say it was rough
@@ -194,7 +199,7 @@ ${b.look_for ? `In film terms they want: ${String(b.look_for).slice(0, 700)}\n` 
 Do NOT name any of these: ${avoid.join("; ") || "(none)"}
 Return JSON: {"picks": [{"title": string, "year": number}]}`;
       let named: any[] = [], model = "";
-      try { const r = await ask(fp, { timeout: 15000, budget: 30000 }); model = r.model; named = (Array.isArray(r.out) ? r.out : r.out?.picks ?? []).slice(0, ask_n); } catch (e) { console.error("fresh:", (e as Error).message); }
+      try { const r = await ask(fp, { timeout: 22000, budget: 40000 }); model = r.model; named = (Array.isArray(r.out) ? r.out : r.out?.picks ?? []).slice(0, ask_n); } catch (e) { console.error("fresh:", (e as Error).message); }
       const yk = media === "movie" ? "year" : "first_air_date_year";
       let hits: any[] = await pool(named, 10, async (p: any) => {
         try {
@@ -222,8 +227,6 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
       return json({ cands, model: model || "fallback" });
     }
 
-    // wall, step 3 (Dec 15 2026): questions about the stories on this wall, written for it, with every title's answers,
-    // so the phone can still cut the wall the moment one is tapped. The app asks mood, era, length, language and fame itself.
     // questions written for THIS wish and THIS person (owner, Dec 15 2026: "the ask can be of infinite types; the same
     // questions don't justify Usher"). wall:"traits" runs once while the wall fills: ~12 questions about the titles on it,
     // broad to specific, each title tagged with its answer. wall:"next" runs after an answer, prepared ahead for each possible
@@ -251,7 +254,7 @@ Each question: short, warm, spoken style, at most 9 words; 2 or 3 answers of at 
 Then tag every title: one character per question, in order: the index of the answer that fits it (0, 1 or 2), or "-" if you can't tell from what you know of the film.
 Return JSON: {"questions": [{"q": string, "answers": [string], "level": 1|2|3}], "tags": [string for title 0, string for title 1, ...]}`;
       try {
-        const r = await ask(qp, next ? { timeout: 10000, budget: 14000 } : { timeout: 16000, budget: 26000 });
+        const r = await ask(qp, next ? { timeout: 18000, budget: 28000 } : { timeout: 28000, budget: 50000 });
         const qs = (Array.isArray(r.out?.questions) ? r.out.questions : []).slice(0, n)
           .map((q: any) => ({ question: String(q?.q ?? "").slice(0, 90), answers: list(q?.answers, 3).map((a) => a.slice(0, 30)), level: [1, 2, 3].includes(Number(q?.level)) ? Number(q.level) : 2 }))
           .filter((q: any) => q.question && q.answers.length >= 2);
@@ -278,7 +281,7 @@ Films:
 ${ts.map((t: any, i: number) => `${i}. ${t.line}`).join("\n")}
 Return JSON: {"tags": [one string per film, one character per question in order]}`;
       try {
-        const r = await ask(tp, { timeout: 10000, budget: 14000 });
+        const r = await ask(tp, { timeout: 16000, budget: 25000 });
         const rows: any[] = Array.isArray(r.out?.tags) ? r.out.tags : [];
         const out: Record<string, string> = {};
         ts.forEach((x: any, i: number) => { const row = rows[i]; if (typeof row === "string" || Array.isArray(row)) out[x.id] = (Array.isArray(row) ? row.join("") : row).slice(0, qs.length); });
@@ -286,6 +289,7 @@ Return JSON: {"tags": [one string per film, one character per question in order]
       } catch (e) { return json({ tags: {}, error: (e as Error).message }); }
     }
 
+    // (older app versions) 2-3 story questions about the titles on the wall, with every title's answers
     if (b.wall === "facets") {
       const ts = (Array.isArray(b.titles) ? b.titles : []).slice(0, 100).map((t: any) => ({ id: String(t.id ?? ""), line: String(t.line ?? "").slice(0, 200) })).filter((t: any) => t.id);
       if (ts.length < 8) return json({ questions: [] });
@@ -322,14 +326,15 @@ What they've said (oldest first; "NOW" lines matter most):
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing yet)"}
 
 Which of the titles above fit what they said, especially the NOW lines? ${b.kind === "story" ? "Their wish is about the STORY: keep a title only if its story clearly fits, not just its genre; when unsure, leave it out." : "Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it."}
-Return JSON: {"fits": [numbers, best fit first], "why": {"<number>": string (max 10 words) for the top 4 only}}`;
+${b.soft ? `Also list in "against" only the titles that clearly go AGAINST what they said (not ones you're unsure about): they move back, nothing is removed.\n` : ""}Return JSON: {"fits": [numbers, best fit first], ${b.soft ? `"against": [numbers], ` : ""}"why": {"<number>": string (max 10 words) for the top 4 only}}`;
       try {
-        const r = await ask(rp, { timeout: 12000, budget: 20000 });
+        const r = await ask(rp, { timeout: 18000, budget: 30000 });
         const valid = new Set(b.rank.map((x: any) => Number(x.i)));
         const fits = (Array.isArray(r.out?.fits) ? r.out.fits : []).map(Number).filter((i: number) => valid.has(i));
         const why: Record<string, string> = {};
         for (const [k, v] of Object.entries(r.out?.why ?? {})) if (valid.has(Number(k))) why[k] = String(v).slice(0, 80);
-        return json({ fits: [...new Set(fits)], why, model: r.model });
+        const against = (Array.isArray(r.out?.against) ? r.out.against : []).map(Number).filter((i: number) => valid.has(i) && !fits.includes(i));
+        return json({ fits: [...new Set(fits)], against: [...new Set(against)], why, model: r.model });
       } catch (e) { return json({ error: (e as Error).message }, 502); }
     }
 
