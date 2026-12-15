@@ -3369,7 +3369,7 @@ const uHush = () => U.talk?.hush?.();
 // (Dec 16 2026, owner: don't turn the mic off) the mic stays as they set it (Mute / Unmute is always there); while the
 // questions are on screen, silence is normal, so the talk doesn't ask "Still there?"
 function applyMic() {
-  const t = U.talk, h = hushed();
+  const t = U.talk, h = U.mode === "find" ? true : hushed();   // Lost & Found: silence while they read or type is normal
   if (t && U.micTalk !== t) { U.micTalk = t; U.micSent = undefined; U.micScreen = undefined; }
   if (t && U.micSent !== U.muted) { U.micSent = U.muted; t.setMuted(U.muted); }
   if (t && U.micScreen !== h) { U.micScreen = h; t.setOnScreen?.(h); }
@@ -3424,16 +3424,20 @@ function setUState(s) {
   $("u-orb").className = "u-orb " + s;
 }
 
-async function startUsher(mode) {
+async function startUsher(mode, find = null) {
   U.paused = false; renderResume();
+  U.lf = null; $("u-live")?.classList.toggle("lf", mode === "find"); if ($("u-lf")) { $("u-lf").innerHTML = ""; $("u-lf").dataset.key = ""; }
+  if ($("u-q")) $("u-q").dataset.key = "";
   U.mode = mode; U.lines = []; U.shown = []; U.short = new Set(); U.votes = new Map(); U.joiners = new Map(); U.proposal = null; U.muted = false; U.quiet = false; U.micTalk = null;
   B = B || await import("./usher/brief.js?v=" + Date.now());
   F = F || await import("./usher/funnel.js?v=" + Date.now());
   U.brief = loadBrief(); U.qs = null; U.fun = null; U.final = null; U.why = new Map(); U.wall = null; U.agreed = new Set();
   buildWall($("u-wall"), []); $("u-count").textContent = "";   // the wall starts empty; their first words fill it (fillWall)
+  if (mode === "find") { await lfStartState(); if (find?.media) U.lf.setMedia(find.media === "series" ? "tv" : "movie"); }
   $("u-mute").textContent = "🔇 Mute";
   uShow("u-live"); setUState("connecting"); renderUCards(); renderShort(); renderPeople2(); renderBrief(); renderQ();
   $("u-lock").classList.toggle("hidden", mode !== "night");
+  if (find?.memory) lfRemember(find.memory, find.media);   // handed over from Just Me
   await openTalk(mode, false);
 }
 // one live talk. resume: "Continue with Usher" after a talk ended, with the wall, the wish and the answers kept (Dec 15 2026)
@@ -3449,7 +3453,11 @@ async function openTalk(mode, resume) {
       onTranscript: (lines) => { U.lines = lines; if (U.talk === talk) heardLine(lines); },
       onLevel: (l) => { $("u-orb").style.transform = `scale(${1 + Math.min(0.25, l * 4)})`; },
       onCall: usherCall,
-      onLive: () => { if (U.talk !== talk) return; applyMic(); if (resume) uSay(whereWeAre()); },
+      onLive: () => {
+        if (U.talk !== talk) return; applyMic();
+        if (resume) uSay(whereWeAre());
+        else if (mode === "find") uSay(U.lf?.memory.length ? `(App: they already told you what they remember; the app is looking. Say one short line, like "Let me find it", then stay quiet.)` : `(App: Lost & Found is open. Say ONE short, warm line inviting them to tell you what they remember about the ${lfKind()}: the story, a scene, an actor, roughly when they saw it, by talking or typing. Then wait.)`);
+      },
       onRenewed: () => { if (U.talk === talk) uSay(whereWeAre(true)); },
       onEnd: ({ reason, resetsAt }) => { if (U.talk === talk) usherEnded(reason, resetsAt); },
       onError: () => {},
@@ -3457,14 +3465,19 @@ async function openTalk(mode, resume) {
     U.talk = talk;
     if (!resume) U.startedAt = Date.now();
     if (mode === "night") startNightHost(!resume);
-    await talk.start({ lang: "en", style: { voice: "Kore", accent: "indian", tone: "warm", pace: "natural" }, quiet: resume });
+    await talk.start({ lang: "en", style: { voice: "Kore", accent: "indian", tone: "warm", pace: "natural" }, quiet: resume || mode === "find" });
   } catch (e) {
     toast("Usher couldn't start. " + friendly(e), 4000);
-    if (resume && U.fun) { try { U.talk?.stop(); } catch {} U.talk = null; U.paused = true; renderResume(); renderQ(); } else closeUsher();
+    if (resume && (U.fun || U.lf)) { try { U.talk?.stop(); } catch {} U.talk = null; U.paused = true; renderResume(); renderQ(); } else if (mode === "find" && U.lf) { U.talk = null; U.paused = true; renderResume(); renderQ(); } else closeUsher();
   }
 }
 // what a new or reconnected talk needs to carry on (the voice model starts with nothing of the talk before)
 function whereWeAre(renewed = false) {
+  if (U.mode === "find" && U.lf) {
+    const r = U.lf, g = U.lfGuess && r.cand(U.lfGuess);
+    const now = r.found ? `They found it: ${r.found.title}. Ask nothing.` : g ? `On screen: the guess ${g.title} (${g.year ?? "?"}) [${shortId(g.id)}].` : r.memory.length ? "Questions are on screen; stay quiet." : `Invite them in one line to tell you what they remember about the ${lfKind()}.`;
+    return `(App: ${renewed ? "the line was renewed in the background; the person didn't notice. Carry on smoothly, don't mention it" : "they tapped Continue with Usher"}. Don't greet. Lost & Found. What they remember: ${r.memory.join(" / ") || "nothing yet"}. ${now})`;
+  }
   const notes = (U.brief?.notes || []).slice(-6).map((x) => x.text).join("; ");
   const ans = U.fun ? U.fun.answers().slice(-8).join("; ") : "";
   let now;
@@ -3485,9 +3498,10 @@ function usherEnded(reason, resetsAt) {
   saveBrief(); U.talk = null; U.qs = null;
   // (Dec 15 2026, owner: "it closes after the session is long") a talk that ends by itself keeps the wall, the wish and the
   // answers on screen, with "Continue with Usher"; only End (or ✕) closes it
-  if (U.fun && reason !== "stopped" && reason !== "login") {
+  if ((U.fun || (U.mode === "find" && U.lf)) && reason !== "stopped" && reason !== "login") {
     U.paused = true;
-    toast(reason === "idle" ? "Usher paused after a quiet spell. Your wall is kept." : reason === "limit" ? msg : "Usher paused. Your wall is kept.", 4000);
+    const kept = U.lf ? "You can keep tapping." : "Your wall is kept.";
+    toast(reason === "idle" ? `Usher paused after a quiet spell. ${kept}` : reason === "limit" ? msg : `Usher paused. ${kept}`, 4000);
     setUState("ended"); $("u-state").textContent = "Paused";
     renderQ(); renderResume();
     return;
@@ -3515,7 +3529,8 @@ function closeUsher() {
   if (U.joinedHost) return leaveNight();
   U.paused = false; renderResume();
   try { U.talk?.stop(); } catch {}
-  saveBrief(); U.talk = null; U.qs = null; if (B) renderQ(); endNightHost();
+  saveBrief(); U.talk = null; U.qs = null; U.lf = null; if (B) renderQ(); endNightHost();
+  $("u-live")?.classList.remove("lf");
   $("usher").classList.add("hidden");
 }
 
@@ -3554,6 +3569,8 @@ const briefT = (t) => ({ id: shortId(t.id), title: t.title, year: t.year, stream
 
 async function usherCall(name, a) {
   try {
+    if (U.mode === "find" && ["remember", "verdict", "answer"].includes(name)) return await lfCall(name, a);
+    if (name === "open_lost_found") return await lfFromJustMe(a);
     if (["update_brief", "answer"].includes(name) && routedJustNow(a.note || a.option)) return { ok: true, next: "The app has already put what they said on the card. Say \"Got it\" at most, or nothing." };
     if (["update_brief", "answer", "add_to_list", "move_in_library", "recommend"].includes(name)) U.voiceActAt = Date.now();
     if (name === "update_brief") return await uUpdateBrief(a);
@@ -4511,6 +4528,8 @@ async function keepGoing(tap = true) {
 // at all: one moving line, like ChatGPT's "Thinking".
 const KEEP_CHIPS = ["Seen them", "Too heavy", "Too light", "Too old", "Not the story I want"];
 function renderQ() {
+  if (U.mode === "find" && U.lf) return renderLF();
+  if ($("u-lf")?.innerHTML) { $("u-lf").innerHTML = ""; $("u-lf").dataset.key = ""; }
   const off = U.paused && !U.talk;   // paused: the card waits for "Continue with Usher"
   const q = U.fun && !U.final && !off ? U.fun.open() : null, box = $("u-q");
   box.classList.toggle("hidden", !q);
@@ -4918,7 +4937,235 @@ function renderShort() {
 function renderPeople2() {
   $("u-people").innerHTML = U.mode === "night"
     ? `<span class="p">🍿 Movie Night</span>` + ([...U.joiners.values()].map((n) => `<span class="p">✅ ${esc(n.split(" ")[0])} joined</span>`).join("") || `<span class="p">Waiting for others to join…</span>`)
-    : `<span class="p">🎧 Just Me</span>`;
+    : U.mode === "find" ? `<span class="p">🔎 Lost &amp; Found</span>` : `<span class="p">🎧 Just Me</span>`;
+}
+
+// =====================================================================================================================
+// ---------- Lost & Found (Dec 16 2026): name a film or series they've seen but can't remember ----------
+// =====================================================================================================================
+// A third choice on Usher's start screen, beside Just Me and Movie Night (and Just Me hands over to it when they describe
+// a film they've already seen). They describe what they remember by voice or typing; the lost-found function names
+// candidates, checks each on TMDB and writes tap questions; usher/lostfound.js keeps the scores. A clear leader shows as
+// a guess card (That's it / Not it); Not it asks what was off with tap answers and searches again; That's it saves it to
+// the library (Seen 👍 / Seen 👎 / Want to rewatch). Usher listens and says a line only at a guess (owner's Usher rules:
+// questions on screen not spoken, no open "what else" question, mic on with Mute, "Got it" after spoken answers).
+let LFM = null;
+async function lfModule() { LFM = LFM || await import("./usher/lostfound.js?v=" + Date.now()); return LFM; }
+const lfKind = () => (U.lf?.media === "tv" ? "series" : "film");
+// the start screen button (built here too: a phone may keep an older index.html)
+function lfButton() {
+  const box = document.querySelector("#u-start .u-modes"); if (!box) return;
+  let b = box.querySelector('.u-mode[data-mode="find"]');
+  if (!b) {
+    box.insertAdjacentHTML("beforeend", `<button class="u-mode" data-mode="find">
+      <span class="u-mi find" aria-hidden="true">🔎</span>
+      <span class="u-mt"><b>Lost &amp; Found</b><span>Name a film or series you've seen but forgot</span><em>🔕 Private · nobody is notified</em></span>
+      <span class="u-chev" aria-hidden="true">›</span></button>`);
+    b = box.lastElementChild;
+  }
+  b.onclick = () => startUsher("find");
+}
+try { lfButton(); } catch (e) { console.warn("lost & found button:", e.message); }
+
+// the middle of the screen (candidates or a guess) lives in its own box, built once
+function lfBox() {
+  let m = $("u-lf");
+  if (!m) { const mid = document.querySelector("#u-live .u-mid") || $("u-live"); m = document.createElement("div"); m.id = "u-lf"; mid.prepend(m); }
+  return m;
+}
+function lfSeen() {
+  const out = [];
+  for (const s of S.swipes.values()) if (s.status === "watched" && s.titles?.media_type === U.lf?.media && s.titles?.title) out.push(s.titles.title);
+  return out.slice(0, 80);
+}
+async function lfStartState(memory) {
+  const M = await lfModule();
+  U.lf = M.createRecall({ media: S.media === "tv" ? "tv" : "movie" });
+  U.lfView = "describe"; U.lfBusy = false; U.lfGuess = null; U.lfSkip = new Set(); U.lfN = 0;
+  if (memory) { U.lf.remember(memory); lfSearch(); }
+}
+// what they remember, by typing or by voice (remember): add it and search again
+function lfRemember(text, media) {
+  if (!U.lf || !String(text || "").trim()) return false;
+  if (media === "series" || media === "film") U.lf.setMedia(media === "series" ? "tv" : "movie");
+  U.lf.remember(text); U.lfAuto = 0; logStep("memory", text, [], U.lastLfVia || "typed");
+  lfSearch(); return true;
+}
+async function lfSearch() {
+  const r = U.lf; if (!r) return;
+  if (U.lfBusy) { U.lfAgain = true; return; }   // something new came while it searched: once more when this one ends
+  U.lfBusy = true; U.lfAgain = false; U.lfGuess = null; renderQ();
+  let res = null;
+  try { res = await busyWhile(fn(r.body(lfSeen()), "lost-found")); } catch (e) { toast("Couldn't search just now. " + friendly(e), 3500); }
+  U.lfBusy = false;
+  if (U.lf !== r) return;
+  if (U.lfAgain) { U.lfAgain = false; if (res) r.load(res); return lfSearch(); }
+  if (!res) { U.lfView = r.all().length ? "stuck" : "describe"; return renderQ(); }
+  r.load(res);
+  if (!r.all().length) { U.lfView = "describe"; toast(`No match yet. Add another detail you remember.`, 3500); return renderQ(); }
+  const top = r.live().slice(0, 3).map((c) => `${c.title} (${c.year ?? "?"})`).join(", ");
+  U.talk?.note?.(`(App: searched for the ${lfKind()}. Up front now: ${top || "nothing yet"}. Questions are on screen; don't read them out.)`);
+  lfStep();
+}
+// what comes next: a guess when one clearly leads, else the most useful question, else search again (or ask for more)
+function lfStep() {
+  const r = U.lf; if (!r) return;
+  const lead = r.lead();
+  if (lead && !U.lfSkip.has(lead.id)) return lfShowGuess(lead.id, true);
+  const q = r.next();
+  if (q) { U.lfQ = q; U.lfView = "question"; U.lfN++; logStep("question", q.question, q.options, "lost-found"); return renderQ(); }
+  // at most two searches in a row on its own; then the closest ones stay up and they can tap one or add a detail
+  if (!r.all().length || (U.lfAuto || 0) >= 2) { U.lfView = r.all().length ? "stuck" : "describe"; return renderQ(); }
+  U.lfAuto = (U.lfAuto || 0) + 1; lfSearch();
+}
+function lfShowGuess(id, auto) {
+  const c = U.lf?.cand(id); if (!c) return;
+  U.lfGuess = id; U.lfView = "guess"; renderQ();
+  logStep("guess", `${c.title} (${c.year ?? "?"})`, [], auto ? "lead" : "tap");
+  uSayNow(`(App: on screen now, the best guess: ${c.title} (${c.year ?? "?"}) [${shortId(c.id)}]. Why it fits: ${c.why || "it matches what they said"}. Say ONE short line, like "Could it be ${c.title}?", nothing more. Don't tell the plot. If they answer yes or no, call verdict.)`);
+}
+async function lfVerdict(it, note = "", via = "tap") {
+  const r = U.lf, id = U.lfGuess, c = id && r?.cand(id); if (!c) return { error: "No guess is on screen right now." };
+  U.lastLfVia = via;
+  if (it) {
+    r.markFound(id); U.lfView = "found"; renderQ(); logStep("found", `${c.title} (${c.year ?? "?"})`, [], via);
+    buzz("select");
+    ensureTitle(id).catch(() => {});   // in the app, ready for the library buttons
+    return { ok: true, say_after: `Say one happy line that it's ${c.title}. They can mark it on screen (seen and liked, didn't like, or want to rewatch).` };
+  }
+  r.ruleOut(id, note); U.lfGuess = null; logStep("not it", c.title, [], via);
+  if (note) { lfSearch(); return { ok: true, say_after: "Say \"Got it\" at most; the app searches again." }; }
+  U.lfView = "off"; renderQ();
+  return { ok: true, say_after: "Say nothing; the screen asks what was off." };
+}
+async function lfCall(name, a) {
+  if (!U.lf) return { error: "Lost & Found isn't open." };
+  if (name === "remember") { U.lastLfVia = "voice"; lfRemember(a.memory, a.media); return { ok: true, say_after: "Say \"Got it\" at most; the app is searching." }; }
+  if (name === "verdict") return lfVerdict(!!a.it, a.note || "", "voice");
+  if (name === "answer") {
+    const q = U.lfView === "question" ? U.lfQ : null;
+    if (!q) return { error: "No question is on screen right now." };
+    const want = norm(a.option).join(" ");
+    const i = a.option === "*" ? -1 : q.options.findIndex((o) => norm(o).join(" ") === want || (want && norm(o).join(" ").includes(want)));
+    if (i < 0 && a.option !== "*") { lfRemember(`${q.question} ${a.option}`); return { ok: true, say_after: "Say \"Got it\" at most." }; }
+    lfAnswer(i, "voice"); return { ok: true, say_after: "Say \"Got it\" at most." };
+  }
+  return { error: "Unknown." };
+}
+function lfAnswer(i, via = "tap") {
+  const q = U.lfQ; if (!q || !U.lf) return;
+  U.lf.answer(q, i); U.lfQ = null; U.lfAuto = 0;
+  logStep("answer", i < 0 ? "Not sure" : q.options[i], [], via);
+  lfStep();
+}
+// Just Me heard them describe a film they've seen: switch over with what they said
+async function lfFromJustMe(a) {
+  const memory = String(a.memory || "").trim(); if (!memory) return { error: "Pass what they remembered." };
+  setTimeout(async () => {
+    const t = U.talk; U.talk = null;
+    try { t?.stop(); } catch {}
+    await startUsher("find", { memory, media: a.media });
+  }, 1800);   // their "Let's find it" line finishes first
+  return { ok: true, say_after: "Say one short line, like \"Let's find it\". The app switches to Lost & Found." };
+}
+
+const lfPoster = (c, size = "w185") => c?.poster_path ? `<img src="${poster(c.poster_path, size)}" alt="" loading="lazy">` : `<span class="lf-noimg">🎬</span>`;
+function renderLF() {
+  const box = $("u-q"), mid = lfBox(), r = U.lf, off = U.paused && !U.talk;
+  $("u-ask")?.classList.add("hidden");
+  applyMic();
+  const cands = r.all(), live = new Set(r.live().map((c) => c.id));
+  // the middle: a guess or what was found big; otherwise the candidates so far (tap one to see it as a guess)
+  const view = U.lfBusy ? "busy" : U.lfView;
+  let midKey = [view, U.lfGuess, cands.map((c) => c.id + (live.has(c.id) ? "" : "~")).join(",")].join("|");
+  if (mid.dataset.key !== midKey) {
+    mid.dataset.key = midKey;
+    const found = r.found;
+    if (view === "found" && found) {
+      mid.innerHTML = `<div class="lf-big found"><div class="lf-pic">${lfPoster(found, "w342")}</div><div class="lf-info"><span class="lf-tag">Found it</span>
+        <b>${esc(found.title)}</b><span class="muted small">${found.year ?? ""}${found.genres?.length ? " · " + esc(found.genres.slice(0, 2).join(", ")) : ""}</span>
+        <div class="lf-lib">${[["liked", "👍 Seen"], ["disliked", "👎 Seen"], ["want", "♥ Want to rewatch"]].map(([k, l]) => `<button class="btn sm" data-k="${k}">${l}</button>`).join("")}</div>
+        <button class="lf-link" data-act="info">More about it</button></div></div>`;
+    } else if (view === "guess" && U.lfGuess && r.cand(U.lfGuess)) {
+      const c = r.cand(U.lfGuess);
+      mid.innerHTML = `<div class="lf-big"><div class="lf-pic">${lfPoster(c, "w342")}</div><div class="lf-info"><span class="lf-tag">Could it be…</span>
+        <b>${esc(c.title)}</b><span class="muted small">${c.year ?? ""}${c.genres?.length ? " · " + esc(c.genres.slice(0, 2).join(", ")) : ""}</span>
+        ${c.why ? `<p class="lf-why">${esc(c.why)}</p>` : ""}${c.overview ? `<p class="lf-plot">${esc(c.overview)}</p>` : ""}</div></div>`;
+    } else if (cands.length) {
+      mid.innerHTML = `<div class="u-label">${view === "stuck" ? "Closest so far" : "Could be"}</div><div class="lf-row">${cands.slice(0, 10).map((c) =>
+        `<button class="lf-c${live.has(c.id) ? "" : " back"}" data-id="${esc(c.id)}">${lfPoster(c)}<span>${esc(c.title)}</span></button>`).join("")}</div>`;
+    } else {
+      mid.innerHTML = view === "busy" ? "" : `<div class="lf-hint"><div class="lf-hint-i">🔎</div><b>What do you remember?</b><span>The story, a scene, an actor, roughly when you saw it. Talk to Usher or type it below.</span></div>`;
+    }
+    mid.querySelectorAll(".lf-c").forEach((b) => b.onclick = () => { U.talk?.active?.(); lfShowGuess(b.dataset.id, false); });
+    mid.querySelectorAll(".lf-lib button").forEach((b) => b.onclick = async () => {
+      const f = r.found; if (!f) return; b.disabled = true;
+      const res = await libMark(f.id, b.dataset.k, "tap");
+      if (res?.ok) mid.querySelectorAll(".lf-lib button").forEach((x) => x.classList.toggle("on", x === b)); b.disabled = false;
+    });
+    const inf = mid.querySelector('[data-act="info"]'); if (inf) inf.onclick = async () => { const t = await ensureTitle(r.found?.id); if (t) titleSheet(t); };
+  }
+  // the dock: describe box, a question, what was off, the guess buttons, or a short thinking line
+  const q = U.lfQ;
+  const key = [view, off ? 1 : 0, q?.question || "", r.memory.length, U.lfGuess || "", r.media].join("|");
+  box.classList.remove("hidden");
+  if (box.dataset.key === key) {
+    if (view === "question" && q) { const n = r.counts(q).n; n.forEach((x, i) => { const el = box.querySelector(`.q-row[data-i="${i}"] .q-n`); if (el) el.textContent = x ? `${x} could be it` : ""; }); }
+    return;
+  }
+  box.dataset.key = key; box.classList.toggle("thinking", view === "busy");
+  const typeBox = (ph) => `<form class="q-type"><input type="text" maxlength="300" enterkeyhint="send" autocomplete="off" placeholder="${esc(ph)}"><button type="submit" aria-label="Send">➤</button></form>`;
+  if (view === "busy") {
+    box.innerHTML = `<div class="q-think" role="status"><span class="q-dots"><i></i><i></i><i></i></span><span class="q-shim">${r.rounds ? "Looking again with what you said…" : `Searching for your ${lfKind()}…`}</span></div>`;
+  } else if (view === "describe") {
+    box.innerHTML = `<div class="q-head"><span class="q-step">Lost &amp; Found</span><span class="lf-media">${["movie", "tv"].map((m) => `<button class="lf-m${r.media === m ? " on" : ""}" data-m="${m}">${m === "tv" ? "Series" : "Film"}</button>`).join("")}</span></div>
+      <form class="lf-desc"><textarea rows="3" maxlength="600" placeholder="e.g. a guy wakes up alone on a spaceship, can't remember why, and makes friends with an alien"></textarea>
+      <button class="btn btn-red sm" type="submit">Find it</button></form>`;
+  } else if (view === "question" && q) {
+    const n = r.counts(q).n;
+    box.innerHTML = `<div class="q-head"><span class="q-step">Question ${U.lfN || 1}</span><span class="q-fit">${r.live().length} could be it</span></div>
+      <div class="q-main"><div class="q-text">${esc(q.question)}</div></div>
+      <div class="q-rows">${q.options.map((o, i) => `<button class="q-row" data-i="${i}"><span class="q-l">${esc(o)}</span><span class="q-n">${n[i] ? `${n[i]} could be it` : ""}</span></button>`).join("")}</div>
+      <button class="q-row any q-anyrow" data-i="-1"><span class="q-l">Not sure</span></button>${typeBox("Or type something you remember…")}`;
+  } else if (view === "guess") {
+    box.innerHTML = `<div class="lf-yn"><button class="btn btn-red" data-v="1">✓ That's it</button><button class="btn" data-v="0">✕ Not it</button></div>
+      <button class="lf-link" data-act="skip">Not sure, keep asking</button>`;
+  } else if (view === "off") {
+    const last = r.lastRuled();
+    box.innerHTML = `<div class="q-head"><span class="q-step">Not ${esc(last?.title || "it")}</span></div><div class="q-main"><div class="q-text">What was off?</div></div>
+      <div class="q-rows">${LFM.OFF_OPTIONS.filter((o) => !(o === "It was a series" && r.media === "tv") && !(o === "It was a film" && r.media === "movie")).map((o) => `<button class="q-row" data-o="${esc(o)}"><span class="q-l">${esc(o)}</span></button>`).join("")}</div>
+      ${typeBox("Or type what was different…")}`;
+  } else if (view === "found") {
+    box.innerHTML = `<div class="lf-yn"><button class="btn" data-act="again">🔎 Find another</button></div>`;
+  } else {   // stuck
+    box.innerHTML = `<div class="q-head"><span class="q-step">Not pinned down yet</span></div>
+      <div class="q-main"><div class="q-text">Tap one above to check it, or add a detail and I'll look again.</div></div>${typeBox("Add a detail you remember…")}`;
+  }
+  if (!RM.matches) box.animate?.([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "cubic-bezier(.2,.8,.2,1)" });
+  const act = () => { U.talk?.active?.(); uHush(); };
+  box.querySelectorAll(".lf-m").forEach((b) => b.onclick = () => { act(); r.setMedia(b.dataset.m); box.dataset.key = ""; renderQ(); });
+  const d = box.querySelector(".lf-desc");
+  if (d) {
+    const ta = d.querySelector("textarea"); ta.oninput = () => U.talk?.active?.();
+    d.onsubmit = (e) => { e.preventDefault(); const v = ta.value.trim(); if (!v) return ta.focus(); act(); ta.blur(); U.lastLfVia = "typed"; lfRemember(v); };
+  }
+  box.querySelectorAll(".q-row[data-i]").forEach((b) => b.onclick = () => { act(); lfAnswer(Number(b.dataset.i), "tap"); });
+  box.querySelectorAll(".q-row[data-o]").forEach((b) => b.onclick = () => {
+    act(); const last = r.lastRuled(); if (last) r.setOff(last.id, b.dataset.o);
+    const o = b.dataset.o;
+    if (o === "It was a series" || o === "It was a film") r.setMedia(o === "It was a series" ? "tv" : "movie");
+    logStep("what was off", o, [], "tap"); U.lfAuto = 0; lfSearch();
+  });
+  box.querySelectorAll(".lf-yn [data-v]").forEach((b) => b.onclick = () => { act(); lfVerdict(b.dataset.v === "1"); });
+  const sk = box.querySelector('[data-act="skip"]'); if (sk) sk.onclick = () => { act(); U.lfSkip.add(U.lfGuess); U.lfGuess = null; lfStep(); };
+  const ag = box.querySelector('[data-act="again"]'); if (ag) ag.onclick = () => { act(); lfStartState().then(() => { renderQ(); uSay(`(App: they want to find another ${lfKind()}. Say one short line inviting them to tell you what they remember.)`); }); };
+  const f = box.querySelector(".q-type");
+  if (f) f.onsubmit = (e) => {
+    e.preventDefault(); const inp = f.querySelector("input"), v = inp.value.trim(); if (!v) return;
+    act(); inp.value = ""; inp.blur(); U.lastLfVia = "typed";
+    if (view === "off") { const last = r.lastRuled(); if (last) r.setOff(last.id, v); lfSearch(); }
+    else { if (view === "question" && U.lfQ) { U.lf.answer(U.lfQ, -1); U.lfQ = null; } lfRemember(v); }
+  };
 }
 
 // =====================================================================================================================

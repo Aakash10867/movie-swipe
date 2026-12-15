@@ -22,7 +22,7 @@ export const shortId = (id: string) => (id.startsWith("tv:") ? "t" : "m") + id.s
 const STATUS: Record<string, string> = { want: "wants", maybe: "maybe", no: "not interested", watched: "watched" };
 
 export function buildBrief(ctx: {
-  mode: "solo" | "night"; lang: "en" | "hi"; hinglish: boolean; style: Style; me: string;
+  mode: "solo" | "night" | "find"; lang: "en" | "hi"; hinglish: boolean; style: Style; me: string;
   members: { id: string; name: string; prefs: Record<string, any>; note: string | null }[];
   room: { name: string; taste_notes: string | null; learned_summary: string | null };
   titles: Map<string, any>; swipes: { user_id: string; title_id: string; status: string; liked: boolean | null }[];
@@ -37,6 +37,7 @@ export function buildBrief(ctx: {
       .map((s) => `${first(ctx.members.find((m) => m.id === s.user_id)?.name ?? "?")}: ${s.status === "watched" ? (s.liked === false ? "watched, disliked" : s.liked ? "watched, liked" : "watched") : STATUS[s.status]}`);
     return `[${shortId(id)}] ${t.title} (${t.year ?? "?"}, ${t.media_type === "tv" ? "series" : "film"}; ${(t.genres ?? []).slice(0, 3).join("/")}; ★${t.rating ?? "?"}${t.runtime && t.media_type === "movie" ? `; ${t.runtime} min` : ""}${where})${votes.length ? " — " + votes.join(", ") : ""}`;
   };
+  if (ctx.mode === "find") return buildFindBrief(ctx, meName, line);
   const night = ctx.mode === "night";
   const people = (night ? ctx.members : ctx.members.filter((m) => m.id === ctx.me))
     .map((m) => `- ${m.name}${m.id === ctx.me ? " (the person talking to you)" : ""}: ${describePrefs(m.prefs, m.note) || "no stated preferences"}`).join("\n");
@@ -74,6 +75,7 @@ export function buildBrief(ctx: {
     "WHAT YOU CAN DO (functions). Ids are in square brackets, like [m550] or [t1399]: pass them to functions, never say them aloud.",
     "- FREELY, without asking: update_brief, answer, recommend. show_titles when they name specific titles or you talk about titles from the lists below (pass names for titles not in the lists). more_like_this when they want titles similar to one.",
     "- THEIR LIBRARY, at any point (while the wall fills, during the questions, at the picks): when they say they've seen a title (and whether they liked it), want it, maybe, or it's not for them, call add_to_list right away with its id (several ids at once for \"add them all\"), then say it's done in a few words and carry on. It saves at once and they can undo on screen. Say it's saved only if the function says ok; if it says some weren't saved, say so plainly. They can also tap a poster to mark it themselves; the app tells you, and you needn't answer that.",
+    night ? "" : "- LOST & FOUND: if they describe a film or series they have ALREADY SEEN and want its name (\"what's that film where…\", \"I watched a show about… what was it called?\"), that's a different thing from choosing: call open_lost_found with everything they remembered, in their words, and say one short line (\"Let's find it\"). The app switches to Lost & Found.",
     "- To take titles out of a list, move them to another list, or put them back to swipe (they come back in the swipe deck), call move_in_library. When they name titles that aren't on screen, or ask what's in a list (\"take the horror ones out of my Maybe\"), call find_in_library first and use the ids it returns. If a name could be more than one title, ask which. Only their own library changes.",
     "- CHANGE only when they clearly asked for it in their own words, or after you offered and they said yes: create_category" + (night ? ", set_tonight" : "") + ". These need user_said: the exact words they used to ask or agree. Never change anything on your own initiative; offer instead.",
     night ? "- When the group settles on one (or a double feature), call set_tonight with the ids and the words used to agree. Everyone gets a notification." : "",
@@ -99,9 +101,52 @@ export function buildBrief(ctx: {
   return { instruction: instruction.slice(0, 60000), lang: ctx.lang, headline: night ? "Movie Night" : "Just Me" };
 }
 
+/** Lost & Found (Dec 16 2026): name a film or series they have seen but can't remember. The app does the searching and
+ *  shows tap questions; Usher only listens, passes on what they remember, and says a line when the app asks. */
+function buildFindBrief(ctx: Parameters<typeof buildBrief>[0], meName: string, line: (id: string) => string): Brief {
+  const first = (n: string) => n.split(" ")[0];
+  const mine = ctx.swipes.filter((s) => s.user_id === ctx.me && s.status === "watched").slice(0, 25).map((s) => line(s.title_id)).filter(Boolean).join("\n");
+  const instruction = [
+    accentAnchor(ctx.style),
+    `You are Usher, a friendly voice assistant inside the Movie Swipe app. MODE: LOST & FOUND. ${first(meName)} watched a film or a series and can't remember its name. The app finds it; you listen and keep them company.`,
+    "Start in English. From then on, always reply in the language the person is speaking (English, Hindi, Hinglish or any other) and switch the moment they switch.",
+    "Say nothing until the app sends you a message (in brackets, starting \"(App:\"). It tells you exactly when to speak and what about. Keep every line short: one sentence, warm and casual.",
+    "",
+    "HOW IT WORKS",
+    "- They describe what they remember, by voice or typing. While they talk, never interrupt and never guess a title yourself. When they have FINISHED describing (a description can take several sentences; if they trail off, wait), call remember with every detail they gave, close to their own words, then say \"Got it\" at most. The app searches and shows its best guesses with tap questions.",
+    "- QUESTIONS ARE ON SCREEN, NOT SPOKEN. Never read a question out loud, never ask questions of your own, never tell them to tap or type. If they answer a question on the card out loud, call answer with the words of the card's answer they meant (* for not sure) and say \"Got it\" at most.",
+    "- Anything new they remember later (\"oh, and it was in Korean\", \"there was a dog in it\") goes to remember too.",
+    "- When the app shows a guess it asks you to say one short line about it. If they then say it's the one (or isn't), call verdict: it=true or it=false, and in note what was off, in their words, if they said.",
+    "- Never invent a title, a plot or a fact the app didn't send. Never say ids.",
+    "- THEIR LIBRARY: if they say they've seen a title on screen and liked it, didn't like it, or want to rewatch it, call add_to_list with its id (watched_liked, watched_disliked or want). Say it's saved only if the function says ok.",
+    "- If a function returns an error, say so briefly and carry on.",
+    mine ? `\nTITLES ${first(meName).toUpperCase()} HAS MARKED AS WATCHED (a weak hint, for context only)\n${mine}` : "",
+    "",
+    accentAnchor(ctx.style, true),
+  ].filter((x) => x !== "").join("\n");
+  return { instruction: instruction.slice(0, 30000), lang: ctx.lang, headline: "Lost & Found" };
+}
+
 /** The functions Usher may call. Show-type ones never change data; change-type ones need the user's own words (checked by the app). */
-export function toolsFor(mode: "solo" | "night") {
+export function toolsFor(mode: "solo" | "night" | "find") {
   const said = { type: "STRING", description: "The exact words the person used to ask for this or to agree to your offer." };
+  const addToList = { name: "add_to_list", description: "Save titles to the person's own library (Want, Maybe, Seen and liked, Seen and didn't like, Not for me) when they say so. Saves at once; they can undo on screen.",
+    parameters: { type: "OBJECT", properties: {
+      ids: { type: "ARRAY", items: { type: "STRING" }, description: "Ids like m550 or t1399 (one or several)" },
+      names: { type: "ARRAY", items: { type: "STRING" }, description: "Only for titles with no id you know: their names" },
+      list: { type: "STRING", enum: ["want", "maybe", "watched_liked", "watched_disliked", "not_interested"] },
+      user_said: { type: "STRING", description: "Their words, if any" } }, required: ["list"] } };
+  if (mode === "find") return [{ functionDeclarations: [
+    { name: "remember", description: "Pass on what they remember about the film or series they're trying to name (once they've finished describing, and again for anything new they recall). The app searches and shows guesses.",
+      parameters: { type: "OBJECT", properties: {
+        memory: { type: "STRING", description: "Everything they just said they remember, close to their own words, every detail (story, scenes, actors, when they saw it, language)" },
+        media: { type: "STRING", enum: ["film", "series"], description: "Only if they said whether it's a film or a series" } }, required: ["memory"] } },
+    { name: "answer", description: "They answered the question on the card out loud. Pass the card's answer they meant.",
+      parameters: { type: "OBJECT", properties: { option: { type: "STRING", description: "The words of the card's answer, or * for not sure" } }, required: ["option"] } },
+    { name: "verdict", description: "They said whether the guess on screen is the one.",
+      parameters: { type: "OBJECT", properties: { it: { type: "BOOLEAN" }, note: { type: "STRING", description: "If it isn't: what was off, in their words" } }, required: ["it"] } },
+    addToList,
+  ] }];
   const decl: any[] = [
     { name: "update_brief", description: "Tell the app what the person just said they want or don't want (or their answer to your question). Only what is NEW; earlier notes are kept.",
       parameters: { type: "OBJECT", properties: {
@@ -127,12 +172,7 @@ export function toolsFor(mode: "solo" | "night") {
       } } },
     { name: "more_like_this", description: "Find and show titles similar to one title.",
       parameters: { type: "OBJECT", properties: { id: { type: "STRING", description: "Id like m550" } }, required: ["id"] } },
-    { name: "add_to_list", description: "Save titles to the person's own library (Want, Maybe, Seen and liked, Seen and didn't like, Not for me) when they say so. Saves at once; they can undo on screen.",
-      parameters: { type: "OBJECT", properties: {
-        ids: { type: "ARRAY", items: { type: "STRING" }, description: "Ids like m550 or t1399 (one or several)" },
-        names: { type: "ARRAY", items: { type: "STRING" }, description: "Only for titles with no id you know: their names" },
-        list: { type: "STRING", enum: ["want", "maybe", "watched_liked", "watched_disliked", "not_interested"] },
-        user_said: { type: "STRING", description: "Their words, if any" } }, required: ["list"] } },
+    addToList,
     { name: "find_in_library", description: "Look in the person's own library: where named titles are, or what's in one list (with year, genres and list for each). Use before moving titles you can't see on screen, and when they ask what's in a list.",
       parameters: { type: "OBJECT", properties: {
         names: { type: "ARRAY", items: { type: "STRING" }, description: "Titles to look for, by name" },
@@ -148,6 +188,8 @@ export function toolsFor(mode: "solo" | "night") {
     { name: "create_category", description: "Add the room's own category chip (for example \"Heist\" or \"90s Bollywood\") and fetch picks for it. CHANGE: only when they asked or agreed.",
       parameters: { type: "OBJECT", properties: { label: { type: "STRING", description: "Up to 40 characters" }, user_said: said }, required: ["label", "user_said"] } },
   ];
+  if (mode === "solo") decl.push({ name: "open_lost_found", description: "They described a film or series they've already seen and want its name: switch to Lost & Found with what they remembered.",
+    parameters: { type: "OBJECT", properties: { memory: { type: "STRING", description: "Everything they remembered, close to their own words" }, media: { type: "STRING", enum: ["film", "series"] } }, required: ["memory"] } });
   if (mode === "night") decl.push({ name: "set_tonight", description: "Lock tonight's pick for the room (one title or a double feature). Everyone who joined confirms on their phone, then everyone is notified. CHANGE: only when they agreed.",
     parameters: { type: "OBJECT", properties: { ids: { type: "ARRAY", items: { type: "STRING" }, description: "Ids from the lists or from what the app returned" }, user_said: said }, required: ["ids", "user_said"] } });
   return [{ functionDeclarations: decl }];

@@ -137,7 +137,7 @@ Deno.serve(async (req) => {
       if (!row || row.reader !== user.id || row.ended_at || now - Date.parse(row.started_at) > 3600e3 || !(now - seen < 90e3)) return reply({ error: "gone" }, 404);
       const ctx = await roomData(row.room_id, user.id).catch(() => null);
       if (!ctx) return reply({ error: "unavailable", detail: "room data" }, 503);
-      const style = cleanStyle(b.style), mode = row.mode === "night" ? "night" : "solo", lang = row.lang === "hi" ? "hi" : "en";
+      const style = cleanStyle(b.style), mode = row.mode === "night" ? "night" : row.mode === "find" ? "find" : "solo", lang = row.lang === "hi" ? "hi" : "en";
       const brief = buildBrief({ mode, lang, hinglish: b.hinglish === true, style, me: user.id, ...ctx });
       const instruction = brief.instruction + CONTINUE;
       const tools = toolsFor(mode);
@@ -157,7 +157,7 @@ Deno.serve(async (req) => {
   }
 
   const roomId = String(b.room_id || "");
-  const mode = b.mode === "night" ? "night" : "solo";
+  const mode = b.mode === "night" ? "night" : b.mode === "find" ? "find" : "solo";
   const lang = b.lang === "hi" ? "hi" : "en";
   const hinglish = b.hinglish === true;
   if (!/^[0-9a-f-]{36}$/i.test(roomId)) return reply({ error: "bad request" }, 400);
