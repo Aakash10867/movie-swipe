@@ -330,7 +330,7 @@ export function createTalk(opts) {
   let openPending = 0, curVoice = null, curLang = "en", lastFiller = 0;   // articles being fetched for the guide, the voice and language of this conversation, the filler played last
   const opened = new Map();      // story id -> the article's answer (a promise); an article is fetched once per conversation
   let runId = 0;                 // each start() is a run; stop() during connecting must stop THAT run from carrying on
-  let inTurn = false, lastOutAt = 0;   // (Dec 15 2026) the guide is mid-reply: nothing from the app is sent until it finishes, so it is never cut off
+  let inTurn = false, lastOutAt = 0, heardAt = 0;   // (Dec 15 2026) the guide is mid-reply: nothing from the app is sent until it finishes, so it is never cut off
   let onScreen = false, busy = 0, stillAsked = false, stillAt = 0, lastUserAt = 0, lastAudioAt = 0, renews = 0, renewing = false, sayId = 0, liveStyle = null;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const sendText = (t) => { if (ws && ws.readyState === 1 && ready && !ending && t) ws.send(JSON.stringify({ realtimeInput: { text: String(t).slice(0, TEXT_MAX) } })); };
@@ -523,6 +523,31 @@ export function createTalk(opts) {
       };
     } catch { /* the guide's answer follows anyway */ }
   }
+  // (Dec 16 2026, owner: "pre-recorded audios that play while those are going on") a recorded line in the guide's own
+  // voice, by file name, played only when nothing else is playing; the guide's next reply queues after it (never over it).
+  // Resolves true once it has started.
+  async function playClip(name) {
+    if (!ctx || ending || playing.size || !name) return false;
+    const bytes = await fetchClip(name);
+    if (!bytes || !ctx || ending || playing.size) return false;
+    try {
+      const buf = await ctx.decodeAudioData(bytes.slice(0));
+      if (!ctx || ending || playing.size) return false;
+      if (ctx.state !== "running") { try { await ctx.resume(); } catch { /* played or not below */ } }
+      const src = ctx.createBufferSource();
+      src.buffer = buf; src.connect(outNode());
+      const at = Math.max(ctx.currentTime + 0.02, nextAt);
+      src.start(at); nextAt = at + buf.duration;
+      playing.add(src); lastAudioAt = Date.now();
+      touch(); set("speaking");
+      src.onended = () => {
+        playing.delete(src); lastAudioAt = Date.now();
+        clearTimeout(quietTimer);
+        quietTimer = setTimeout(() => { if (!playing.size && !ending && micOn) set("listening"); }, 250);
+      };
+      return true;
+    } catch { return false; }
+  }
   async function openArticle(raw) {
     const id = Math.floor(Number(String(raw ?? "").replace(/^[as]/i, "")));
     if (!Number.isInteger(id) || id < 1 || ending) return { ok: false };
@@ -625,7 +650,16 @@ export function createTalk(opts) {
         highlight: (id) => { touch(); o.onHighlight(id); },
         open: openArticle,
         call: o.onCall,       // Movie Swipe
-        transcript: (lines, meta) => { if (!mine()) return; touch(); lastOutAt = Date.now(); o.onTranscript(lines, meta); },
+        // (Dec 16 2026, owner: Usher went quiet through the load) only the guide's own words count as it still talking;
+        // their words count as them talking only when real words were heard (the mic stays on, so room sound and
+        // the guide's own echo were holding every line back)
+        transcript: (lines, meta) => {
+          if (!mine()) return; touch();
+          const l = lines?.[lines.length - 1];
+          if (!l || l.role === "guide") lastOutAt = Date.now();
+          else if (/\p{L}{2,}/u.test(String(l.text || ""))) heardAt = Date.now();
+          o.onTranscript(lines, meta);
+        },
         goAway: () => { if (mine()) renewOrEnd("goaway"); },
       },
     });
@@ -695,7 +729,8 @@ export function createTalk(opts) {
   // (Dec 15 2026, owner: "it would ask a question, then it got cut in the middle and it asked a completely different one")
   // anything from the app waits until the guide has finished its reply (its turn is complete and its voice has played
   // out) and the person isn't talking, so a new message never cuts the guide off mid-sentence.
-  const free = () => ready && !renewing && !playing.size && Date.now() - lastAudioAt > 400 && Date.now() - lastUserAt > 1200
+  // (Dec 16 2026) "they're talking" means words were heard from them, not just sound on the mic (room noise, echo)
+  const free = () => ready && !renewing && !playing.size && Date.now() - lastAudioAt > 400 && Date.now() - heardAt > 1500
     && (!inTurn || Date.now() - lastOutAt > TURN_QUIET_MS);   // a reply that has said nothing for a few seconds counts as ended
   async function whenFree(maxMs) {
     const until = Date.now() + maxMs;
@@ -849,7 +884,12 @@ export function createTalk(opts) {
     // ask the guide, in words, to sound different from now on (pace, tone, accent); best effort, nothing happens when not talking
     nudge: (text) => queueText(text),
     nudgeIfFree: (text) => { if (!ending && text && free()) { sendText(text); inTurn = true; lastOutAt = Date.now(); return true; } return false; },
-    isFree: () => !ending && free(),   // a passing remark: dropped if the guide is busy
+    isFree: () => !ending && free(),
+    // (Dec 16 2026) the load talk-through: when the guide was last heard (now, if it is playing) and a recorded line to fill a gap
+    lastHeard: () => (playing.size ? Date.now() : lastAudioAt),
+    playClip: (name) => playClip(name),
+    preloadClips: (names) => { for (const n of names || []) fetchClip(n); },
+    clipBase: () => o.introBase,   // a passing remark: dropped if the guide is busy
     // Movie Swipe: a line that must be said out loud (checked and sent again if it isn't), the app at work (the quiet
     // clock waits), and a tap on the screen (counts as the person being there)
     say,

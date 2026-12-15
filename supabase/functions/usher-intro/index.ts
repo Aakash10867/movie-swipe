@@ -17,6 +17,19 @@ const WORDS: Record<string, string> = {
   en: "Hi, I'm Usher! What are you in the mood for?",
   hi: "नमस्ते, मैं Usher हूँ! बताइए, आज क्या देखने का मन है?",
 };
+// (Dec 16 2026, owner: "pre-recorded audios that play while those are going on") short lines for the first load, played
+// by the app only when Usher has been silent a few seconds; no questions in them (an answer would restart the load)
+const LOAD: string[] = [
+  "Okay, I'm going through everything you've saved first.",
+  "Some good ones are turning up already.",
+  "Now I'm looking a bit further, past your own list.",
+  "I'm reading what each one is actually about, not just the genre.",
+  "Hang on, this is coming together nicely.",
+  "A few of these really fit what you described.",
+  "Almost there, I'm just checking the stories.",
+  "Give me a few more seconds, I want to get this right.",
+];
+const LOAD_FILE = (voice: string, lang: string, n: number) => `load1-${voice}-${lang}-${n}.m4a`;
 // a guard as well: a clip much longer than its words could take means extra speech crept in, so that model's take is thrown away
 const maxSeconds = (text: string) => 1.5 + 0.5 * text.trim().split(/\s+/).length;
 // v2: a new file name, so phones stop playing the old recording with the instruction in it
@@ -38,20 +51,13 @@ async function ttsModels(): Promise<string[]> {
   } catch { return ["gemini-2.5-flash-preview-tts"]; }
 }
 
-Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-  try {
-    const b = await req.json().catch(() => ({}));
-    const voice = VOICES.includes(b.voice) ? b.voice : "Kore", lang = b.lang === "hi" ? "hi" : "en";
-    const name = FILE(voice, lang);
-    const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-    const { data: have } = await admin.storage.from("usher").list("", { search: name });
-    if ((have ?? []).some((f: any) => f.name === name)) return json({ ok: true, cached: true, name });
+// one line spoken with Gemini's TTS in the given voice, stored in the "usher" bucket as WAV
+async function make(admin: any, text: string, voice: string, name: string): Promise<{ ok: boolean; model?: string; error?: string }> {
     let last = "";
     for (const m of await ttsModels()) {
       const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: [{ parts: [{ text: WORDS[lang] }] }],
+        body: JSON.stringify({ contents: [{ parts: [{ text: text }] }],
           generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } }),
       });
       if (!r.ok) { last = `${m} ${r.status}`; continue; }
@@ -60,12 +66,37 @@ Deno.serve(async (req) => {
       const rate = Number(String(part.inlineData.mimeType || "").match(/rate=(\d+)/)?.[1]) || 24000;
       const pcm = Uint8Array.from(atob(part.inlineData.data), (c) => c.charCodeAt(0));
       const secs = pcm.length / 2 / rate;
-      if (secs > maxSeconds(WORDS[lang])) { last = `${m}: ${secs.toFixed(1)} s, too long for the line`; continue; }
+      if (secs > maxSeconds(text)) { last = `${m}: ${secs.toFixed(1)} s, too long for the line`; continue; }
       const { error } = await admin.storage.from("usher").upload(name, wav(pcm, rate), { contentType: "audio/wav", upsert: true, cacheControl: "604800" });
-      if (error) return json({ error: error.message }, 500);
-      return json({ ok: true, made: true, name, model: m });
+      if (error) return { ok: false, error: error.message };
+      return { ok: true, model: m };
     }
-    return json({ error: "tts failed: " + last }, 502);
+  return { ok: false, error: "tts failed: " + last };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  try {
+    const b = await req.json().catch(() => ({}));
+    const voice = VOICES.includes(b.voice) ? b.voice : "Kore", lang = b.lang === "hi" ? "hi" : "en";
+    const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    if (b.kind === "load") {   // all the load lines that are missing, in English (Usher starts in English)
+      const { data: have } = await admin.storage.from("usher").list("", { search: `load1-${voice}-en-` });
+      const got = new Set((have ?? []).map((f: any) => f.name)), made: string[] = [], failed: string[] = [];
+      for (let n = 1; n <= LOAD.length; n++) {
+        const name = LOAD_FILE(voice, "en", n);
+        if (got.has(name)) continue;
+        const r = await make(admin, LOAD[n - 1], voice, name);
+        (r.ok ? made : failed).push(name + (r.ok ? "" : `: ${r.error}`));
+      }
+      return json({ ok: !failed.length, made, failed });
+    }
+    const name = FILE(voice, lang);
+    const { data: have } = await admin.storage.from("usher").list("", { search: name });
+    if ((have ?? []).some((f: any) => f.name === name)) return json({ ok: true, cached: true, name });
+    const r = await make(admin, WORDS[lang], voice, name);
+    if (r.ok) return json({ ok: true, made: true, name, model: r.model });
+    return json({ error: r.error }, 502);
   } catch (e) {
     return json({ error: String((e as Error).message ?? e) }, 500);
   }

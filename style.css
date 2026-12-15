@@ -962,3 +962,9 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .u-q .q-row.q-anyrow { min-height: 48px; justify-content: center; text-align: center; font-weight: 700; border: 1.5px dashed #5a5a5a; color: #c9c9c9; }
 .u-q .q-row.q-anyrow:active { background: #262626; }
 .u-q .q-row.q-anyrow .q-l { text-align: center; }
+/* (Dec 16 2026) the library from Usher's screen: three quick saves under the poster menu, and the mark they leave (top left) */
+.u-pmenu .pm-lib { display: flex; gap: 4px; border-top: 1px solid #33333b; margin-top: 4px; padding-top: 6px; }
+.u-pmenu .pm-lib button { flex: 1 1 0; text-align: center; font-size: 13px; padding: 9px 4px; background: #2c2c33; white-space: nowrap; }
+.u-pmenu .pm-lib button.on { background: #3a2a34; color: #ffd1e2; }
+.u-wall .wt-lib { position: absolute; top: 5px; left: 5px; font-size: 12px; line-height: 1; padding: 3px 5px; border-radius: 999px; background: rgba(0, 0, 0, .55); }
+.u-wall .wt-lib:empty { display: none; }

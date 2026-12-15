@@ -2457,6 +2457,11 @@ function titleSheet(t, opt = {}) {
 // one place for "Move to" (details panel and the long-press menu): save, then let the lists rearrange smoothly
 const MOVED = { want: "Want", maybe: "Maybe", liked: "Seen, liked", disliked: "Seen, didn't like", no: "Not for me", del: "back to the deck" };
 async function moveTitle(t, v) {
+  // (Dec 16 2026, owner: marking a film watched from Usher's Info panel didn't save) a film Usher found outside the app
+  // isn't stored yet, and the save was refused; it's added first
+  if (t.fresh || !S.titles.get(t.id) || S.titles.get(t.id).fresh) t = (await ensureTitle(t.id)) || t;
+  if (t.fresh) { toast(`Couldn't save ${t.title} just now. Try again in a moment.`); return; }
+  if (U.fun && U.talk && v !== "del") return libMark(t.id, v, "info");
   if (v === "del") { S.swipes.delete(t.id); await sb.from("swipes").delete().eq("user_id", S.user.id).eq("title_id", t.id); await loadDeck(); }
   else if (v === "liked" || v === "disliked") await saveSwipe(t, "watched", v === "liked");
   else await saveSwipe(t, v, null);
@@ -3378,6 +3383,7 @@ function warmUsher() {
   const lang = "en", clip = `${INTRO_BASE}intro2-Kore-${lang}.m4a`;   // Usher starts in English, then follows whatever language you speak
   fetch(`${SUPABASE_URL}/functions/v1/usher-token`, { method: "POST", headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY }, body: JSON.stringify({ warm: 1 }) }).catch(() => {});
   fetch(clip).then((r) => { if (!r.ok) fn({ voice: "Kore", lang }, "usher-intro").then(() => fetch(clip)).catch(() => {}); }).catch(() => {});
+  fetch(`${INTRO_BASE}load1-Kore-en-8.m4a`, { method: "HEAD" }).then((r) => { if (!r.ok) fn({ voice: "Kore", lang, kind: "load" }, "usher-intro").catch(() => {}); }).catch(() => {});   // the recorded load lines (made once)
   import("./usher/brief.js?v=" + Date.now()).then((m) => { B = B || m; }).catch(() => {});
   import("./usher/funnel.js?v=" + Date.now()).then((m) => { F = F || m; }).catch(() => {});
 }
@@ -3542,21 +3548,20 @@ async function usherCall(name, a) {
       return { shown: data.map(briefT) };
     }
     if (name === "add_to_list") {
-      const t = await ensureTitle(fromShort(a.id)); if (!t) return { error: "Unknown id." };
-      const map = { want: ["want", null, "Want"], maybe: ["maybe", null, "Maybe"], watched_liked: ["watched", true, "Watched 👍"], watched_disliked: ["watched", false, "Watched 👎"], not_interested: ["no", null, "Not for me"] };
-      const [status, liked, label] = map[a.list] || map.want;
-      const doIt = async () => {
-        const prev = S.swipes.get(t.id);
-        await saveSwipe(t, status, liked);
-        if (status === "want" || status === "maybe") { U.short.add(t.id); renderShort(); }
-        toastUndo(`${t.title} → ${label}`, async () => {
-          if (prev) await saveSwipe(t, prev.status, prev.liked);
-          else { S.swipes.delete(t.id); await sb.from("swipes").delete().eq("user_id", S.user.id).eq("title_id", t.id); }
-          U.short.delete(t.id); renderShort(); U.talk?.nudge(`(App: ${t.title} was taken off ${label} again — undone.)`);
-        });
-      };
-      if (!heard(a.user_said)) { offerButton(`Add ${t.title} to ${label}?`, doIt); return NOT_HEARD; }
-      await doIt(); return { ok: true, title: t.title, list: label };
+      // (Dec 16 2026, owner: "add them to my wants" was answered "added" and nothing was saved) several at once, saved at
+      // once (each has an undo on screen), and the answer says exactly what was saved and what wasn't
+      const kind = { want: "want", maybe: "maybe", watched_liked: "liked", watched_disliked: "disliked", not_interested: "no" }[a.list] || "want";
+      const ids = [...new Set([...(a.ids || []), ...(a.id ? [a.id] : [])].map(fromShort).filter(Boolean))].slice(0, 12);
+      const onWall = (nm) => { const k = norm(nm).join(" "); if (!k) return null; for (const id of U.fun?.all() || []) { const t = S.titles.get(id) || U.fun.titles.get(id); if (t && norm(t.title).join(" ") === k) return t; } return null; };
+      const byName = await Promise.all((a.names || []).slice(0, 6).map((n) => { const nm = typeof n === "string" ? n : n?.title; return onWall(nm) || findByName(typeof n === "string" ? { title: n } : n).catch(() => null); }));
+      for (const t of byName) if (t && !ids.includes(t.id)) ids.push(t.id);
+      if (!ids.length) return { error: "Nothing was saved: no title ids came with it. Use the ids in square brackets (like [m550])." };
+      const res = [];
+      for (const id of ids) res.push(await libMark(id, kind, "voice", { quiet: ids.length > 1 }));
+      const saved = res.filter((r) => r.ok).map((r) => r.title), failed = ids.length - saved.length;
+      if (ids.length > 1 && saved.length) toast(`${saved.length} saved to ${LIB[kind][2]}`, 2400, true);
+      return saved.length ? { ok: true, saved, list: LIB[kind][2], ...(failed ? { not_saved: failed, say: `Say plainly that ${failed} couldn't be saved.` } : {}), say_after: "Say it's done in a few words." }
+        : { error: "Nothing was saved. Say so plainly; they can tap the poster and pick the list instead." };
     }
     if (name === "create_category") {
       const label = String(a.label || "").trim().slice(0, 40); if (!label) return { error: "Empty label." };
@@ -3813,18 +3818,33 @@ async function fillWall({ fresh = false } = {}) {
 // through: one piece of real news at a time (what it's looking for, where it's looking, the films as they land and why
 // they fit), each sent only once it has finished its last line, so it never cuts itself off. No questions (an answer
 // now would only start things over). When the first question is ready the talk-through stops, after the line it's on.
+// (Dec 16 2026, owner: it said one line and then nothing) the news goes out whenever Usher has finished its line (room
+// sound no longer holds it back), and if Usher has still said nothing for a few seconds a recorded line in its own voice
+// fills the gap ("Now I'm looking a bit further…"), picked for the step on screen; its next live line queues after it.
+const LOAD_CLIPS = [[0, 1], [0, 2], [1, 3], [1, 6], [2, 4], [2, 7], [-1, 5], [-1, 8]];   // [step (-1 any), clip no.]
+const loadClip = (n) => `load1-Kore-en-${n}.m4a`;
 function narrateStart(gen) {
-  U.narr = { gen, q: [], said: new Set() };
+  U.narr = { gen, q: [], said: new Set(), clips: new Set(), sentAt: Date.now() };
+  U.talk?.preloadClips?.(LOAD_CLIPS.map(([, k]) => loadClip(k)));
   (async () => {
     await new Promise((r) => setTimeout(r, 2500));   // its own first line ("let me pull up what fits…") goes first, uncut
     while (U.narr?.gen === gen && U.wall === "filling" && U.talk) {
       await new Promise((r) => setTimeout(r, 300));
       const n = U.narr, t = U.talk;
       if (!n || n.gen !== gen || U.wall !== "filling" || !t) break;
-      if (t.isFree ? !t.isFree() : true) continue;   // still talking, or they are: wait
-      const fact = n.q[0] || spareFact(n); if (!fact) continue;
-      const sent = t.nudgeIfFree(`(App, while the wall fills: ${fact} Say ONE short, natural sentence about this in your own words, warm, like thinking out loud with them. No question. Don't repeat anything you've already said. Don't mention the app or a wall.)`);
-      if (sent && n.q[0] === fact) n.q.shift();
+      const now = Date.now();
+      if (t.isFree ? t.isFree() : false) {
+        const fact = n.q[0] || spareFact(n);
+        if (fact && now - n.sentAt > 1500) {
+          const sent = t.nudgeIfFree(`(App, while the wall fills: ${fact} Say ONE short, natural sentence about this in your own words, warm, like thinking out loud with them. No question. Don't repeat anything you've already said. Don't mention the app or a wall.)`);
+          if (sent) { n.sentAt = now; if (n.q[0] === fact) n.q.shift(); continue; }
+        }
+      }
+      // nothing heard from Usher for 4.5 s, and nothing asked of it in the last 4 s: a recorded line
+      if (t.playClip && t.lastHeard && (U.lang || "en") === "en" && now - t.lastHeard() > 4500 && now - n.sentAt > 4000) {
+        const step = U.fillStep ?? -1, c = LOAD_CLIPS.find(([s, k]) => (s === step || s === -1) && !n.clips.has(k)) || null;
+        if (c) { n.clips.add(c[1]); if (await t.playClip(loadClip(c[1]))) logStep("load clip", String(c[1]), [], "app"); }
+      }
     }
   })();
 }
@@ -3835,13 +3855,14 @@ function spareFact(n) {   // no news right now: a film on the wall not talked ab
     const t = S.titles.get(id); if (!t) continue;
     n.said.add(id);
     const why = U.why?.get(id), plot = String(t.overview || "").slice(0, 120);
-    return `${t.title}${t.year ? ` (${t.year})` : ""} is one of them${why ? `, because: ${why}` : plot ? `. Its story: ${plot}` : ""}${U.agreed?.has(id) ? " (it's on their own saved list)" : ""}.`;
+    return `${t.title}${t.year ? ` (${t.year})` : ""} [${shortId(id)}] is one of them${why ? `, because: ${why}` : plot ? `. Its story: ${plot}` : ""}${U.agreed?.has(id) ? " (it's on their own saved list)" : ""}.`;
   }
   return null;
 }
 // the three steps of the first load, shown under the count while Usher talks them through (-1: gone)
 const FILL_STEPS = ["Checking your list", "Looking further", "Reading the stories"];
 function fillSteps(i) {
+  U.fillStep = i;
   let el = $("u-steps");
   if (i < 0) { el?.remove(); return; }
   if (!el) { const c = $("u-count"); if (!c) return; el = document.createElement("div"); el.id = "u-steps"; el.className = "u-steps"; el.setAttribute("role", "status"); c.insertAdjacentElement("afterend", el); }
@@ -3905,6 +3926,7 @@ function makeTile(grid, t) {
   el.querySelector("img").dataset.src = poster(t.poster_path, "w185");
   el.querySelector(".wt-cap").textContent = t.title;
   el.querySelector(".wt-ag").textContent = U.agreed?.has(t.id) ? agMark() : "";
+  el.querySelector(".wt-lib").textContent = LIB_MARK[U.libMarks?.get(t.id)] || "";
   el.onclick = () => wallTap(el);
   return el;
 }
@@ -4047,7 +4069,7 @@ async function funAnswer(label, via) {
     const yes = !any && /look good|happy|yes|these|done|ok/i.test(raw) && !/keep|more|go on|no\b/i.test(raw);
     U.fun.answer(yes ? "These look good" : "Keep going");
     logStep("answer", `${q.question} → ${yes ? "these look good" : "keep going"}`, [], via || null);
-    if (yes) return await funFinish(offerPicks(q));
+    if (yes) { const r = await funFinish(offerPicks(q)); if (r?.picks) r.then_ask = ASK_WANTS(r.picks); return r; }
     U.flat = 0;
     return await funAfter(snapFront());
   }
@@ -4258,7 +4280,10 @@ $("u-ask").onclick = async () => {   // "Just pick": stop asking
   const o = U.fun.open(), r = await funFinish(o?.offer ? offerPicks(o) : null);
   uSayNow(picksLine(`they tapped "Just pick"`, r));
 };
-const picksLine = (what, r) => `(App: ${what}. Usher's picks are on screen: ${r.picks.map((p) => `${p.title} [${p.id}]${p.surprise ? " (surprise)" : ""}: ${p.why}`).join("; ")}. Say a few words on each now, out loud, call the last one the surprise, then ask which one. They can tap Keep going to carry on.)`;
+const picksLine = (what, r) => `(App: ${what}. Usher's picks are on screen: ${r.picks.map((p) => `${p.title} [${p.id}]${p.surprise ? " (surprise)" : ""}: ${p.why}`).join("; ")}. Say a few words on each now, out loud, call the last one the surprise, then ask which one. ${ASK_WANTS(r.picks)} They can tap Keep going to carry on.)`;
+// (Dec 16 2026, owner: "at the end it should ask on its own") Usher offers once to put the picks on their Want list
+const ASK_WANTS = (picks) => { const left = (picks || []).filter((p) => !["want", "watched"].includes(S.swipes.get(fromShort(p.id))?.status));
+  return left.length ? `After that, ask once, in a few words, whether to add ${left.length > 1 ? "them" : "it"} to their Want list; if they say yes, call add_to_list with ids [${left.map((p) => p.id).join(", ")}] and list "want".` : ""; };
 // what they said to the top 3, in their own words: carry on ("more"), happy ("good") or neither
 function sayIntent(text) {
   const t = String(text || "").toLowerCase();
@@ -4341,6 +4366,46 @@ function renderQ() {
   const f = box.querySelector(".q-type"); if (f) f.onsubmit = (e) => { e.preventDefault(); const v = f.querySelector("input").value.trim(); if (!v || U.fun?.open()?.id !== qid) return; f.querySelector("input").value = ""; f.querySelector("input").blur(); U.qMany = null; typeAnswer(v); };
   nightSend("ask", !q.offer && !q.open && !q.pivot ? { id: q.id, text: q.question, options: q.options.map((o) => o.label) } : { id: null });
 }
+// (Dec 16 2026, owner: "it should have the complete capability of the library") any film on Usher's screen can go
+// straight into the library, by a tap (poster menu, Info) or by voice (add_to_list), at any point: it's saved at once
+// with an undo, a small mark shows on the poster, a film they've seen moves back on the wall (it can still come back),
+// what they thought of it becomes part of the wish, and Usher is told in a line it needn't answer.
+const LIB = { want: ["want", null, "Want"], maybe: ["maybe", null, "Maybe"], liked: ["watched", true, "Seen, liked"], disliked: ["watched", false, "Seen, didn't like"], no: ["no", null, "Not for me"] };
+const LIB_BTNS = [["liked", "👍 Seen"], ["disliked", "👎 Seen"], ["want", "♥ Want"]];
+const LIB_MARK = { want: "♥", maybe: "?", liked: "👍", disliked: "👎", no: "✕" };
+async function libMark(id, kind, via = "tap", { quiet = false } = {}) {
+  const map = LIB[kind]; if (!map) return { error: `Unknown list ${kind}.` };
+  let t = await ensureTitle(id);
+  if (!t || t.fresh) { if (!quiet) toast("Couldn't save that just now. Try again in a moment."); return { error: "Couldn't save it to the library just now." }; }
+  const [status, liked, label] = map, prev = S.swipes.get(t.id), prevMark = U.libMarks?.get(t.id);
+  await saveSwipe(t, status, liked);
+  (U.libMarks ||= new Map()).set(t.id, kind);
+  showLibMark(t.id);
+  logStep("library", `${t.title} → ${label}`, [], via);
+  if (U.fun && (kind === "liked" || kind === "disliked" || kind === "no")) {
+    U.fun.keep([], [], [t.id]);   // seen it / not for them: moves back on the wall, dimmed
+    if (kind !== "no") { B.applyPatch(U.brief, { note: `Has seen ${t.title}: ${liked ? "liked it" : "didn't like it"}` }); saveBrief(); renderBrief(); }
+    paintWall(); nightWall();
+  }
+  if (status === "want" || status === "maybe") { U.short?.add(t.id); renderShort?.(); }
+  flip($("library"), renderLibrary);
+  buzz("select");
+  if (!quiet) toastUndo(`${t.title} → ${label}`, async () => {
+    if (prev) await saveSwipe(t, prev.status, prev.liked);
+    else { S.swipes.delete(t.id); await sb.from("swipes").delete().eq("user_id", S.user.id).eq("title_id", t.id); }
+    if (prevMark) U.libMarks.set(t.id, prevMark); else U.libMarks.delete(t.id);
+    showLibMark(t.id); flip($("library"), renderLibrary);
+    U.talk?.nudge(`(App: ${t.title} was taken off ${label} again, undone. Say nothing about it.)`);
+  });
+  if (via !== "voice") U.talk?.nudge(`(App: they put ${t.title} [${shortId(t.id)}] on ${label} in their library themselves; it's saved${kind === "liked" || kind === "disliked" ? " and it moved back on the wall" : ""}. Don't reply to this, or say "Got it" at most, and never ask about it.)`);
+  return { ok: true, title: t.title, list: label };
+}
+function showLibMark(id) {
+  for (const el of document.querySelectorAll(`.wt[data-id="${CSS.escape(id)}"] .wt-lib`)) {
+    el.textContent = LIB_MARK[U.libMarks?.get(id)] || "";
+    if (el.textContent && !RM.matches) el.animate?.([{ transform: "scale(.4)", opacity: 0 }, { transform: "scale(1.15)", opacity: 1 }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
+  }
+}
 // (Dec 15 2026, owner: "the movies can keep on coming, keep on going out") tapping a poster on the host's wall: More like
 // this (moves similar ones up), Not this (moves it back, dimmed; it can come back), or Info. A guest's tap opens the title.
 function wallTap(el) {
@@ -4349,7 +4414,8 @@ function wallTap(el) {
   document.querySelector(".u-pmenu")?.remove();
   const t = S.titles.get(id) || U.fun.titles.get(id) || {}, r = el.getBoundingClientRect();
   const m = document.createElement("div"); m.className = "u-pmenu";
-  m.innerHTML = `<div class="pm-t">${esc(t.title || "")}</div><button data-a="more">👍 More like this</button><button data-a="not">👎 Not this</button><button data-a="info">ⓘ Info</button>`;
+  m.innerHTML = `<div class="pm-t">${esc(t.title || "")}</div><button data-a="more">👍 More like this</button><button data-a="not">👎 Not this</button><button data-a="info">ⓘ Info</button>
+    <div class="pm-lib">${LIB_BTNS.map(([k, l]) => `<button data-a="lib:${k}"${U.libMarks?.get(id) === k ? ' class="on"' : ""}>${l}</button>`).join("")}</div>`;
   document.body.appendChild(m);
   const w = m.offsetWidth || 200, h = m.offsetHeight || 150;
   m.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + "px";
@@ -4362,6 +4428,7 @@ function wallTap(el) {
 }
 function posterAct(a, id, t) {
   if (a === "info") return openTitle(id);
+  if (a.startsWith("lib:")) return libMark(id, a.slice(4), "tap");
   const fun = U.fun; if (!fun) return;
   U.talk?.active?.(); uHush();
   if (a === "not") {
@@ -4379,7 +4446,7 @@ function renderBrief() {
 }
 
 // --- drawing the wall (the host's and a guest's use the same code) ---
-const wallEl = (id) => `<div class="wt" data-id="${esc(id)}"><div class="wt-in"><img data-src="" alt=""><div class="wt-cap"></div><div class="wt-tag"></div><div class="wt-ag"></div></div></div>`;
+const wallEl = (id) => `<div class="wt" data-id="${esc(id)}"><div class="wt-in"><img data-src="" alt=""><div class="wt-cap"></div><div class="wt-tag"></div><div class="wt-ag"></div><div class="wt-lib"></div></div></div>`;
 const agMark = () => U.mode === "night" ? "💞" : "★";   // already agreed: a room match / on your own list
 function buildWall(grid, titles) {
   grid.classList.remove("final", "folded");
