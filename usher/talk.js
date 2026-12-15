@@ -548,6 +548,25 @@ export function createTalk(opts) {
       return true;
     } catch { return false; }
   }
+  // (Dec 16 2026, owner: the first question was on screen 30 s before "Here's my first question") a line that belongs to
+  // the screen goes first, whatever the guide is saying: it may finish a sentence that is nearly done (up to `waitMs`),
+  // otherwise its voice fades out over a third of a second; the rest of that reply (already made, waiting in the phone's
+  // queue) is dropped, and the recording starts at once. playClip alone queued behind it all.
+  async function playNow(name, { waitMs = 2000 } = {}) {
+    if (!ctx || ending || !name) return false;
+    const bytes = fetchClip(name);   // already downloaded at the start (preloadClips); this is the same promise
+    if (playing.size) {
+      const c = turnClockActive && turnTotal ? Math.max(0, turnTotal - (ctx.currentTime - turnStart)) * 1000 : Infinity;
+      const until = Date.now() + Math.min(waitMs, c + 150);
+      while (!ending && playing.size && Date.now() < until) await wait(80);
+    }
+    if (ending) return false;
+    const fading = playing.size > 0;
+    hush();   // fades what's left (if anything), drops the rest of that reply and any line still waiting
+    if (!(await bytes)) return false;
+    if (fading) await wait(380);   // the fade ends
+    return playClip(name);
+  }
   async function openArticle(raw) {
     const id = Math.floor(Number(String(raw ?? "").replace(/^[as]/i, "")));
     if (!Number.isInteger(id) || id < 1 || ending) return { ok: false };
@@ -888,6 +907,7 @@ export function createTalk(opts) {
     // (Dec 16 2026) the load talk-through: when the guide was last heard (now, if it is playing) and a recorded line to fill a gap
     lastHeard: () => (playing.size ? Date.now() : lastAudioAt),
     playClip: (name) => playClip(name),
+    playNow: (name, opts) => playNow(name, opts),
     preloadClips: (names) => { for (const n of names || []) fetchClip(n); },
     clipBase: () => o.introBase,   // a passing remark: dropped if the guide is busy
     // Movie Swipe: a line that must be said out loud (checked and sent again if it isn't), the app at work (the quiet

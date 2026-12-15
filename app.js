@@ -3707,6 +3707,7 @@ function wallReady(set, score, story = []) {
   U.qsAll = [...story]; U.moreBusy = false; U.moreAgain = false; U.askingFresh = null; U.foundAt = -1; U.finding = false; U.routed = null;
   const q = U.fun.nextQuestion();
   paintWall(); renderQ(); nightWall(true); prepareAhead();
+  U.firstQ = firstQLine();   // the card is on screen: its line starts now, not after the steps that follow
   if (q?.open && q.waiting) waitForQuestions(q);
 }
 // no particular wish ("anything good"): ~100 from the app picked by everyone's taste, as before
@@ -4257,7 +4258,7 @@ async function afterFill(r) {
   const ask = !q ? "Call recommend now." : q.open ? funNext()
     : `Ask the first card question now, out loud, in one short sentence: "${q.question}" (answers: ${q.options.map((o) => o.label).join(" / ")}).`;
   if (r?.degraded) {
-    if (U.fun) return goQuiet(`In a few words first: the picker couldn't read their wish properly just now, so the wall of ${U.wallFrom} is ${r.degraded === "taste" ? "from their taste instead" : "only a rough match by meaning"}; they can say it again.`);
+    if (U.fun) return goQuiet(`In a few words first: the picker couldn't read their wish properly just now, so the wall of ${U.wallFrom} is ${r.degraded === "taste" ? "from their taste instead" : "only a rough match by meaning"}; they can say it again.`, { tell: true });
   }
   if (!U.fun) return uSay("(App: the wall couldn't be filled just now. Say so in a few words and offer to just suggest a few: call recommend if they want that.)");
   const ag = U.mode === "night" ? "the room's matches" : "their own Want/Maybe list";
@@ -4270,19 +4271,30 @@ async function afterFill(r) {
 // told what happened. Without the recording (or if Usher keeps talking), the model says it live as before.
 const FIRST_Q_CLIP = "load1-Kore-en-9.m4a";
 const QUIET_RULE = `Stay quiet from here: never read a question out loud, never ask one, never tell them to type. If they answer out loud, the app passes it to the card itself; say "Got it" at most.`;
-function goQuiet(about) {
+// (Dec 16 2026, owner: the card was up 30 s before its line) the line starts the moment the card is on screen
+// (wallReady), straight from the phone: no waiting for Usher to finish everything it has queued and no asking the model
+function firstQLine() {
+  const t = U.talk;
+  if (!t?.playNow || (U.lang || "en") !== "en") return Promise.resolve(false);
+  const shown = Date.now();
+  return t.playNow(FIRST_Q_CLIP, { waitMs: 2000 }).then((ok) => {
+    if (ok) logStep("load clip", `first question, ${((Date.now() - shown) / 1000).toFixed(1)} s after the card`, [], "app");
+    return ok && U.talk === t;
+  }, () => false);
+}
+function goQuiet(about, { tell = false } = {}) {
   U.quiet = true;
   renderQ();
   const t = U.talk; if (!t) return;
   const live = () => (t.say || t.nudge)(`(App: ${about} Say this now, in one or two short sentences in their language: the questions will show on their screen, they can tap an answer, type, or just say it, and you'll be back when you have a few picks. ${QUIET_RULE})`);
-  if (!t.playClip || !t.lastHeard) return live();
   (async () => {
-    const until = Date.now() + 6000;
-    while (Date.now() < until && Date.now() - t.lastHeard() < 250) await new Promise((r) => setTimeout(r, 150));
+    const played = await (U.firstQ || Promise.resolve(false));
+    U.firstQ = null;
     if (U.talk !== t) return;
-    if (!(await t.playClip(FIRST_Q_CLIP))) return live();
-    logStep("load clip", "first question", [], "app");
-    t.nudge(`(App: ${about} A recording in your voice has just told them the first question is on their screen and they can tap an answer or just say it. Don't repeat it and don't reply to this. ${QUIET_RULE})`);
+    if (!played) return live();
+    t.nudge(tell
+      ? `(App: A recording in your voice has just told them the first question is on their screen. Now tell them this in one short sentence, nothing more: ${about} ${QUIET_RULE})`
+      : `(App: ${about} A recording in your voice has just told them the first question is on their screen and they can tap an answer or just say it. Don't repeat it and don't reply to this. ${QUIET_RULE})`);
   })();
 }
 async function tapAnswer(label, many = null, qid = null) {
@@ -4342,9 +4354,10 @@ function routedJustNow(text) {
   const a = new Set(wordsOf(r.text)), b = wordsOf(text);
   return !b.length || b.filter((w) => a.has(w)).length / b.length >= 0.5 || String(text).trim().toLowerCase() === r.label?.toLowerCase();
 }
+const FIRST_Q_WORDS = "here's my first question tap an answer or just tell me";   // the recording (no caption line of its own)
 function echoOfUsher(text) {
-  const g = [...(U.lines || [])].reverse().find((l) => l.role === "guide"); if (!g) return false;
-  const said = new Set(wordsOf(g.text)), w = wordsOf(text);
+  const g = [...(U.lines || [])].reverse().find((l) => l.role === "guide");
+  const said = new Set([...wordsOf(g?.text || ""), ...wordsOf(FIRST_Q_WORDS)]), w = wordsOf(text);
   return w.length >= 3 && w.filter((x) => said.has(x)).length / w.length >= 0.7;
 }
 function matchOption(q, text) {
