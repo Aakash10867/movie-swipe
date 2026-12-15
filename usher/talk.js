@@ -315,6 +315,8 @@ export class TalkError extends Error {
 export function createTalk(opts) {
   const o = { introBase: "./", onState() {}, onHighlight() {}, onTranscript() {}, onTurnComplete() {}, onLevel() {}, onEnd() {}, onError() {}, ...opts };
   let state = "idle", ctx = null, stream = null, ws = null, proto = null, grant = null, outRs = null;
+  let voiceOut = null;   // (Dec 16 2026, owner: "abrupt stops feel bad quality") the guide's voice goes through this, so a stop fades out
+  const outNode = () => { if (!voiceOut) { voiceOut = ctx.createGain(); voiceOut.connect(ctx.destination); } return voiceOut; };
   let tapNode = null, tapSource = null, silent = null, muted = false, micOn = false, ending = false;
   let thinkTimer = null, voiced = false, lastVoice = 0, thinkSince = 0, pingTimer = null, introDone = false, ready = false, introStop = null, introWake = null, readyWake = null;
   let wsOpenAt = 0;
@@ -367,7 +369,7 @@ export function createTalk(opts) {
     buf.copyToChannel(f, 0);
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(ctx.destination);
+    src.connect(outNode());
     src.start(at);
     nextAt = at + buf.duration;
     turnTotal += buf.duration;
@@ -382,9 +384,16 @@ export function createTalk(opts) {
     };
   }
 
-  function interrupt() {            // the reader started talking over the guide: stop at once
-    for (const s of playing) { try { s.onended = null; s.stop(); } catch { /* already stopped */ } }
-    playing.clear();
+  function interrupt(fadeMs = 0) {   // the reader started talking over the guide (or tapped): stop, with a short fade so it never clicks off mid-word
+    const srcs = [...playing]; playing.clear();
+    for (const s of srcs) s.onended = null;
+    if (fadeMs && ctx && voiceOut && srcs.length) {
+      const g = voiceOut, t = ctx.currentTime, stopAt = t + fadeMs / 1000;
+      try { g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0.0001, stopAt); } catch { /* old browsers: stops below */ }
+      for (const s of srcs) { try { s.stop(stopAt + 0.02); } catch { /* already stopped */ } }
+      voiceOut = null;   // the next speech gets a fresh path at full volume
+      setTimeout(() => { try { g.disconnect(); } catch { /* done */ } }, fadeMs + 300);
+    } else for (const s of srcs) { try { s.stop(); } catch { /* already stopped */ } }
     nextAt = 0; turnStart = 0; turnTotal = 0; turnOffset = 0; turnClockActive = false; turnCompleteSeen = false;
     outRs?.reset();
     if (micOn && !ending) set("listening");
@@ -501,7 +510,7 @@ export function createTalk(opts) {
       if (ctx.state !== "running") { try { await ctx.resume(); } catch { /* played or not below */ } }
       const src = ctx.createBufferSource();
       src.buffer = buf;
-      src.connect(ctx.destination);
+      src.connect(outNode());
       const at = Math.max(ctx.currentTime + 0.02, nextAt);
       src.start(at);
       nextAt = at + buf.duration;
@@ -608,7 +617,7 @@ export function createTalk(opts) {
           ready = true; o.onMetric?.({ socketReadyMs: Date.now() - t0 }); readyWake?.(); maybeOpenMic();
         },
         audio: (x) => { if (mine() && !dropOld) playPcm(x); },   // (Dec 15 2026) after a tap, the rest of the old reply isn't played
-        interrupted: () => { if (mine()) { inTurn = false; dropOld = false; interrupt(); } },
+        interrupted: () => { if (mine()) { inTurn = false; dropOld = false; interrupt(150); } },
         toolReplied: () => { toolReplyAt = Date.now(); },
         turnComplete: () => { if (!mine()) return; touch(); inTurn = false; dropOld = false; turnCompleteSeen = true; if (askEnd) silentAt = Date.now(); introWake?.(); if (state === "thinking" && !playing.size) set("listening"); o.onTurnComplete(); },
         // (Dec 15 2026) a tool call isn't speech: it no longer holds the next line back
@@ -702,10 +711,12 @@ export function createTalk(opts) {
   // (Dec 15 2026, owner: he tapped Keep going and Usher went on about the old picks) a tap stops the guide at once: what
   // is playing stops, the rest of that reply isn't played, and a line still waiting to be said is dropped
   let dropOld = false, dropTimer = null;
+  // (Dec 16 2026, owner) the stop fades out over a third of a second, and nothing more of that reply plays until it ends
+  // (its turn completes, or a new line interrupts it): it can't carry on about the old picks after Keep going
   function hush() {
     sayId++;
-    if (inTurn) { dropOld = true; clearTimeout(dropTimer); dropTimer = setTimeout(() => { dropOld = false; }, 5000); }
-    interrupt(); inTurn = false;
+    if (inTurn) { dropOld = true; clearTimeout(dropTimer); dropTimer = setTimeout(() => { dropOld = false; }, 30000); }
+    interrupt(350); inTurn = false;
   }
   // now: the screen just changed, so the line goes at once (whatever the guide was saying is stopped first); otherwise it
   // waits until the guide has finished, at most 12 s, and is dropped if a newer line came meanwhile
@@ -778,7 +789,7 @@ export function createTalk(opts) {
     set("connecting");
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
-      ctx = new AC();
+      ctx = new AC(); voiceOut = null;
       outRs = null;                        // made on the first chunk, for this context's rate
       await ctx.resume();                  // inside the reader's tap, so the browser lets it play
       if (stale()) return;
@@ -837,7 +848,8 @@ export function createTalk(opts) {
     stop: () => end("stopped"),
     // ask the guide, in words, to sound different from now on (pace, tone, accent); best effort, nothing happens when not talking
     nudge: (text) => queueText(text),
-    nudgeIfFree: (text) => { if (!ending && text && free()) { sendText(text); inTurn = true; lastOutAt = Date.now(); } },   // a passing remark: dropped if the guide is busy
+    nudgeIfFree: (text) => { if (!ending && text && free()) { sendText(text); inTurn = true; lastOutAt = Date.now(); return true; } return false; },
+    isFree: () => !ending && free(),   // a passing remark: dropped if the guide is busy
     // Movie Swipe: a line that must be said out loud (checked and sent again if it isn't), the app at work (the quiet
     // clock waits), and a tap on the screen (counts as the person being there)
     say,

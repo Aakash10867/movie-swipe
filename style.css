@@ -950,3 +950,15 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .u-q .q-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .u-q .q-chip { background: #2a2a2a; color: var(--text); border: 0; border-radius: 999px; padding: 9px 14px; font: inherit; font-weight: 700; font-size: 14px; }
 .u-dock .u-q .q-rows { max-height: 34vh; }
+/* (Dec 16 2026) the first load's three steps, under the count while Usher talks them through */
+.u-steps { grid-column: 1 / -1; display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.u-steps .fs { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--panel); opacity: .55; transition: opacity .3s, color .3s; }
+.u-steps .fs.done { opacity: .85; }
+.u-steps .fs.on { opacity: 1; color: var(--text); box-shadow: inset 0 0 0 1px rgba(253, 41, 123, .55); }
+.u-steps .fs.on i { width: 7px; height: 7px; border-radius: 50%; background: var(--pink); animation: fsPulse 1.1s ease-in-out infinite; }
+@keyframes fsPulse { 0%, 100% { transform: scale(.7); opacity: .5; } 50% { transform: scale(1.15); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .u-steps .fs.on i { animation: none; } }
+/* (Dec 16 2026, owner: "Doesn't matter is too short, it needs to be a proper button") a full-size row under the answers */
+.u-q .q-row.q-anyrow { min-height: 48px; justify-content: center; text-align: center; font-weight: 700; border: 1.5px dashed #5a5a5a; color: #c9c9c9; }
+.u-q .q-row.q-anyrow:active { background: #262626; }
+.u-q .q-row.q-anyrow .q-l { text-align: center; }

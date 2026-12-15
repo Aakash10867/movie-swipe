@@ -3614,7 +3614,7 @@ async function uUpdateBrief(a) {
   if (!U.fun || a.fresh_start) {   // their first words (or "something completely different"): fill the wall from them
     U.pendingNote = false;
     busyWhile(fillWall({ fresh: !!a.fresh_start })).then((r) => afterFill(r === true ? null : r));
-    return { ok: true, next: "The app is filling the wall from what they said (a few seconds). Say one short line (like \"Pulling up what fits…\") and nothing else: no questions (they'll show on screen). If they say more, it goes into update_brief." };
+    return { ok: true, next: "The app is finding films for what they said (it takes a little while). Say one short line (like \"Love that, let me pull up what fits…\"), no question. The app will then send you short news as it works (where it's looking, films that fit and why): say one sentence about each, so they're never left in silence. No questions (they'll show on screen). If they say more, it goes into update_brief." };
   }
   // the wall: a new one for "something completely different" or a switch between films and series
   if (U.brief.media !== media) {
@@ -3696,6 +3696,7 @@ function wallReady(set, score, story = []) {
   U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t), story });
   U.final = null; U.wallFrom = set.length; U.wall = "ready"; U.ahead = new Map(); U.logged = new Set();
   U.quiet = true; U.flat = 0; U.pivots = 0; U.qNo = 0;   // questions are on screen from here (Dec 16 2026)
+  U.narr = null; fillSteps(-1);   // the talk-through ends; the line being said finishes (nothing is cut)
   U.qsAll = [...story]; U.moreBusy = false; U.moreAgain = false; U.askingFresh = null;
   const q = U.fun.nextQuestion();
   paintWall(); renderQ(); nightWall(true); prepareAhead();
@@ -3732,6 +3733,7 @@ async function fillWall({ fresh = false } = {}) {
   const gen = ++U.fillGen, stale = () => gen !== U.fillGen;
   U.wall = "filling"; U.fun = null; U.final = null; U.why = new Map(); U.refill = false; U.wish = null;
   const grid = $("u-wall"); buildWall(grid, []); renderQ();
+  fillSteps(0); narrateStart(gen);
   try {
     const { ok, score } = wallRules(fresh);
     const media = U.brief.media;
@@ -3739,6 +3741,8 @@ async function fillWall({ fresh = false } = {}) {
     const agreedIds = (U.mode === "night" ? matchIds() : [...S.swipes.values()].filter((x) => x.status === "want" || x.status === "maybe").map((x) => x.title_id))
       .filter((id) => id.startsWith(media + ":"));
     U.agreed = new Set(agreedIds);
+    const kindW = media === "tv" ? "series" : "films", wishW = (U.brief.notes || []).slice(-3).map((x) => x.text).join(" ").slice(0, 220);
+    narrate(`What they asked for: "${wishW}". First, their ${agreedIds.length ? `${agreedIds.length} saved ${kindW} are` : `${kindW} in the app are`} being checked for ones that truly fit.`);
     const base = { media_type: media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night" };
     const near = await fn({ ...base, wall: "near", small: true, agreed: agreedIds.slice(0, 400) }, "usher-pick");
     if (stale()) return { stale: true };
@@ -3751,6 +3755,7 @@ async function fillWall({ fresh = false } = {}) {
     };
     for (const x of near?.ids || []) if (x.why) U.why.set(x.id, x.why);
     const fits = (near?.ids || []).map((x) => x.id), fitsAg = fits.filter((id) => U.agreed.has(id));
+    if (near?.specific && fits.length) narrate(`Reading the wish as: ${U.wish?.look_for || "what they said"}. ${fitsAg.length ? `${fitsAg.length} of their saved ones fit` : "None of their saved ones fit closely"}${fits.length > fitsAg.length ? `, and ${fits.length - fitsAg.length} more from the app` : ""}. They're landing on the wall now.`);
     // which agreed titles go first: the ones that fit what was said; all of them when nothing specific was said
     let first = await rowsFor(near?.specific === false ? [...fitsAg, ...agreedIds.filter((id) => !fitsAg.includes(id))] : fitsAg);
     if (near?.only_agreed && !first.length) first = await rowsFor(agreedIds);
@@ -3774,21 +3779,22 @@ async function fillWall({ fresh = false } = {}) {
     await growWall(set, gen); if (stale()) return { stale: true };
     let more = [];
     if (set.length < F.START) {
-      if (U.talk && nearN >= 8) (U.talk.nudgeIfFree || U.talk.nudge)(`(App: ${nearN} found so far, a few more coming. If you're not mid-sentence or waiting on their answer, say one short line about it, like "Found ${nearN} already…".)`);
+      fillSteps(1); narrate(`${nearN} on the wall so far. Now looking beyond the app for more ${kindW} like this, ones they may not know yet.`);
       const have = new Set(set.map((t) => t.id)), seen = seenIds();
       const avoid = [...set, ...[...seen].map((id) => S.titles.get(id)).filter(Boolean)].map(nameYear).slice(0, 150);
       const r = await fn({ ...base, wall: "fresh", need: F.START - set.length, avoid, kind: U.wish?.kind, look_for: U.wish?.look_for }, "usher-pick");
       if (stale()) return { stale: true };
       more = (r?.cands || []).filter((t) => !have.has(t.id) && !seen.has(t.id) && ok(t)).slice(0, F.START - set.length);
       set = [...set, ...more];
+      if (more.length) narrate(`${more.length} more found from outside the app; they're joining the wall now.`);
       await growWall(more, gen); if (stale()) return { stale: true };
     }
     if (set.length < 8) { buildWall(grid, []); const w = await startWall({ fresh, gen }); return w === true ? { degraded: near?.specific ? "taste" : false } : w; }   // too little fits: their taste, and Usher says so
     const sc = new Map(set.map((t, i) => [t.id, (i < nearN ? 1 - 0.5 * i / nearN : 0.8 - 0.5 * (i - nearN) / (set.length - nearN)) + 0.4 * score(t) + (U.agreed.has(t.id) ? 0.3 : 0)]));
     let story;
+    fillSteps(2); if (!earlyDone) narrate(`All ${set.length} are on the wall. Now reading every one of their stories to work out the best first question to ask.`);
     if (early) {
       $("u-count").innerHTML = `<b>${set.length}</b> found · reading the stories…`;
-      if (!earlyDone && U.talk && more.length) (U.talk.nudgeIfFree || U.talk.nudge)(`(App: ${set.length} on the wall now; the app is reading their stories. If you're not mid-sentence or waiting on their answer, say one short line, like "${set.length} on the wall, sorting them…".)`);
       story = await early;
       if (story.length && more.length) await tagMore(story, more, base);   // the ones found outside get the same questions
     } else story = await writeQuestions(set, base);
@@ -3802,6 +3808,45 @@ async function fillWall({ fresh = false } = {}) {
 }
 // questions written for this wish and this person (owner, Dec 15 2026): ~12, broad to specific, about the titles on the
 // wall, with every title tagged; none if the picker can't (the fixed ones then step in, and Usher says so)
+// (owner, Dec 16 2026: "it has to continuously speak up until all the movies load, and speak something relevant") the
+// first wall takes ~50 s (find fits in the app, then outside it, then read their stories for questions). Usher talks it
+// through: one piece of real news at a time (what it's looking for, where it's looking, the films as they land and why
+// they fit), each sent only once it has finished its last line, so it never cuts itself off. No questions (an answer
+// now would only start things over). When the first question is ready the talk-through stops, after the line it's on.
+function narrateStart(gen) {
+  U.narr = { gen, q: [], said: new Set() };
+  (async () => {
+    await new Promise((r) => setTimeout(r, 2500));   // its own first line ("let me pull up what fits…") goes first, uncut
+    while (U.narr?.gen === gen && U.wall === "filling" && U.talk) {
+      await new Promise((r) => setTimeout(r, 300));
+      const n = U.narr, t = U.talk;
+      if (!n || n.gen !== gen || U.wall !== "filling" || !t) break;
+      if (t.isFree ? !t.isFree() : true) continue;   // still talking, or they are: wait
+      const fact = n.q[0] || spareFact(n); if (!fact) continue;
+      const sent = t.nudgeIfFree(`(App, while the wall fills: ${fact} Say ONE short, natural sentence about this in your own words, warm, like thinking out loud with them. No question. Don't repeat anything you've already said. Don't mention the app or a wall.)`);
+      if (sent && n.q[0] === fact) n.q.shift();
+    }
+  })();
+}
+const narrate = (fact) => { if (U.narr && U.wall === "filling") U.narr.q.push(fact); };
+function spareFact(n) {   // no news right now: a film on the wall not talked about yet, in wall order (best fits first)
+  for (const el of $("u-wall")?.children || []) {
+    const id = el.dataset.id; if (!id || n.said.has(id)) continue;
+    const t = S.titles.get(id); if (!t) continue;
+    n.said.add(id);
+    const why = U.why?.get(id), plot = String(t.overview || "").slice(0, 120);
+    return `${t.title}${t.year ? ` (${t.year})` : ""} is one of them${why ? `, because: ${why}` : plot ? `. Its story: ${plot}` : ""}${U.agreed?.has(id) ? " (it's on their own saved list)" : ""}.`;
+  }
+  return null;
+}
+// the three steps of the first load, shown under the count while Usher talks them through (-1: gone)
+const FILL_STEPS = ["Checking your list", "Looking further", "Reading the stories"];
+function fillSteps(i) {
+  let el = $("u-steps");
+  if (i < 0) { el?.remove(); return; }
+  if (!el) { const c = $("u-count"); if (!c) return; el = document.createElement("div"); el.id = "u-steps"; el.className = "u-steps"; el.setAttribute("role", "status"); c.insertAdjacentElement("afterend", el); }
+  el.innerHTML = FILL_STEPS.map((s, k) => `<span class="fs${k < i ? " done" : k === i ? " on" : ""}">${k < i ? "✓ " : k === i ? "<i></i>" : ""}${s}</span>`).join("");
+}
 const qLine = (t, n = 160) => `${t.title} (${t.year || "?"}${(t.genres || []).length ? "; " + t.genres.slice(0, 2).join("/") : ""}): ${String(t.overview || "").slice(0, n)}`;
 async function withPlots(titles) {
   const miss = titles.filter((t) => t.overview === undefined && !String(t.id).startsWith("x")).map((t) => t.id);
@@ -4131,7 +4176,9 @@ async function addMore() {
 }
 // once the wall is full, Usher asks the first question
 async function afterFill(r) {
-  if (!U.talk || r?.stale) return;
+  if (r?.stale) return;
+  U.narr = null; fillSteps(-1);
+  if (!U.talk) return;
   if (U.pendingNote && U.fun) {   // they said more while the wall filled: read the wall for it first (the clock waits)
     U.pendingNote = false;
     await busyWhile(rankBoost());
@@ -4273,7 +4320,8 @@ function renderQ() {
     const canMany = q.options.length > 2 && (!q.pivot || q.pivot === "avoid");
     body = `<div class="q-rows${many ? " many" : ""}">${q.options.map((o, i) => `<button class="q-row${many && U.qMany.on.has(o.label) ? " on" : ""}" data-i="${i}" data-o="${esc(o.label)}">
       ${many ? `<span class="q-box"></span>` : ""}${q.pivot === "anchor" && q.ids?.[o.label] ? thumb(q.ids[o.label]) : ""}<span class="q-l">${esc(o.label)}</span>${counts[i] != null ? `<span class="q-n">${fitWord(counts[i])}</span>` : ""}</button>`).join("")}</div>
-      <div class="q-tools">${many || q.pivot === "anchor" ? "" : `<button class="q-any" data-o="Doesn't matter">Doesn't matter</button>`}${canMany ? `<button class="q-many">${many ? "One answer" : "Pick several"}</button>` : ""}${many ? `<button class="q-done btn sm"${U.qMany.on.size ? "" : " disabled"}>Done${U.qMany.on.size ? ` (${U.qMany.on.size})` : ""}</button>` : ""}</div>`;
+      ${many || q.pivot === "anchor" ? "" : `<button class="q-row any q-anyrow" data-o="Doesn't matter"><span class="q-l">Doesn't matter</span></button>`}
+      <div class="q-tools">${canMany ? `<button class="q-many">${many ? "One answer" : "Pick several"}</button>` : ""}${many ? `<button class="q-done btn sm"${U.qMany.on.size ? "" : " disabled"}>Done${U.qMany.on.size ? ` (${U.qMany.on.size})` : ""}</button>` : ""}</div>`;
   }
   const guess = q.pivot === "guess" && q.ids?._ ? thumb(q.ids._, true) : "";
   const type = q.offer ? "" : `<form class="q-type"><input type="text" maxlength="200" enterkeyhint="send" autocomplete="off" placeholder="${q.open ? "Type or say what you think…" : "Or type or say your own answer…"}"><button type="submit" aria-label="Send">➤</button></form>`;
