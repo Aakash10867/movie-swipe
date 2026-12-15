@@ -1,10 +1,11 @@
 const { createClient } = window.supabase;
-// four helper files, fetched side by side (not one after another, which held up every open):
+// five helper files, fetched side by side (not one after another, which held up every open):
 // Mix = balanced-mix maths shared with the deck function (calibrated recommendations; see mix.js)
 // Topics = what each person has been into lately, as themes (log-odds over TMDB keywords; see topics.js)
 // G = swipe directions + the three-way "seen it" split (see gesture.js)
 // RI = room icons: defaults, Noto animated emoji list, "changed 2h ago" (see roomicon.js)
-const [Mix, Topics, G, RI] = await Promise.all(["./mix.js", "./topics.js", "./gesture.js", "./roomicon.js"].map((f) => import(f + "?v=" + Date.now())));
+// Mv = the app's one set of moves: named springs, sheet drag maths, height changes (see moves.js)
+const [Mix, Topics, G, RI, Mv] = await Promise.all(["./mix.js", "./topics.js", "./gesture.js", "./roomicon.js", "./moves.js"].map((f) => import(f + "?v=" + Date.now())));
 
 const SUPABASE_URL = "https://ahqnlsefgledacliljxa.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFocW5sc2VmZ2xlZGFjbGlsanhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwNzY0MTYsImV4cCI6MjExMjY1MjQxNn0.EmxVbK_VHBy_PK-_KAIBdwOSchAlSGobbYfCQdOI7f0";
@@ -1259,23 +1260,11 @@ function cardHTML(t) {
 // and the details rise in one after another. Springs + stagger come from the Motion library (motion.dev); if it can't
 // load, the browser's own Web Animations run the same moves with an ease-out curve.
 let Motion = null;
-import("https://cdn.jsdelivr.net/npm/motion@15.0.2/+esm").then((m) => { Motion = m; }).catch(() => {});
-const SPRING_OPEN = { type: "spring", visualDuration: 0.34, bounce: 0.16 }, SPRING_CLOSE = { type: "spring", visualDuration: 0.22, bounce: 0 };
-// anim(el | elements, { y, scale, rotate, opacity: [from, to] }, opts) → promise that settles when the move ends
-function anim(els, kf, opt = {}) {
-  els = (els instanceof Element ? [els] : [...els]).filter(Boolean); if (!els.length) return Promise.resolve();
-  const step = opt.step || 0, start = opt.startDelay || 0;
-  if (Motion) {
-    const { step: _s, startDelay: _d, ...o } = opt;
-    return Motion.animate(els, kf, { ...o, delay: step ? Motion.stagger(step, { startDelay: start }) : start }).finished.catch(() => {});
-  }
-  const frame = (i) => { const f = {}, tr = [];
-    if (kf.y) tr.push(`translateY(${kf.y[i]}px)`); if (kf.scale) tr.push(`scale(${kf.scale[i]})`); if (kf.rotate) tr.push(`rotate(${kf.rotate[i]}deg)`);
-    if (tr.length) f.transform = tr.join(" "); if (kf.opacity) f.opacity = kf.opacity[i]; return f; };
-  const ms = 1000 * (opt.visualDuration || opt.duration || 0.25) * (opt.type === "spring" ? 1.25 : 1);
-  return Promise.all(els.map((el, i) => el.animate([frame(0), frame(1)], { duration: ms, delay: 1000 * (start + i * step), easing: "cubic-bezier(.2,.8,.2,1)", fill: "both" })
-    .finished.then((a) => { try { a.commitStyles(); } catch {} a.cancel(); }).catch(() => {})));
-}
+// kept on the phone with the app (sw.js FILES); the public copy is the fallback
+import("./vendor/motion.js").catch(() => import("https://cdn.jsdelivr.net/npm/motion@15.0.2/+esm")).then((m) => { Motion = m; }).catch(() => {});
+const SPRING_OPEN = Mv.SPRING.open, SPRING_CLOSE = Mv.SPRING.close;
+// anim(el | elements, { y, scale, rotate, opacity, height: [from, to] }, opts) → promise that settles when the move ends
+const MOVES = Mv.makeMoves(() => Motion), anim = MOVES.anim;
 const titleTop = (card) => card.querySelector(".t")?.getBoundingClientRect().top ?? 0;
 function spinIcon(btn, txt) {
   btn.textContent = txt;
@@ -1408,14 +1397,30 @@ async function openSimilar(t) {
 // (read-only on the server), so tapping the button usually opens with no wait. Kept for the session, 30 titles at most.
 const simAhead = new Map();
 let aheadT = null;
+// The same moment also readies the card's ▶ Trailer and ⓘ: the trailer's link and picture, who made it and who's in it,
+// the blurred backdrop, and the first few faces (about 150-250 KB a card, mostly pictures). The YouTube player itself
+// only loads on the tap; loading it for every card would cost far more.
+const infoAhead = new Set();
 function loadAhead(t) {
   clearTimeout(aheadT);
-  if (!t || t.qcard || !/^(movie|tv):\d+$/.test(String(t.id)) || simAhead.has(t.id)) return;
+  if (!t || t.qcard || !/^(movie|tv):\d+$/.test(String(t.id)) || (simAhead.has(t.id) && infoAhead.has(t.id))) return;
   aheadT = setTimeout(() => {
-    if (SIM || S.deck[0]?.id !== t.id || navigator.onLine === false || simAhead.has(t.id)) return;
-    if (simAhead.size >= 30) simAhead.delete(simAhead.keys().next().value);
-    simAhead.set(t.id, fn({ action: "similar", title_id: t.id, n: 25, mode: "peek" }, "title-info").catch((e) => { simAhead.delete(t.id); throw e; }));
+    if (SIM || S.deck[0]?.id !== t.id || navigator.onLine === false) return;
+    if (!simAhead.has(t.id)) {
+      if (simAhead.size >= 30) simAhead.delete(simAhead.keys().next().value);
+      simAhead.set(t.id, fn({ action: "similar", title_id: t.id, n: 25, mode: "peek" }, "title-info").catch((e) => { simAhead.delete(t.id); throw e; }));
+    }
+    readyInfo(t);
   }, 1200);
+}
+const pic = (src) => { if (src) { const i = new Image(); i.decoding = "async"; i.src = src; } };
+function readyInfo(t) {
+  if (infoAhead.has(t.id)) return; infoAhead.add(t.id);
+  warmYouTube();
+  trailerFor(t).then((v) => { if (v) pic(ytThumb(v.key)); });
+  pic(backdrop(t.backdrop_path));
+  loadCredits(t).then((c) => { for (const p of [...(c?.crew || []), ...(c?.cast || [])].filter((p) => p.photo).slice(0, 6)) pic(poster(p.photo, "w185")); })
+    .catch(() => infoAhead.delete(t.id));
 }
 // a light card came straight from TMDB's list; its full details (where to stream, cast) arrive on the server a few
 // seconds later, so read them back and fill in the cards still to come (the card on screen keeps its place)
@@ -1879,28 +1884,132 @@ function askLiked(t) {
 }
 
 // ---------- trailers: TMDB's best YouTube video, played in a sheet; YouTube search if TMDB has none ----------
-const trailers = new Map();
-async function trailerFor(t) {
-  if (!trailers.has(t.id)) trailers.set(t.id, fn({ action: "trailer", tmdb_id: t.tmdb_id, media_type: t.media_type }).then((r) => r.trailer).catch(() => { trailers.delete(t.id); return null; }));
+// The link is usually ready before the tap (loadAhead, below), so the sheet opens on the trailer's own picture and
+// the player starts once the slide-up has finished (loading it mid-slide makes the slide stutter).
+const trailers = new Map(), trailerKnown = new Map(); // title id → promise of { key, name } | null / the answer once in
+function trailerFor(t) {
+  if (!trailers.has(t.id)) trailers.set(t.id, fn({ action: "trailer", tmdb_id: t.tmdb_id, media_type: t.media_type })
+    .then((r) => { trailerKnown.set(t.id, r.trailer || null); return r.trailer || null; }).catch(() => { trailers.delete(t.id); return null; }));
   return trailers.get(t.id);
+}
+const ytThumb = (key) => `https://i.ytimg.com/vi/${encodeURIComponent(key)}/hqdefault.jpg`;
+let ytWarm = false, trailerTok = 0;
+function warmYouTube() { // open the connections early, once a session
+  if (ytWarm) return; ytWarm = true;
+  for (const h of ["https://www.youtube-nocookie.com", "https://i.ytimg.com", "https://www.google.com"]) {
+    const l = document.createElement("link"); l.rel = "preconnect"; l.href = h; l.crossOrigin = ""; document.head.appendChild(l);
+  }
 }
 async function playTrailer(t) {
   if (!t) return;
   const search = `https://www.youtube.com/results?search_query=${encodeURIComponent(`${t.title} ${t.year || ""} ${t.media_type === "tv" ? "series" : ""} trailer`)}`;
-  sheet(`<h3 style="margin:0">▶ ${esc(t.title)} <span class="muted">${t.year || ""}</span></h3><div class="trailer-box"><div class="muted small">Finding the trailer…</div></div>`, () => {});
-  const v = await trailerFor(t);
-  const box = $("sheet-body").querySelector(".trailer-box"); if (!box || $("sheet").classList.contains("hidden")) return;
-  box.outerHTML = v
-    ? `<div class="trailer-box"><iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(v.key)}?autoplay=1&playsinline=1&rel=0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
-       <a class="btn btn-dark" href="https://www.youtube.com/watch?v=${encodeURIComponent(v.key)}" target="_blank" rel="noopener">Open in YouTube ↗</a>`
-    : `<div class="muted small">No trailer listed for this one.</div><a class="btn btn-dark" href="${search}" target="_blank" rel="noopener">Search YouTube ↗</a>`;
+  const p = trailerFor(t), known = trailerKnown.get(t.id), tok = ++trailerTok;
+  warmYouTube();
+  const opened = sheet(`<h3 style="margin:0">▶ ${esc(t.title)} <span class="muted">${t.year || ""}</span></h3><div class="trailer-box"${known ? ` style="background-image:url(${ytThumb(known.key)})"` : ""}><i class="tb-wait"></i></div>`, () => {});
+  const body = $("sheet-body");
+  const [v] = await Promise.all([p, opened]);
+  const el = body.querySelector(".trailer-box"); if (!el || !sheetIsOpen() || tok !== trailerTok) return;
+  if (!v) { el.outerHTML = `<div class="muted small">No trailer listed for this one.</div><a class="btn btn-dark" href="${search}" target="_blank" rel="noopener">Search YouTube ↗</a>`; return; }
+  el.style.backgroundImage = `url(${ytThumb(v.key)})`;
+  el.insertAdjacentHTML("beforeend", `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(v.key)}?autoplay=1&playsinline=1&rel=0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>`);
+  el.insertAdjacentHTML("afterend", `<a class="btn btn-dark" href="https://www.youtube.com/watch?v=${encodeURIComponent(v.key)}" target="_blank" rel="noopener">Open in YouTube ↗</a>`);
 }
 
 function sheet(html, onPick) {
-  $("sheet-body").innerHTML = html; $("sheet").classList.remove("hidden");
-  $("sheet-body").querySelectorAll("[data-l]").forEach((b) => b.onclick = () => { $("sheet").classList.add("hidden"); onPick(b.dataset.l); });
+  const ready = openSheet(html);
+  $("sheet-body").querySelectorAll("[data-l]").forEach((b) => b.onclick = () => { closeSheet(); onPick(b.dataset.l); });
+  return ready;
 }
-$("sheet").onclick = (e) => { if (e.target.id === "sheet") { $("sheet").classList.add("hidden"); $("sheet-body").querySelector("iframe")?.remove(); } };
+
+// ---------- sheets: every bottom panel in the app (one #sheet) ----------
+// Slides up on a spring with the page dimming behind it, like the apps' own sheets. Drag the top strip (the grab bar
+// and title), or the content when it's scrolled to the top, down to close; a quick flick works too. Tapping the dim
+// page or Back also closes it. Closing always stops a playing trailer. The dim layer is built here, so a phone
+// still holding an older index.html gets it too.
+const SH = { state: "closed", tok: 0, mv: null, dimMv: null };
+const sheetDim = () => $("sheet-dim") || (() => { const d = document.createElement("div"); d.id = "sheet-dim"; d.className = "sheet-dim"; $("sheet").prepend(d); return d; })();
+const sheetIsOpen = () => !$("sheet").classList.contains("hidden") && SH.state !== "closing";
+function sheetStop() { SH.mv?.stop(); SH.dimMv?.stop(); SH.mv = SH.dimMv = null; }
+function openSheet(html) {
+  const wrap = $("sheet"), body = $("sheet-body"), dim = sheetDim();
+  if (html != null) { body.innerHTML = html; body.scrollTop = 0; }
+  if (sheetIsOpen()) return Promise.resolve(); // already up: just new content
+  const tok = ++SH.tok, from = wrap.classList.contains("hidden") ? null : Mv.slideOf(body);
+  const dimFrom = from == null ? 0 : +getComputedStyle(dim).opacity;
+  sheetStop(); wrap.classList.remove("hidden"); SH.state = "open";
+  if (RM.matches) { body.style.transform = ""; SH.dimMv = MOVES.move(dim, { opacity: [dimFrom, 1] }, { duration: 0.15 }); return SH.dimMv.finished; }
+  const y0 = from ?? body.offsetHeight + 24;
+  body.style.transform = `translateY(${y0}px)`;
+  SH.mv = MOVES.move(body, { y: [y0, 0] }, Mv.SPRING.sheet);
+  SH.dimMv = MOVES.move(dim, { opacity: [dimFrom, 1] }, { duration: 0.22 });
+  return SH.mv.finished.then(() => { if (tok === SH.tok) body.style.transform = ""; });
+}
+// closeSheet({ from, v }): from = where a drag left it (px), v = the flick's speed, so the slide carries on from the finger
+function closeSheet(o = {}) {
+  const wrap = $("sheet"), body = $("sheet-body"), dim = sheetDim();
+  if (wrap.classList.contains("hidden")) return Promise.resolve();
+  if (SH.state === "closing") return SH.closing;
+  body.querySelector("iframe")?.remove(); // stop the trailer at once
+  const tok = ++SH.tok, from = o.from ?? Mv.slideOf(body), dimFrom = +getComputedStyle(dim).opacity;
+  sheetStop(); SH.state = "closing";
+  const h = body.offsetHeight + 24;
+  SH.mv = RM.matches ? MOVES.move(body, { opacity: [1, 0] }, { duration: 0.12 }) : MOVES.move(body, { y: [from, h] }, { ...Mv.SPRING.sheetAway, velocity: Math.max(0, o.v || 0) });
+  SH.dimMv = MOVES.move(dim, { opacity: [dimFrom, 0] }, { duration: RM.matches ? 0.12 : 0.24 });
+  return SH.closing = Promise.all([SH.mv.finished, SH.dimMv.finished]).then(() => {
+    if (tok !== SH.tok) return; // opened again meanwhile
+    wrap.classList.add("hidden"); body.style.transform = ""; body.style.opacity = ""; dim.style.opacity = "";
+    body.querySelector("iframe")?.remove(); SH.state = "closed"; SH.closing = null;
+  });
+}
+$("sheet").onclick = (e) => { if (e.target.id === "sheet" || e.target.id === "sheet-dim") closeSheet(); };
+(function sheetDrag() {
+  const body = $("sheet-body");
+  let d = null; // { x0, y0, h, grab, on, pts }
+  const blocked = (t) => t.closest?.("input, textarea, select, [contenteditable], emoji-picker, iframe");
+  // a scrolled box between the finger and the sheet (the sheet itself included) gets the drag, not the sheet
+  const scrolled = (t) => { for (let el = t; el && el !== body.parentNode; el = el.parentNode) if (el.scrollTop > 0) return true; return false; };
+  function begin(x, y, target) {
+    if (!sheetIsOpen()) return;
+    const grab = y - body.getBoundingClientRect().top < 56; // the grab bar and title strip
+    if (!grab && blocked(target)) return;
+    d = { x0: x, y0: y, h: body.offsetHeight, grab, ok: grab || !scrolled(target), on: false, pts: [] };
+  }
+  function moveTo(x, y, e) {
+    if (!d) return;
+    if (!sheetIsOpen()) { d = null; return; } // closed some other way mid-drag
+    const dx = x - d.x0, dy = y - d.y0;
+    if (!d.on) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (!d.ok || Math.abs(dx) > Math.abs(dy) || (dy < 0 && !d.grab)) { d = null; return; } // a scroll or a sideways swipe
+      d.on = true; sheetStop(); d.base = Mv.slideOf(body); d.y0 = y - d.base;
+    }
+    if (e.cancelable) e.preventDefault();
+    const off = Mv.rubber(y - d.y0);
+    body.style.transform = `translateY(${off}px)`;
+    sheetDim().style.opacity = String(Math.max(0, 1 - Math.max(0, off) / (d.h * 1.2)));
+    d.pts.push({ y, t: performance.now() }); if (d.pts.length > 12) d.pts.shift();
+  }
+  function end() {
+    if (!d) return; const was = d; d = null;
+    if (!was.on || !sheetIsOpen()) return;
+    const off = Mv.slideOf(body), v = Mv.speed(was.pts);
+    if (Mv.sheetDismiss(off, v, was.h)) return closeSheet({ from: off, v });
+    const dim = sheetDim(), tok = SH.tok;
+    SH.mv = MOVES.move(body, { y: [off, 0] }, { ...Mv.SPRING.sheetBack, velocity: v });
+    SH.dimMv = MOVES.move(dim, { opacity: [+getComputedStyle(dim).opacity, 1] }, { duration: 0.2 });
+    SH.mv.finished.then(() => { if (tok === SH.tok && SH.state === "open") body.style.transform = ""; });
+  }
+  body.addEventListener("touchstart", (e) => { if (e.touches.length === 1) begin(e.touches[0].clientX, e.touches[0].clientY, e.target); else d = null; }, { passive: true });
+  body.addEventListener("touchmove", (e) => { if (e.touches.length === 1) moveTo(e.touches[0].clientX, e.touches[0].clientY, e); }, { passive: false });
+  body.addEventListener("touchend", end); body.addEventListener("touchcancel", end);
+  // a mouse can drag the grab strip too
+  body.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "mouse" || e.button !== 0 || e.clientY - body.getBoundingClientRect().top >= 56) return;
+    begin(e.clientX, e.clientY, e.target);
+    const mm = (ev) => moveTo(ev.clientX, ev.clientY, ev), up = () => { removeEventListener("pointermove", mm); removeEventListener("pointerup", up); end(); };
+    addEventListener("pointermove", mm); addEventListener("pointerup", up);
+  });
+})();
 
 function matchPop(t, kind = "perfect") {
   document.querySelector(".mp-title").textContent = kind === "perfect" ? "It's a match! 💞" : "You're all up for this 👍";
@@ -2040,9 +2149,33 @@ function renderMatches() {
   }
   $("matches").innerHTML = html || `<div class="none">No matches yet.<br>When the room agrees on a ${S.media === "movie" ? "film" : "series"}, it shows up here.</div>`;
   $("matches").querySelectorAll(".mtile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id)));
-  $("matches").querySelectorAll("[data-open]").forEach((b) => b.onclick = () => { const k = b.dataset.open; S.mOpen.has(k) ? S.mOpen.delete(k) : S.mOpen.add(k); renderMatches(); });
+  $("matches").querySelectorAll("[data-open]").forEach((b) => b.onclick = () => toggleOpen(b.dataset.open));
   const sm = $("m-swipe-mood"); if (sm) sm.onclick = () => { showTab("swipe"); selectMood(mood); };
   renderReviews(); updateBadge();
+}
+// See all, the rows at the bottom and their Show all slide open and shut (moves.js "grow"): the box keeps its old height
+// for a moment and grows or shrinks to the new one, and the new posters rise in one after another, so the page
+// never jumps.
+async function toggleOpen(k) {
+  const root = $("matches"), q = (sel) => root.querySelector(sel), key = CSS.escape(k.replace(/\+$/, ""));
+  const sec = () => q(`.see[data-open="${key}"]`)?.closest(".msec")?.querySelector(".mgrid");
+  const row = () => q(`.mrow[data-open="${key}"]`);
+  const body = () => { const b = row()?.nextElementSibling; return b?.classList.contains("mrow-body") ? b : null; };
+  const opening = !S.mOpen.has(k), flip = () => { opening ? S.mOpen.add(k) : S.mOpen.delete(k); renderMatches(); };
+  if (RM.matches) return flip();
+  const isRow = !!row() && !k.endsWith("+"), box = isRow ? body() : k.endsWith("+") ? body() : sec();
+  if (isRow && !opening) { // a row folding shut: fold first, then redraw without it
+    anim(row()?.querySelector(".chev"), { rotate: [90, 0] }, Mv.SPRING.close);
+    if (box) await Promise.all([MOVES.grow(box, box.offsetHeight, 0, Mv.SPRING.close), anim(box, { opacity: [1, 0] }, { duration: 0.15 })]);
+    return flip();
+  }
+  if (!opening && box) await anim([...box.children].slice(4), { opacity: [1, 0] }, { duration: 0.1 }); // Show less: extras step back first
+  const h0 = isRow ? 0 : box?.offsetHeight ?? 0, n0 = isRow ? 0 : box?.querySelectorAll(".mtile").length ?? 0;
+  flip();
+  const now = isRow ? body() : k.endsWith("+") ? body() : sec(); if (!now) return;
+  if (isRow) anim(row()?.querySelector(".chev"), { rotate: [0, 90] }, Mv.SPRING.open);
+  MOVES.grow(now, h0);
+  if (opening) anim([...now.querySelectorAll(".mtile")].slice(n0, n0 + 12), { opacity: [0, 1], y: [14, 0] }, { ...Mv.SPRING.open, step: 0.035, startDelay: 0.05 });
 }
 function renderLibrary() {
   const f = { want: (s) => s.status === "want", maybe: (s) => s.status === "maybe", liked: (s) => s.status === "watched" && s.liked !== false, disliked: (s) => s.status === "watched" && s.liked === false, no: (s) => s.status === "no" }[S.lib];
@@ -2262,7 +2395,7 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-jump]"); if (!b) return;
   e.preventDefault(); e.stopPropagation();
   const card = b.closest(".card.expanded"); if (card) closeDetails(card);
-  $("sheet").classList.add("hidden");
+  closeSheet();
   showTab("swipe"); selectMood(b.dataset.jump);
 }, true);
 function addCustomMood() {
@@ -2351,8 +2484,6 @@ function tonightPool() {
   // variety: lightly push down genres watched this week
   return pool.map((m) => ({ ...m, s: m.score - 0.15 * (m.t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0) }));
 }
-function openSheet(html) { $("sheet-body").innerHTML = html; $("sheet").classList.remove("hidden"); }
-const closeSheet = () => $("sheet").classList.add("hidden");
 
 
 // both buttons use the moods picked on the Matches page
@@ -2528,7 +2659,7 @@ function renderReviews() {
   };
   function stepBack() {
     if (vis("match-pop")) return $("match-pop").classList.add("hidden");
-    if (vis("sheet")) return $("sheet").classList.add("hidden");
+    if (vis("sheet")) return closeSheet();
     if (vis("usher")) return closeUsher();
     if (vis("setup") && S.room) return show("main");
     if (vis("main") && vis("tab-swipe") && vis("sim")) return closeSimilar();

@@ -246,8 +246,12 @@ emoji-picker { width: 100%; height: 320px; --background: var(--panel); --border-
 .badge { position: absolute; top: 4px; left: 55%; background: var(--pink); color: #fff; font-style: normal; font-size: 10px; border-radius: 999px; padding: 1px 6px; }
 
 /* sheet, toast, match */
-.sheet { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: flex-end; justify-content: center; z-index: 28; }
-.sheet-body { background: var(--panel); width: 100%; max-width: 520px; border-radius: 20px 20px 0 0; padding: 20px 18px calc(20px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; max-height: 85vh; max-height: 85dvh; overflow-y: auto; }
+.sheet { position: fixed; inset: 0; display: flex; align-items: flex-end; justify-content: center; z-index: 28; }
+/* the dim page behind a sheet: its own layer so it can fade while the panel slides (moves.js "sheet") */
+.sheet-dim { position: absolute; inset: 0; background: rgba(0,0,0,.6); }
+.sheet-body { position: relative; z-index: 1; background: var(--panel); width: 100%; max-width: 520px; border-radius: 20px 20px 0 0; padding: 26px 18px calc(20px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; max-height: 85vh; max-height: 85dvh; overflow-y: auto; overscroll-behavior: contain; will-change: transform; }
+/* grab bar: drag it (or the title under it) down to close */
+.sheet-body::before { content: ""; position: absolute; top: 9px; left: 50%; width: 38px; height: 5px; margin-left: -19px; border-radius: 3px; background: rgba(255,255,255,.28); pointer-events: none; }
 .sheet-body .sh-head { display: flex; gap: 12px; }
 .sheet-body .sh-head img { width: 80px; border-radius: 8px; }
 .sheet-body .ov { font-size: 14px; color: #ccc; line-height: 1.45; }
@@ -359,7 +363,8 @@ emoji-picker { width: 100%; height: 320px; --background: var(--panel); --border-
 #mood-chips.has-pill button.on { background: transparent; }
 @media (prefers-reduced-motion: reduce) { #mood-chips .chip-pill { transition: none; } }
 .card .pills { display: flex; gap: 8px; flex-wrap: wrap; }
-.trailer-box { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000; display: flex; align-items: center; justify-content: center; }
+.trailer-box { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000 center / cover no-repeat; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.trailer-box .tb-wait { width: 44px; height: 44px; border-radius: 50%; border: 3px solid rgba(255,255,255,.25); border-top-color: #fff; animation: spin .8s linear infinite; box-shadow: 0 0 0 999px rgba(0,0,0,.25); }
 .trailer-box iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 .sheet-body a.btn { text-align: center; text-decoration: none; }
 
@@ -635,9 +640,15 @@ emoji-picker { width: 100%; height: 320px; --background: var(--panel); --border-
 .mrow-t b { font-size: 15px; font-weight: 600; }
 .mrow-t small { font-size: 12px; color: var(--muted); }
 .mrow .n { color: var(--muted); font-size: 14px; font-weight: 500; }
-.mrow .chev { color: var(--muted); transition: transform .2s; flex: none; }
+.mrow .chev { color: var(--muted); flex: none; }
 .mrow.open .chev { transform: rotate(90deg); }
 .mrow-body { padding: 4px 16px 16px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
 .mrow-body .mgrid { width: 100%; }
 @media (min-width: 560px) { .mgrid { grid-template-columns: repeat(3, 1fr); } }
 #tab-matches .tonight-row #btn-tonight, #tab-matches .tonight-row #btn-decide { flex: 1; width: auto; margin: 0; }
+/* moves.js "press": buttons dip a little under the finger and spring back (only on things no other move animates) */
+/* uses the separate "scale" property, so it never fights a move that animates "transform" */
+.btn, .card .pill, .see { transition: scale .22s cubic-bezier(.3,1.5,.5,1); }
+.btn:active, .card .pill:active, .see:active { scale: .95; transition-duration: .08s; }
+.mrow:active { background: rgba(255,255,255,.04); }
+@media (prefers-reduced-motion: reduce) { .btn, .card .pill, .see { transition: none; } .btn:active, .card .pill:active, .see:active { scale: none; } }

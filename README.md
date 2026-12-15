@@ -15,6 +15,11 @@ Room icon: the header shows only the room's icon; tap it for the room sheet (swi
 
 Secrets on the edge function: `TMDB_TOKEN`, `GEMINI_API_KEY` plus optional `GEMINI_API_KEY_2`…`GEMINI_API_KEY_5` (each from a different Google Cloud project — every Gemini call rotates through them and moves to the next key on a 429; see `supabase/functions/_shared/gemini.ts`), optional `GEMINI_MODEL`; `extras` optionally takes `GIPHY_KEY` for sticker search.
 
+## How things move
+- `moves.js` is the app's one set of moves, named by kind: **open/close** (ⓘ details, things appearing in place), **sheet** (every bottom panel slides up; drag the grab bar or title down, or flick, to close; closing always stops a trailer), **grow** (See all and the rows at the bottom of Matches slide open and shut) and **press** (buttons dip under the finger, in `style.css`). Use these instead of new one-off timings.
+- The springs come from Motion (motion.dev, MIT), kept in the repo as `vendor/motion.js` (only `animate` + `stagger`, about 31 KB gzipped) so it is on the phone with the app; the public CDN copy is the fallback, then the browser's own animations.
+- Load ahead: about a second after a card reaches the top, its More like this list, trailer link and picture, cast, backdrop and first faces are fetched, so ▶ Trailer and ⓘ open ready. The YouTube player only loads on the tap.
+
 ## Opening fast
 - `index.html` paints the last screen from the phone's storage (the saved cards, `snap`) before any code loads; `app.js` redraws it a moment later and never waits for the sign-in refresh to show it.
 - `sw.js` keeps the app's own files on the phone and serves every open from that copy. A few seconds after opening, the page asks it to check GitHub; if any file changed, the whole set is saved as a new copy and used from the next open (a page left in the background reloads onto it when you come back after 5+ minutes). Add any new file the app loads to `FILES` in `sw.js`.

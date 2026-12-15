@@ -16,7 +16,7 @@ const OFF = false;
 
 const FILES = [
   "index.html", "style.css", "supabase.js", "app.js", "mix.js", "topics.js", "gesture.js", "roomicon.js", "sound.js",
-  "usher/brief.js", "usher/funnel.js", "usher/talk.js", "manifest.json", "icon.svg", "icon-192.png",
+  "usher/brief.js", "usher/funnel.js", "usher/talk.js", "manifest.json", "icon.svg", "icon-192.png", "moves.js", "vendor/motion.js",
 ];
 const PREFIX = "ms-shell-";              // ms-shell-<time>: one complete copy of FILES
 const DONE = "__complete";               // written last, so a half-filled copy is never used
