@@ -129,6 +129,26 @@ export function base64ToInt16(b64) {
   return out;
 }
 
+// (Dec 16 2026, owner: "noise at the end" of every recording) Gemini's TTS audio ends with a C2PA content-credentials block
+// (metadata, ~7.7 KB) that was stored inside the WAV's sound and played as 160 ms of loud noise. The stored files are
+// cleaned too, but phones keep the old ones for days, so every recording is cleaned here as it arrives: the sound stops
+// where the "C2PA" marker starts, the header gets the new length, and the last 10 ms fade out.
+export function cleanClip(ab) {
+  const b = new Uint8Array(ab);
+  if (b.length < 48 || String.fromCharCode(b[0], b[1], b[2], b[3]) !== "RIFF" || String.fromCharCode(b[36], b[37], b[38], b[39]) !== "data") return ab;
+  let end = b.length;
+  for (let i = 44; i + 4 <= b.length; i++) {
+    if (b[i] === 0x43 && b[i + 1] === 0x32 && b[i + 2] === 0x50 && b[i + 3] === 0x41) {   // "C2PA", followed by its "jumb" box
+      let near = ""; for (let k = i; k < Math.min(b.length, i + 64); k++) near += String.fromCharCode(b[k]);
+      if (near.includes("jumb")) { end = i - ((i - 44) % 2); break; }
+    }
+  }
+  if (end === b.length) return ab;
+  const out = b.slice(0, end), v = new DataView(out.buffer), n = (end - 44) >> 1, f = Math.min(240, n);
+  v.setUint32(4, end - 8, true); v.setUint32(40, end - 44, true);
+  for (let k = 0; k < f; k++) { const o = 44 + (n - f + k) * 2; v.setInt16(o, Math.round(v.getInt16(o, true) * (1 - (k + 1) / f)), true); }
+  return out.buffer;
+}
 export const rms = (f) => { let s = 0; for (let i = 0; i < f.length; i++) s += f[i] * f[i]; return f.length ? Math.sqrt(s / f.length) : 0; };
 
 // -- the noise gate (pure) ------------------------------------------------------------------------------------
@@ -485,7 +505,7 @@ export function createTalk(opts) {
   const safeVoice = (v) => (typeof v === "string" && /^[A-Za-z]{2,20}$/.test(v) ? v : "Kore");
   function fetchClip(name) {
     if (!clipBytes.has(name)) clipBytes.set(name, (async () => {
-      try { const r = await fetch(`${o.introBase}${name}`); return r.ok ? await r.arrayBuffer() : null; } catch { return null; }
+      try { const r = await fetch(`${o.introBase}${name}`); return r.ok ? cleanClip(await r.arrayBuffer()) : null; } catch { return null; }
     })());
     return clipBytes.get(name);
   }

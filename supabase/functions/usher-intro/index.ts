@@ -45,6 +45,21 @@ function wav(pcm: Uint8Array, rate = 24000) {
   s(36, "data"); h.setUint32(40, pcm.length, true);
   const out = new Uint8Array(44 + pcm.length); out.set(new Uint8Array(h.buffer), 0); out.set(pcm, 44); return out;
 }
+// (Dec 16 2026, owner: "a jitter at the end, random noise") Gemini's TTS audio ends with a C2PA content-credentials block
+// ("Created by Google Generative AI", SynthID): ~7.7 KB of metadata, not sound. Kept inside a WAV's data it played as 160 ms
+// of loud noise. Cut it off where its "C2PA" marker starts (it is followed by its "jumb" box), then fade the last 10 ms.
+function cleanPcm(pcm: Uint8Array): Uint8Array {
+  let end = pcm.length;
+  for (let i = 0; i + 4 <= pcm.length; i++) {
+    if (pcm[i] === 0x43 && pcm[i + 1] === 0x32 && pcm[i + 2] === 0x50 && pcm[i + 3] === 0x41) {   // "C2PA"
+      const near = new TextDecoder("latin1").decode(pcm.subarray(i, Math.min(pcm.length, i + 64)));
+      if (near.includes("jumb")) { end = i - (i % 2); break; }
+    }
+  }
+  const out = pcm.slice(0, end), v = new DataView(out.buffer), n = Math.floor(out.length / 2), f = Math.min(240, n);
+  for (let k = 0; k < f; k++) { const j = n - f + k; v.setInt16(j * 2, Math.round(v.getInt16(j * 2, true) * (1 - (k + 1) / f)), true); }
+  return out;
+}
 async function ttsModels(): Promise<string[]> {
   try {
     const d = await (await gfetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}`)).json();
@@ -66,7 +81,7 @@ async function make(admin: any, text: string, voice: string, name: string): Prom
       const part = (await r.json()).candidates?.[0]?.content?.parts?.find((p: any) => p.inlineData?.data);
       if (!part) { last = `${m}: no audio`; continue; }
       const rate = Number(String(part.inlineData.mimeType || "").match(/rate=(\d+)/)?.[1]) || 24000;
-      const pcm = Uint8Array.from(atob(part.inlineData.data), (c) => c.charCodeAt(0));
+      const pcm = cleanPcm(Uint8Array.from(atob(part.inlineData.data), (c) => c.charCodeAt(0)));
       const secs = pcm.length / 2 / rate;
       if (secs > maxSeconds(text)) { last = `${m}: ${secs.toFixed(1)} s, too long for the line`; continue; }
       const { error } = await admin.storage.from("usher").upload(name, wav(pcm, rate), { contentType: "audio/wav", upsert: true, cacheControl: "604800" });
@@ -82,6 +97,23 @@ Deno.serve(async (req) => {
     const b = await req.json().catch(() => ({}));
     const voice = VOICES.includes(b.voice) ? b.voice : "Kore", lang = b.lang === "hi" ? "hi" : "en";
     const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    if (b.kind === "clean") {   // (Dec 16 2026) the stored recordings, same takes, with the metadata tail cut off
+      const { data: files } = await admin.storage.from("usher").list("", { limit: 200 });
+      const done: string[] = [], failed: string[] = [];
+      for (const f of files ?? []) {
+        if (!/\.(m4a|wav)$/.test(f.name)) continue;
+        const { data: blob, error } = await admin.storage.from("usher").download(f.name);
+        if (error || !blob) { failed.push(f.name); continue; }
+        const all = new Uint8Array(await blob.arrayBuffer());
+        if (String.fromCharCode(...all.subarray(0, 4)) !== "RIFF") { failed.push(f.name + ": not wav"); continue; }
+        const rate = new DataView(all.buffer).getUint32(24, true) || 24000;
+        const pcm = cleanPcm(all.subarray(44));
+        if (pcm.length >= all.length - 44 - 1) { done.push(f.name + ": already clean"); continue; }
+        const up = await admin.storage.from("usher").upload(f.name, wav(pcm, rate), { contentType: "audio/wav", upsert: true, cacheControl: "3600" });
+        (up.error ? failed : done).push(`${f.name}: ${all.length - 44 - pcm.length} bytes cut`);
+      }
+      return json({ ok: !failed.length, done, failed });
+    }
     if (b.kind === "load") {   // all the load lines that are missing, in English (Usher starts in English)
       const { data: have } = await admin.storage.from("usher").list("", { search: `load1-${voice}-en-` });
       const got = new Set((have ?? []).map((f: any) => f.name)), made: string[] = [], failed: string[] = [];
