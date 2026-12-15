@@ -122,7 +122,7 @@ Deno.serve(async (req) => {
 ${what}${said}${notIt}${hist}
 
 Memories are often fuzzy: details can be mixed up, years off by a decade, actors misremembered, a film confused with a series. Weigh the overall story most, then distinctive scenes. Think of every real ${kind} that could match, from any country and era${media === "tv" ? " (series, miniseries or anime series)" : " (feature films, including animated and non-English ones)"}.
-Return JSON: {"candidates": [{"title": string (original release title in English if it has one), "year": number (first release year), "confidence": number 0-100 (how likely this is THE one), "why": string (max 14 words: what in their memory matches)}]} with up to 8 candidates, best first. Only real titles.`;
+Return JSON: {"candidates": [{"title": string (original release title in English if it has one), "year": number (first release year), "confidence": number 0-100 (how likely this is THE one), "why": string (max 14 words: what in their memory matches), "aka": [string] (other names it is widely known by, like its dubbed Hindi title or its title in another country, max 3; [] if none)}]} with up to 8 candidates, best first. Only real titles. People often remember a film by its dubbed name (an Indian film's Hindi dub, an anime's English name): count those as the same film.`;
     let named: any[] = [];
     try { named = (await ask(namePrompt)).candidates ?? []; } catch (e) { console.error("lost-found name:", (e as Error).message); }
     const topConf = Math.max(0, ...named.map((c: any) => Number(c.confidence) || 0));
@@ -157,12 +157,26 @@ Return JSON: {"candidates": [{"title": string (original release title in English
       try {
         const t = await find(str(c.title, 120), Number(c.year) || undefined);
         if (!t || byId.has(t.id) || ruledKeys.has(String(t.title).toLowerCase())) return;
-        byId.set(t.id, { ...t, guess: Math.max(0, Math.min(100, Number(c.confidence) || 0)), why: str(c.why, 120) });
+        byId.set(t.id, { ...t, guess: Math.max(0, Math.min(100, Number(c.confidence) || 0)), why: str(c.why, 120), aka: list(c.aka, 3, 80) });
       } catch { /* skip */ }
     }));
     // candidates the app still has (moved back, not ruled out) are judged again with the new facts
     await Promise.all(keep.filter((k: any) => !byId.has(k.id)).map(async (k: any) => {
       try { const x = await tmdb(`/${media}/${k.id.split(":")[1]}`); byId.set(k.id, { ...light({ ...x, genre_ids: (x.genres ?? []).map((g: any) => g.id) }), guess: 0, why: "" }); } catch { /* skip */ }
+    }));
+    // other names (Dec 16 2026: he knew Anniyan as Aparichit, its Hindi dub, and said "not it" to the right film)
+    await Promise.all([...byId.values()].map(async (c: any) => {
+      try {
+        const d = await tmdb(`/${media}/${c.tmdb_id}/alternative_titles`);
+        const rows: any[] = d.titles ?? d.results ?? [];
+        const rank = (x: any) => (x.iso_3166_1 === "IN" ? 0 : x.iso_3166_1 === "US" || x.iso_3166_1 === "GB" ? 1 : 2);
+        const fromTmdb = rows.filter((x) => x.title && /^[\x20-\x7E]+$/.test(x.title)).sort((a, b) => rank(a) - rank(b)).map((x) => str(x.title, 80));
+        const own = new Set([c.title, c.original_title].map((x: string) => String(x ?? "").toLowerCase()));
+        const out: string[] = [];
+        for (const t of [...(c.aka ?? []), ...fromTmdb]) { const k = t.toLowerCase(); if (t && !own.has(k) && !out.some((o) => o.toLowerCase() === k)) out.push(t); }
+        c.aka = out.slice(0, 4);
+      } catch { c.aka = c.aka ?? []; }
+      if (c.aka?.some((a: string) => ruledKeys.has(a.toLowerCase()))) byId.delete(c.id);
     }));
     let cands = [...byId.values()];
     if (!cands.length) return json({ cands: [], questions: [], note: "no candidates" });
@@ -173,7 +187,7 @@ Return JSON: {"candidates": [{"title": string (original release title in English
 ${what}${said}${notIt}
 
 CANDIDATES:
-${cands.map((c, i) => `${tag(i)}. ${c.title}${c.original_title && c.original_title !== c.title ? ` / ${c.original_title}` : ""} (${c.year ?? "?"}, ${c.original_language}; ${(c.genres || []).slice(0, 3).join("/")}): ${c.overview || "(no plot listed; use what you know of it)"}`).join("\n")}
+${cands.map((c, i) => `${tag(i)}. ${c.title}${c.original_title && c.original_title !== c.title ? ` / ${c.original_title}` : ""}${c.aka?.length ? ` (also known as ${c.aka.join(", ")})` : ""} (${c.year ?? "?"}, ${c.original_language}; ${(c.genres || []).slice(0, 3).join("/")}): ${c.overview || "(no plot listed; use what you know of it)"}`).join("\n")}
 
 1. For each candidate give "match" 0-100: how likely it is THE one, given the whole memory and their answers (a clear contradiction with an answer means low). Also "why": max 14 words on what matches (or what doesn't), in plain words.
 2. Write up to 4 multiple-choice QUESTIONS that best tell the likely candidates apart, most useful first. Rules:

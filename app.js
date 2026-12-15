@@ -4989,14 +4989,26 @@ function lfRemember(text, media) {
   if (!U.lf || !String(text || "").trim()) return false;
   if (media === "series" || media === "film") U.lf.setMedia(media === "series" ? "tv" : "movie");
   U.lf.remember(text); U.lfAuto = 0; logStep("memory", text, [], U.lastLfVia || "typed");
-  lfSearch(); return true;
+  clearTimeout(U.lfDeb); U.lfDeb = setTimeout(lfSearch, 1200);   // Usher sometimes calls remember twice in a row
+  return true;
 }
 async function lfSearch() {
   const r = U.lf; if (!r) return;
   if (U.lfBusy) { U.lfAgain = true; return; }   // something new came while it searched: once more when this one ends
-  U.lfBusy = true; U.lfAgain = false; U.lfGuess = null; renderQ();
+  U.lfBusy = true; U.lfAgain = false; U.lfGuess = null; U.lfPhase = 0; renderQ();
+  const what = r.memory.slice(-3).join(" ");
+  uSay(r.rounds
+    ? `(App: searching again with what they just said: "${what}". Say ONE short line, thinking out loud about it. No title guesses, no questions.)`
+    : `(App: searching now for the ${lfKind()} they described: "${what}". Say ONE short, warm line thinking out loud about it, like it rings a bell. No title guesses, no questions.)`);
+  const news = [
+    [9000, `(App: news: the ${lfKind()}s that could fit are named; now checking each one is real and reading its actual plot. One short line about that. No titles, no questions.)`],
+    [24000, `(App: news: comparing each plot with what they remember, detail by detail. One short line. No titles, no questions.)`],
+    [42000, `(App: news: nearly done, writing a few quick questions to tell the last ones apart. One short line. No titles.)`],
+  ];
+  const timers = news.map(([ms, line], i) => setTimeout(() => { if (U.lf === r && U.lfBusy) { U.lfPhase = i + 1; renderQ(); uSay(line); } }, ms));
   let res = null;
   try { res = await busyWhile(fn(r.body(lfSeen()), "lost-found")); } catch (e) { toast("Couldn't search just now. " + friendly(e), 3500); }
+  timers.forEach(clearTimeout);
   U.lfBusy = false;
   if (U.lf !== r) return;
   if (U.lfAgain) { U.lfAgain = false; if (res) r.load(res); return lfSearch(); }
@@ -5022,7 +5034,8 @@ function lfShowGuess(id, auto) {
   const c = U.lf?.cand(id); if (!c) return;
   U.lfGuess = id; U.lfView = "guess"; renderQ();
   logStep("guess", `${c.title} (${c.year ?? "?"})`, [], auto ? "lead" : "tap");
-  uSayNow(`(App: on screen now, the best guess: ${c.title} (${c.year ?? "?"}) [${shortId(c.id)}]. Why it fits: ${c.why || "it matches what they said"}. Say ONE short line, like "Could it be ${c.title}?", nothing more. Don't tell the plot. If they answer yes or no, call verdict.)`);
+  const aka = c.aka?.length ? ` Also known as: ${c.aka.join(", ")}.` : "";
+  uSayNow(`(App: on screen now, the best guess: ${c.title} (${c.year ?? "?"}) [${shortId(c.id)}].${aka} Why it fits: ${c.why || "it matches what they said"}. Say ONE short line, like "Could it be ${c.title}${c.aka?.length ? `, also called ${c.aka[0]}` : ""}?", nothing more. Don't tell the plot. Call verdict only when they clearly say yes or no; a title that is one of its other names means yes.)`);
 }
 async function lfVerdict(it, note = "", via = "tap") {
   const r = U.lf, id = U.lfGuess, c = id && r?.cand(id); if (!c) return { error: "No guess is on screen right now." };
@@ -5083,13 +5096,13 @@ function renderLF() {
     const found = r.found;
     if (view === "found" && found) {
       mid.innerHTML = `<div class="lf-big found"><div class="lf-pic">${lfPoster(found, "w342")}</div><div class="lf-info"><span class="lf-tag">Found it</span>
-        <b>${esc(found.title)}</b><span class="muted small">${found.year ?? ""}${found.genres?.length ? " · " + esc(found.genres.slice(0, 2).join(", ")) : ""}</span>
-        <div class="lf-lib">${[["liked", "👍 Seen"], ["disliked", "👎 Seen"], ["want", "♥ Want to rewatch"]].map(([k, l]) => `<button class="btn sm" data-k="${k}">${l}</button>`).join("")}</div>
+        <b>${esc(found.title)}</b>${found.aka?.length ? `<span class="lf-aka">Also known as ${esc(found.aka.slice(0, 2).join(", "))}</span>` : ""}<span class="muted small">${found.year ?? ""}${found.genres?.length ? " · " + esc(found.genres.slice(0, 2).join(", ")) : ""}</span>
+        <div class="lf-lib">${[["liked", "👍 Seen"], ["disliked", "👎 Seen"], ["want", "♥ Want to rewatch"]].map(([k, l]) => `<button class="btn btn-dark sm" data-k="${k}">${l}</button>`).join("")}</div>
         <button class="lf-link" data-act="info">More about it</button></div></div>`;
     } else if (view === "guess" && U.lfGuess && r.cand(U.lfGuess)) {
       const c = r.cand(U.lfGuess);
       mid.innerHTML = `<div class="lf-big"><div class="lf-pic">${lfPoster(c, "w342")}</div><div class="lf-info"><span class="lf-tag">Could it be…</span>
-        <b>${esc(c.title)}</b><span class="muted small">${c.year ?? ""}${c.genres?.length ? " · " + esc(c.genres.slice(0, 2).join(", ")) : ""}</span>
+        <b>${esc(c.title)}</b>${c.aka?.length ? `<span class="lf-aka">Also known as ${esc(c.aka.slice(0, 2).join(", "))}</span>` : ""}<span class="muted small">${c.year ?? ""}${c.genres?.length ? " · " + esc(c.genres.slice(0, 2).join(", ")) : ""}</span>
         ${c.why ? `<p class="lf-why">${esc(c.why)}</p>` : ""}${c.overview ? `<p class="lf-plot">${esc(c.overview)}</p>` : ""}</div></div>`;
     } else if (cands.length) {
       mid.innerHTML = `<div class="u-label">${view === "stuck" ? "Closest so far" : "Could be"}</div><div class="lf-row">${cands.slice(0, 10).map((c) =>
@@ -5107,7 +5120,7 @@ function renderLF() {
   }
   // the dock: describe box, a question, what was off, the guess buttons, or a short thinking line
   const q = U.lfQ;
-  const key = [view, off ? 1 : 0, q?.question || "", r.memory.length, U.lfGuess || "", r.media].join("|");
+  const key = [view, off ? 1 : 0, q?.question || "", r.memory.length, U.lfGuess || "", r.media, view === "busy" ? U.lfPhase || 0 : ""].join("|");
   box.classList.remove("hidden");
   if (box.dataset.key === key) {
     if (view === "question" && q) { const n = r.counts(q).n; n.forEach((x, i) => { const el = box.querySelector(`.q-row[data-i="${i}"] .q-n`); if (el) el.textContent = x ? `${x} could be it` : ""; }); }
@@ -5116,7 +5129,7 @@ function renderLF() {
   box.dataset.key = key; box.classList.toggle("thinking", view === "busy");
   const typeBox = (ph) => `<form class="q-type"><input type="text" maxlength="300" enterkeyhint="send" autocomplete="off" placeholder="${esc(ph)}"><button type="submit" aria-label="Send">➤</button></form>`;
   if (view === "busy") {
-    box.innerHTML = `<div class="q-think" role="status"><span class="q-dots"><i></i><i></i><i></i></span><span class="q-shim">${r.rounds ? "Looking again with what you said…" : `Searching for your ${lfKind()}…`}</span></div>`;
+    box.innerHTML = `<div class="q-think" role="status"><span class="q-dots"><i></i><i></i><i></i></span><span class="q-shim">${[r.rounds ? "Looking again with what you said…" : `Thinking of ${lfKind()}s that fit…`, "Checking each one and reading its plot…", "Comparing plots with what you remember…", "Nearly there…"][U.lfPhase || 0]}</span></div>`;
   } else if (view === "describe") {
     box.innerHTML = `<div class="q-head"><span class="q-step">Lost &amp; Found</span><span class="lf-media">${["movie", "tv"].map((m) => `<button class="lf-m${r.media === m ? " on" : ""}" data-m="${m}">${m === "tv" ? "Series" : "Film"}</button>`).join("")}</span></div>
       <form class="lf-desc"><textarea rows="3" maxlength="600" placeholder="e.g. a guy wakes up alone on a spaceship, can't remember why, and makes friends with an alien"></textarea>
@@ -5128,15 +5141,15 @@ function renderLF() {
       <div class="q-rows">${q.options.map((o, i) => `<button class="q-row" data-i="${i}"><span class="q-l">${esc(o)}</span><span class="q-n">${n[i] ? `${n[i]} could be it` : ""}</span></button>`).join("")}</div>
       <button class="q-row any q-anyrow" data-i="-1"><span class="q-l">Not sure</span></button>${typeBox("Or type something you remember…")}`;
   } else if (view === "guess") {
-    box.innerHTML = `<div class="lf-yn"><button class="btn btn-red" data-v="1">✓ That's it</button><button class="btn" data-v="0">✕ Not it</button></div>
+    box.innerHTML = `<div class="lf-yn"><button class="btn btn-red" data-v="1">✓ That's it</button><button class="btn btn-dark" data-v="0">✕ Not it</button></div>
       <button class="lf-link" data-act="skip">Not sure, keep asking</button>`;
   } else if (view === "off") {
     const last = r.lastRuled();
     box.innerHTML = `<div class="q-head"><span class="q-step">Not ${esc(last?.title || "it")}</span></div><div class="q-main"><div class="q-text">What was off?</div></div>
       <div class="q-rows">${LFM.OFF_OPTIONS.filter((o) => !(o === "It was a series" && r.media === "tv") && !(o === "It was a film" && r.media === "movie")).map((o) => `<button class="q-row" data-o="${esc(o)}"><span class="q-l">${esc(o)}</span></button>`).join("")}</div>
-      ${typeBox("Or type what was different…")}`;
+      ${typeBox("Or type what was different…")}${last ? `<button class="lf-link" data-act="undo">Wait, it was ${esc(last.title)}</button>` : ""}`;
   } else if (view === "found") {
-    box.innerHTML = `<div class="lf-yn"><button class="btn" data-act="again">🔎 Find another</button></div>`;
+    box.innerHTML = `<div class="lf-yn"><button class="btn btn-dark" data-act="again">🔎 Find another</button></div>`;
   } else {   // stuck
     box.innerHTML = `<div class="q-head"><span class="q-step">Not pinned down yet</span></div>
       <div class="q-main"><div class="q-text">Tap one above to check it, or add a detail and I'll look again.</div></div>${typeBox("Add a detail you remember…")}`;
@@ -5157,6 +5170,8 @@ function renderLF() {
     logStep("what was off", o, [], "tap"); U.lfAuto = 0; lfSearch();
   });
   box.querySelectorAll(".lf-yn [data-v]").forEach((b) => b.onclick = () => { act(); lfVerdict(b.dataset.v === "1"); });
+  const un = box.querySelector('[data-act="undo"]');
+  if (un) un.onclick = () => { act(); const last = r.lastRuled(); if (!last || !r.unRule(last.id)) return; U.lfGuess = last.id; logStep("undo not it", last.title, [], "tap"); lfVerdict(true); };
   const sk = box.querySelector('[data-act="skip"]'); if (sk) sk.onclick = () => { act(); U.lfSkip.add(U.lfGuess); U.lfGuess = null; lfStep(); };
   const ag = box.querySelector('[data-act="again"]'); if (ag) ag.onclick = () => { act(); lfStartState().then(() => { renderQ(); uSay(`(App: they want to find another ${lfKind()}. Say one short line inviting them to tell you what they remember.)`); }); };
   const f = box.querySelector(".q-type");

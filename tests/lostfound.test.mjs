@@ -44,3 +44,17 @@ assert.equal(b.media, "movie");
 assert.equal(b.answers.length, 2);
 assert.deepEqual(b.seen, ["Gravity"]);
 console.log("lostfound: all good");
+
+// Dec 16: undo a Not it
+{
+  const { createRecall } = await import("../usher/lostfound.js");
+  const r = createRecall();
+  r.remember("hero with three personalities");
+  r.load({ cands: [{ id: "movie:1", title: "Anniyan", year: 2005, match: 80 }, { id: "movie:2", title: "Vikram", year: 1986, match: 20 }], questions: [] });
+  r.ruleOut("movie:1", "");
+  if (r.cand("movie:1")) throw new Error("not ruled out");
+  r.unRule("movie:1");
+  if (!r.cand("movie:1") || r.lastRuled()) throw new Error("unRule failed");
+  if (r.body().ruled_out.length) throw new Error("still ruled");
+  console.log("lostfound undo: all good");
+}

@@ -92,8 +92,13 @@ export function createRecall({ media = "movie" } = {}) {
     // "Not it": never suggested again; what was off goes to the next search
     ruleOut(id, off = "") {
       const c = st.cands.get(id); if (!c) return;
-      st.ruled.push({ id, title: c.title, year: c.year, off: clean(off, 120) });
+      st.ruled.push({ id, title: c.title, year: c.year, off: clean(off, 120), cand: c });
       st.cands.delete(id);
+    },
+    // "Wait, it was that one": the last Not it was a slip
+    unRule(id) {
+      const i = st.ruled.findIndex((x) => x.id === id); if (i < 0) return null;
+      const [r] = st.ruled.splice(i, 1); st.cands.set(id, r.cand); return r.cand;
     },
     setOff(id, off) { const r = st.ruled.find((x) => x.id === id); if (r) r.off = clean(off, 120); },
     lastRuled: () => st.ruled[st.ruled.length - 1] || null,

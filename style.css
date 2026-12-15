@@ -1011,3 +1011,15 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .lf-desc .btn { align-self: flex-end; }
 @keyframes lfIn { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .lf-big { animation: none; } }
+
+/* Lost & Found fixes (Dec 16 2026): the candidates pushed the question card and Mute/End off the screen. The middle now
+   takes the space left and scrolls, the candidates sit in one row that scrolls sideways (like a streaming app's row),
+   and the head shrinks once there is something in the middle. */
+#u-live.lf .u-mid { flex: 1 1 auto !important; min-height: 0; overflow-y: auto; padding: 0; }
+#u-live.lf:has(#u-lf:not(:empty)) .u-head { flex: 0 0 auto; }
+#u-live.lf:has(#u-lf:not(:empty)) .u-orb { width: 72px; height: 72px; }
+#u-live.lf .u-dock { flex-shrink: 0; }
+.lf-row { display: flex; grid-template-columns: none; overflow-x: auto; scroll-snap-type: x mandatory; gap: 10px; padding-bottom: 4px; scrollbar-width: none; }
+.lf-row::-webkit-scrollbar { display: none; }
+.lf-row .lf-c { flex: 0 0 29%; max-width: 130px; scroll-snap-align: start; }
+.lf-aka { font-size: 13.5px; color: #7ee2b8; }
