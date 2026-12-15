@@ -34,6 +34,10 @@ const HAPTIC = { tick: 5, select: 8, light: 12, confirm: [10, 60, 16], match: [1
 function buzz(kind) { try { if (navigator.vibrate && document.visibilityState === "visible") navigator.vibrate(HAPTIC[kind] ?? 8); } catch {} }
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const TABS = ["swipe", "matches", "library", "room"];
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+// a tick that draws itself (Apple Pay, Google Pay) for something saved
+const TICK = `<svg class="tick-ok" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 12.5l4.6 4.6L19.2 7.4"/></svg>`;
+if (!IOS) document.documentElement.classList.add("droid");
 // screens (sign-in, room setup, the app) fade into each other instead of swapping in one frame
 function show(id) {
   const was = ["login", "setup", "main"].find((s) => !$(s).classList.contains("hidden"));
@@ -60,7 +64,7 @@ function toastHide(tok = toastTok, dx = 0) {
     { opacity: 0, transform: dx ? `translateX(${Math.sign(dx) * 340}px)` : "translateY(14px)" }], { duration: dx ? 200 : 180, easing: "ease-in", fill: "forwards" });
   a.onfinish = () => { if (tok === toastTok) { t.classList.add("hidden"); delete t.dataset.leaving; } a.cancel(); t.style.transform = ""; t.style.opacity = ""; };
 }
-function toast(msg, ms = 2200) { const t = $("toast"); t.textContent = msg; toastShow(ms); }
+function toast(msg, ms = 2200, ok = false) { const t = $("toast"); t.textContent = msg; if (ok && !calm()) t.insertAdjacentHTML("afterbegin", TICK); toastShow(ms); }
 function toastUndo(msg, undo, ms = 6000) {
   const t = $("toast"); t.textContent = msg + " ";
   const b = document.createElement("button"); b.className = "undo"; b.textContent = "Undo";
@@ -98,9 +102,19 @@ const SK_ROWS = (n) => Array.from({ length: n }, () => `<div class="sr sk-row" a
 function flip(root, render) {
   if (!root || root.closest(".hidden") || calm()) return render();
   const sel = ".tile[data-id], .mtile[data-id]", near = (r) => r.bottom > -40 && r.top < innerHeight + 40 && r.width > 0;
-  const before = new Map();
-  root.querySelectorAll(sel).forEach((el) => { const r = el.getBoundingClientRect(); if (near(r) && !before.has(el.dataset.id)) before.set(el.dataset.id, r); });
+  const before = new Map(), olds = new Map();
+  root.querySelectorAll(sel).forEach((el) => { const r = el.getBoundingClientRect(); if (near(r) && !before.has(el.dataset.id)) { before.set(el.dataset.id, r); olds.set(el.dataset.id, el); } });
   render();
+  // ones that left the list shrink and fade from where they were, instead of vanishing (Google Photos, Keep)
+  const still = new Set([...root.querySelectorAll(sel)].map((el) => el.dataset.id));
+  let gone = 0;
+  for (const [id, r] of before) {
+    if (still.has(id) || gone++ > 8) continue;
+    const g = olds.get(id).cloneNode(true); g.classList.add("leaving"); g.removeAttribute("data-id");
+    Object.assign(g.style, { position: "fixed", left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px", margin: 0, zIndex: 2, pointerEvents: "none" });
+    root.appendChild(g); // inside the list, so the list's own styles still apply to the copy
+    g.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.82)" }], { duration: 260, easing: "cubic-bezier(.4,0,1,1)", fill: "forwards" }).onfinish = () => g.remove();
+  }
   let n = 0;
   root.querySelectorAll(sel).forEach((el) => {
     const r = el.getBoundingClientRect(); if (!near(r)) return;
@@ -137,6 +151,7 @@ function flyPoster(fromEl) {
   if (calm() || !src || !to || !src.complete || !src.naturalWidth) return;
   const a = src.getBoundingClientRect(); if (!a.width) return;
   const g = ghost(src, a, "10px"), fly = FLY = { from: fromEl, to, g };
+  g.classList.add("lift");
   to.classList.add("in", "now"); to.style.visibility = "hidden"; src.style.visibility = "hidden";
   flyBetween(g, a, () => to.isConnected ? to.getBoundingClientRect() : null, 380, () => {
     src.style.visibility = "";
@@ -1489,7 +1504,7 @@ async function openSimilar(t) {
   clearTimeout(simUndoT); $("sim-undo").classList.add("hidden");
   $("tab-swipe").classList.add("sim-on"); $("sim").classList.remove("hidden");
   $("sim-title").textContent = t.title; $("sim-count").textContent = ""; $("sim-prog").style.width = "0%";
-  $("simdeck").innerHTML = `<div class="empty"><div class="spinner"></div><div>Finding titles like <b>${esc(t.title)}</b>…</div></div>`;
+  $("simdeck").innerHTML = `<div class="empty"><div class="sk sk-card" aria-hidden="true"></div><div>Finding titles like <b>${esc(t.title)}</b>…</div></div>`;
   buzz("select");
   if (!RM.matches) anim($("sim"), { opacity: [0, 1], y: [24, 0] }, SPRING_OPEN);
   try {
@@ -1579,7 +1594,7 @@ function renderSim(deal) {
   const top = L[i], next = L[i + 1];
   if (next) d.appendChild(backCard(prep(next)));
   const c = document.createElement("div"); c.className = "card"; c.dataset.id = top.id;
-  c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(prep(top));
+  c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(prep(top)); blurUp(c, top);
   d.appendChild(c); drag(c, top, simDecide);
   if (deal) dealIn(d, 0); else riseBehind(d);
   for (const t of L.slice(i + 2, i + 4)) { const im = new Image(); im.src = poster(t.poster_path); }
@@ -1674,7 +1689,7 @@ function renderDeckNow() {
   if (S.moodLoading) {
     // a wait over a few seconds gets a bar that fills over the usual time (NN/g), carrying on where it was if redrawn
     const secs = customParts(S.mood).length ? 20 : 6, gone = (Date.now() - S.moodT0) / 1000;
-    d.innerHTML = `<div class="empty"><div class="spinner"></div><div>Finding <b>${esc(S.moodLoading)}</b> ${S.media === "movie" ? "films" : "series"} for you…</div><div class="muted small">${S.moodTries ? "Still looking…" : customParts(S.mood).length ? "Usually takes 10–20 seconds" : "A few seconds"}</div>
+    d.innerHTML = `<div class="empty"><div class="sk sk-card" aria-hidden="true"></div><div>Finding <b>${esc(S.moodLoading)}</b> ${S.media === "movie" ? "films" : "series"} for you…</div><div class="muted small">${S.moodTries ? "Still looking…" : customParts(S.mood).length ? "Usually takes 10–20 seconds" : "A few seconds"}</div>
       <div class="mload" role="progressbar" aria-label="Finding picks"><i style="animation-duration:${secs}s;animation-delay:-${gone.toFixed(2)}s"></i></div>
       <button class="btn btn-dark sm" id="btn-mood-any">Swipe other cards meanwhile</button></div>`;
     $("btn-mood-any").onclick = () => { S.moodLoading = null; S.moodBypass = true; loadDeck(); };
@@ -1696,7 +1711,7 @@ function renderDeckCards() {
   d.innerHTML = "";
   if (!S.deck.length && S.loading) { d.innerHTML = `<div class="card skeleton"><div class="sk-info"><i></i><i></i><i class="short"></i></div></div>`; return; }
   if (!S.deck.length) {
-    d.innerHTML = `<div class="empty">${S.refilling ? `<div class="spinner"></div><div>Finding ${S.media === "movie" ? "films" : "series"} you'll both like…</div>` : `<div style="font-size:40px">🎞️</div><div>You're all caught up.</div><button class="btn btn-red sm" id="btn-more">Get more picks</button>`}</div>`;
+    d.innerHTML = `<div class="empty">${S.refilling ? `<div class="sk sk-card" aria-hidden="true"></div><div>Finding ${S.media === "movie" ? "films" : "series"} you'll both like…</div>` : `<div style="font-size:40px">🎞️</div><div>You're all caught up.</div><button class="btn btn-red sm" id="btn-more">Get more picks</button>`}</div>`;
     const b = $("btn-more"); if (b) b.onclick = () => refill(true);
     return;
   }
@@ -1705,6 +1720,7 @@ function renderDeckCards() {
   if (!S.sw) riseBehind(d);
   if (top.qcard) { const c = document.createElement("div"); c.className = "card qcard"; c.dataset.id = top.id; c.innerHTML = qcardHTML(top); d.appendChild(c); bindQcard(c, top); drag(c, top); return; }
   const c = document.createElement("div"); c.className = "card"; c.dataset.id = top.id; c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(top);
+  blurUp(c, top);
   const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"); shown[top.id] = Date.now(); store.set("shown-" + S.user.id, JSON.stringify(shown));
   countBack(top);
   d.appendChild(c); drag(c, top);
@@ -1723,7 +1739,7 @@ function riseBehind(d) {
 }
 function backCard(t) {
   const c = document.createElement("div"); c.className = "card back"; c.dataset.id = t.id;
-  c.style.backgroundImage = `url(${poster(t.poster_path)})`; c.innerHTML = cardHTML(t); return c;
+  c.style.backgroundImage = `url(${poster(t.poster_path)})`; c.innerHTML = cardHTML(t); blurUp(c, t); return c;
 }
 // same card still on top (e.g. a refill landed while it was being read): leave it alone, only refresh the one behind
 function renderBackCard(d, cur) {
@@ -1757,7 +1773,7 @@ function drag(el, t, onDecide = decide) {
   el.addEventListener("pointermove", (e) => {
     if (!down) return; dx = e.clientX - sx; dy = e.clientY - sy;
     pts.push({ x: e.clientX, y: e.clientY, t: performance.now() }); if (pts.length > 14) pts.shift();
-    if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
+    if (!moved && Math.abs(dx) + Math.abs(dy) > 6) { moved = true; lift(el, true); }
     if (!moved) return;
     el.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx / 18}deg)`;
     const dir = dirOf(dx, dy, 0), v = G.seenVerdict(dx, dy);
@@ -1774,11 +1790,19 @@ function drag(el, t, onDecide = decide) {
     legendDir(null);
     if (dir) return fling(el, dir, t, dir === "up" ? G.seenVerdict(dx, Math.min(dy, -1)) || "meh" : null, onDecide, { vx, vy });
     el.style.transition = calm() ? "transform .15s" : "transform .45s cubic-bezier(.3,1.45,.55,1)"; el.style.transform = "";
-    growBehind(el, null, 0.3);
+    growBehind(el, null, 0.3); lift(el, false);
     Object.values(stamps).forEach((s) => s && (s.style.transition = "opacity .2s", s.style.opacity = 0));
     setTimeout(() => Object.values(stamps).forEach((s) => s && (s.style.transition = "")), 220);
   };
   el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+}
+// a picked-up card rises off the table: its shadow deepens while held and settles back when it lands (Material elevation)
+const LIFT = ["0 10px 30px rgba(0,0,0,.5)", "0 24px 54px rgba(0,0,0,.66)"];
+function lift(el, up) {
+  if (calm()) return;
+  el.getAnimations().filter((a) => a.id === "lift").forEach((a) => a.cancel());
+  const a = el.animate([{ boxShadow: up ? LIFT[0] : LIFT[1] }, { boxShadow: up ? LIFT[1] : LIFT[0] }], { duration: up ? 180 : 320, easing: "ease-out", fill: up ? "forwards" : "none" });
+  a.id = "lift";
 }
 const dirOf = G.dirOf;
 // the SEEN stamp's verdict line, coloured like the bar target it matches
@@ -2334,7 +2358,8 @@ function renderMatches() {
         + (open ? `<div class="mrow-body"><div class="mrow-in"><div class="mgrid">${vis.map((m) => mtile(m.t, { info: r.info ? r.info(m.t) : undefined })).join("")}</div>${r.list.length > vis.length ? `<button class="mbtn sm" data-open="${r.key}+">Show all ${r.list.length}</button>` : ""}</div></div>` : "");
     }).join("") + `</div>`;
   }
-  $("matches").innerHTML = html || `<div class="none">No matches yet.<br>When the room agrees on a ${S.media === "movie" ? "film" : "series"}, it shows up here.</div>`;
+  $("matches").innerHTML = html || `<div class="none empty"><div class="em-ic">♥</div><b>No matches yet</b><span>When the room agrees on a ${S.media === "movie" ? "film" : "series"}, it shows up here.</span><button class="mbtn sm" id="m-go">Go to Swipe</button></div>`;
+  $("m-go")?.addEventListener("click", () => showTab("swipe"));
   $("matches").querySelectorAll(".mtile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id), { from: el }));
   $("matches").querySelectorAll("[data-open]").forEach((b) => b.onclick = () => toggleOpen(b.dataset.open));
   const sm = $("m-swipe-mood"); if (sm) sm.onclick = () => { showTab("swipe"); selectMood(mood); };
@@ -2436,7 +2461,7 @@ async function moveTitle(t, v) {
   else if (v === "liked" || v === "disliked") await saveSwipe(t, "watched", v === "liked");
   else await saveSwipe(t, v, null);
   flip($("library"), renderLibrary); flip($("tab-matches"), renderMatches);
-  buzz("select"); toast(v === "del" ? `${t.title} is back in the deck` : `Moved to ${MOVED[v]}`);
+  buzz("select"); toast(v === "del" ? `${t.title} is back in the deck` : `Moved to ${MOVED[v]}`, 2200, true);
 }
 
 // ---------- search / add ----------
@@ -2444,10 +2469,10 @@ $("btn-search").onclick = doSearch;
 $("search-q").onkeydown = (e) => { if (e.key === "Enter") doSearch(); };
 function bindResults() {
   $("search-results").querySelectorAll("[data-add]").forEach((b) => b.onclick = async () => {
-    b.disabled = true; await fn({ action: "add", tmdb_id: b.dataset.add, media_type: S.media, room_id: S.room.id }); b.textContent = "Added ✓"; loadDeck();
+    if (await busyBtn(b, () => fn({ action: "add", tmdb_id: b.dataset.add, media_type: S.media, room_id: S.room.id }), TICK + "Added")) { buzz("select"); loadDeck(); }
   });
   $("search-results").querySelectorAll("[data-seen]").forEach((b) => b.onclick = async () => {
-    b.disabled = true; const { title } = await fn({ action: "add", tmdb_id: b.dataset.seen, media_type: S.media }); askLiked(title); b.textContent = "✓";
+    let title; if (await busyBtn(b, async () => ({ title } = await fn({ action: "add", tmdb_id: b.dataset.seen, media_type: S.media })), TICK + "Seen")) askLiked(title);
   });
 }
 const resultRows = (results) => results.map((r) => `<div class="sr"><img src="${poster(r.poster_path, "w92")}"><div class="n">${esc(r.title)} <span class="muted">${r.year}</span></div>
@@ -2458,7 +2483,7 @@ async function doSearch() {
   try {
     const { results, people = [] } = await fn({ action: "search", query: q, media_type: S.media });
     const ppl = people.length ? `<div class="muted small">People</div><div class="people-row">${people.map((p) => `<button class="person-pill" data-person="${p.id}" data-name="${esc(p.name)}">${p.profile_path ? `<img src="${poster(p.profile_path, "w92")}" alt="">` : "<i></i>"}${esc(p.name)}</button>`).join("")}</div>` : "";
-    $("search-results").innerHTML = ppl + (results.length ? (ppl ? `<div class="muted small">Titles</div>` : "") + resultRows(results) : !ppl ? `<div class="muted small">No results.</div>` : "");
+    $("search-results").innerHTML = ppl + (results.length ? (ppl ? `<div class="muted small">Titles</div>` : "") + resultRows(results) : !ppl ? `<div class="none empty sm"><div class="em-ic">🔍</div><b>Nothing found for “${esc(q)}”</b><span>Check the spelling, or try the original title or a person's name.</span></div>` : "");
     bindResults();
     $("search-results").querySelectorAll("[data-person]").forEach((b) => b.onclick = () => personTitles(b.dataset.person, b.dataset.name));
   } catch (e) { searchFailed(e, doSearch); }
@@ -2502,9 +2527,9 @@ $("btn-recap").onclick = async () => {
   const li = (arr) => arr.map((x) => `<div>• ${x}</div>`).join("");
   openSheet(`<h3>📊 ${year} together</h3>
     <div class="recap">
-      <div class="stat"><b>${films.length}</b><span>film${films.length === 1 ? "" : "s"}</span></div>
-      <div class="stat"><b>${series.length}</b><span>series</span></div>
-      <div class="stat"><b>${hours}h</b><span>of films</span></div>
+      <div class="stat"><b data-count="${films.length}">${films.length}</b><span>film${films.length === 1 ? "" : "s"}</span></div>
+      <div class="stat"><b data-count="${series.length}">${series.length}</b><span>series</span></div>
+      <div class="stat"><b data-count="${hours}" data-suf="h">${hours}h</b><span>of films</span></div>
       <div class="stat"><b>${esc(months[0]?.[0] || "–")}</b><span>busiest month</span></div>
     </div>
     ${genres.length ? `<div class="muted small">Top genres</div><div class="recap-list">${li(genres.map(([g, n]) => `${esc(g)} <span class="muted">×${n}</span>`))}</div>` : ""}
@@ -2512,6 +2537,7 @@ $("btn-recap").onclick = async () => {
     ${people.length ? `<div class="muted small">You kept coming back to</div><div class="recap-list">${li(people.map(([p, n]) => `${esc(p)} <span class="muted">×${n}</span>`))}</div>` : ""}
     ${loved.length ? `<div class="muted small">Everyone loved</div><div class="recap-list">${li(loved.map((t) => `${esc(t.title)} <span class="muted">${t.year || ""}</span>`))}</div>` : ""}
     ${split.length ? `<div class="muted small">Where you disagreed</div><div class="recap-list">${li(split.map((t) => `${esc(t.title)} <span class="muted">${S.members.map((m) => { const s = swipeOf(m.id, t.id); return s?.liked == null ? "" : `${esc(nameOf(m.id))} ${s.liked ? "👍" : "👎"}`; }).filter(Boolean).join(" · ")}</span>`))}</div>` : ""}`);
+  countUp($("sheet-body"));
 };
 
 // ---------- tabs & media ----------
@@ -2519,6 +2545,7 @@ function showTab(name) {
   const was = TABS.find((t) => !$("tab-" + t).classList.contains("hidden"));
   document.querySelectorAll(".bottom button").forEach((b) => { b.classList.toggle("on", b.dataset.tab === name); if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
   for (const t of TABS) $("tab-" + t).classList.toggle("hidden", t !== name);
+  S.showTop?.(); // the top bar may have slid away on a long list
   // Material's "fade through": the new page rises in softly instead of swapping in one frame
   // (the Swipe page only fades: its cards measure where they are, and a moving page would throw that off)
   if (was && was !== name && !calm()) $("tab-" + name).animate(name === "swipe" ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 210, easing: "cubic-bezier(.2,.8,.2,1)" });
@@ -4051,7 +4078,7 @@ function askConfirm(p) {
   openSheet(`<h3>🔒 Lock in tonight?</h3><div class="u-row big">${(p.titles || []).map((t) => tile(t)).join("")}</div>
     <div class="ov">${esc((p.name || "The host").split(" ")[0])} wants to lock in <b>${esc(names)}</b>.</div>
     <div class="opts"><button class="btn btn-red" id="cf-yes">✓ Yes</button><button class="btn btn-dark" id="cf-no">✕ Not this</button></div>`);
-  const answer = (ok) => { closeSheet(); nightSend("confirm", { ok, name: nameOf(S.user.id) }); toast(ok ? "Confirmed ✓" : "Sent"); };
+  const answer = (ok) => { closeSheet(); nightSend("confirm", { ok, name: nameOf(S.user.id) }); toast(ok ? "Confirmed" : "Sent", 2200, ok); };
   $("cf-yes").onclick = () => answer(true); $("cf-no").onclick = () => answer(false);
 }
 // opened from the push notification
@@ -4123,7 +4150,7 @@ if ("serviceWorker" in navigator) {
 })();
 document.addEventListener("touchstart", () => {}, { passive: true }); // lets :active press states show on iPhone
 
-// pull down at the top of Matches or Library to fetch the room's latest swipes (Gmail, Instagram, X): the circle
+// pull down at the top of Matches, Library or Room to fetch the room's latest (Gmail, Instagram, X): the circle
 // follows the finger with a soft pull, turns pink with a tick once far enough, and spins while it fetches
 (function pullToRefresh() {
   const ind = document.createElement("div"); ind.className = "ptr"; ind.setAttribute("aria-hidden", "true");
@@ -4142,11 +4169,11 @@ document.addEventListener("touchstart", () => {}, { passive: true }); // lets :a
     try {
       await refreshRoom(); await loadSwipes();
       await new Promise((r) => setTimeout(r, Math.max(0, 600 - (Date.now() - t0)))); // a spin too short to see looks like a glitch
-      if (tab.id === "tab-matches") flip(tab, renderMatches); else flip($("library"), renderLibrary);
+      if (tab.id === "tab-matches") flip(tab, renderMatches); else if (tab.id === "tab-library") flip($("library"), renderLibrary); else { renderMembers(); renderLearned(); renderPeople(); }
     } catch (e) { toast("Couldn't refresh. " + friendly(e), 3500); }
     busy = false; hide();
   }
-  for (const id of ["tab-matches", "tab-library"]) {
+  for (const id of ["tab-matches", "tab-library", "tab-room"]) {
     const tab = $(id);
     tab.addEventListener("touchstart", (e) => {
       if (busy || e.touches.length !== 1 || tab.scrollTop > 0 || sheetIsOpen() || !S.room) return;
@@ -4251,6 +4278,145 @@ document.querySelectorAll(".bottom button").forEach((b) => {
     const el = e.target; if (!el.matches?.("input:not([type=checkbox]):not([type=radio]), textarea") || el.closest(".usher")) return;
     setTimeout(() => { if (document.activeElement === el) el.scrollIntoView({ block: "nearest", behavior: calm() ? "auto" : "smooth" }); }, 320);
   });
+})();
+
+// ---------- big-app touches (wave 4): the named effects list, where each one fits ----------
+
+// touch ripple (Material's ink ripple, what Instagram and Gmail show on Android): a circle of light spreads from the
+// exact spot you touched to the far edge of the button, then fades when you let go. On buttons, chips, rows and the tab
+// bar; not on posters or the swipe card, which press in instead. On touch it waits a moment, so starting a scroll
+// doesn't flash every row the finger passes.
+(function ripple() {
+  const SEL = ".btn, .mbtn, .see, .chips button, .seg button, .mrow, .qm-row, .bottom button, .usher-btn, .card .pill, .card .info-btn, .sim-x, .u-x, .room-btn, .rs-row, .u-mode, .q-opts button, .undo-pill, .toast .undo, .person-pill, .vb button, .kick";
+  let cur = null;
+  function host(el) {
+    const h = el.matches(".bottom button") ? el.querySelector(".ic") || el : el;
+    let box = h.querySelector(":scope > .rpl");
+    if (!box) {
+      box = document.createElement("span"); box.className = "rpl"; box.setAttribute("aria-hidden", "true"); h.appendChild(box);
+      if (getComputedStyle(h).position === "static") h.classList.add("rpl-host");
+    }
+    return box;
+  }
+  function start(c) {
+    if (c.w) return;
+    const box = host(c.el), r = box.getBoundingClientRect(); if (!r.width) return;
+    const x = c.x - r.left, y = c.y - r.top, R = Math.hypot(Math.max(x, r.width - x), Math.max(y, r.height - y));
+    const w = c.w = document.createElement("i"); Object.assign(w.style, { left: x + "px", top: y + "px", width: R * 2 + "px", height: R * 2 + "px" });
+    box.appendChild(w);
+    c.grow = w.animate([{ transform: "translate(-50%,-50%) scale(.08)" }, { transform: "translate(-50%,-50%) scale(1)" }], { duration: Math.min(520, 240 + R * 1.4), easing: "cubic-bezier(.2,.6,.35,1)", fill: "forwards" });
+    c.fade = w.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 90, fill: "forwards" });
+  }
+  function release(c, tapped) {
+    clearTimeout(c.t);
+    if (tapped && !c.w) start(c); // a quick tap still gets its whole ripple
+    const w = c.w; if (!w) return;
+    const out = () => w.animate([{ opacity: 1 }, { opacity: 0 }], { duration: tapped ? 260 : 140, easing: "ease-out", fill: "forwards" }).onfinish = () => w.remove();
+    if (tapped && c.grow.playState === "running") { c.grow.playbackRate = 2.2; c.grow.onfinish = out; } else out();
+  }
+  document.addEventListener("pointerdown", (e) => {
+    if (e.button > 0 || calm()) return;
+    const el = e.target.closest?.(SEL); if (!el || el.disabled) return;
+    if (cur) release(cur, false);
+    const c = cur = { el, x: e.clientX, y: e.clientY };
+    if (e.pointerType === "touch") c.t = setTimeout(() => start(c), 70); else start(c);
+  }, { passive: true });
+  const up = (tapped) => () => { if (cur) { release(cur, tapped); cur = null; } };
+  addEventListener("pointerup", up(true), true); addEventListener("pointercancel", up(false), true);
+  document.addEventListener("scroll", up(false), true);
+})();
+
+
+// a button that's waiting on the network shows a small spinner and can't be pressed twice (Google Pay, Stripe)
+async function busyBtn(b, work, doneHTML) {
+  const was = b.innerHTML; b.disabled = true; b.classList.add("busy"); b.setAttribute("aria-busy", "true");
+  try { await work(); b.classList.remove("busy"); b.removeAttribute("aria-busy"); if (doneHTML) { b.innerHTML = doneHTML; b.classList.add("done"); } return true; }
+  catch (e) { b.classList.remove("busy"); b.removeAttribute("aria-busy"); b.innerHTML = was; b.disabled = false; toast("Couldn't do that. " + friendly(e), 3500); return false; }
+}
+
+// numbers that roll up to their value as the panel opens (Spotify Wrapped, Robinhood)
+function countUp(root) {
+  if (calm()) return;
+  root.querySelectorAll("[data-count]").forEach((el, i) => {
+    const n = +el.dataset.count, suf = el.dataset.suf || ""; if (!(n > 0)) return;
+    const t0 = performance.now() + 120 + i * 70, ms = Math.min(1100, 500 + n * 12);
+    el.textContent = "0" + suf;
+    (function step(now) {
+      if (!el.isConnected) return;
+      const p = Math.max(0, Math.min(1, (now - t0) / ms)), e = 1 - Math.pow(1 - p, 3);
+      el.textContent = Math.round(n * e) + suf;
+      if (p < 1) requestAnimationFrame(step);
+    })(performance.now());
+  });
+}
+
+// a big poster that isn't in the phone's cache yet shows a soft blurred copy of its tiny version first, then sharpens
+// (Medium's "blur-up"), instead of a blank grey card
+function blurUp(c, t) {
+  if (!t?.poster_path || calm()) return;
+  const hi = new Image(); hi.src = poster(t.poster_path);
+  if (hi.complete && hi.naturalWidth) return;
+  c.style.setProperty("--lo", `url(${poster(t.poster_path, "w92")})`); c.classList.add("lo");
+  const done = () => c.classList.remove("lo"); hi.onload = done; hi.onerror = done; setTimeout(done, 8000);
+}
+
+// the details panel's blurred backdrop drifts up slower than the text scrolling over it (Netflix, Apple TV)
+(function parallax() {
+  const body = $("sheet-body");
+  body.addEventListener("scroll", () => {
+    const bd = body.querySelector(":scope > .sh-bd, :scope > .pick-bd"); if (!bd) return;
+    bd.style.transform = calm() ? "" : `translateY(${Math.min(body.scrollTop, 400) * 0.45}px)`;
+  }, { passive: true });
+})();
+
+// the top bar slides away while you scroll down a long list of posters and comes back as soon as you scroll up
+// (Instagram, Chrome); the status bar area stays clear
+(function hideOnScroll() {
+  const top = document.querySelector("#main > header.top"); if (!top) return;
+  const set = (off) => {
+    if (off === top.classList.contains("off")) return;
+    if (off) { const pad = parseFloat(getComputedStyle(top).paddingTop) - 10; top.style.setProperty("--hh", Math.max(0, top.offsetHeight - Math.max(0, pad)) + "px"); }
+    top.classList.toggle("off", off);
+  };
+  S.showTop = () => set(false);
+  for (const id of ["tab-matches", "tab-library"]) {
+    const tab = $(id); let last = 0;
+    tab.addEventListener("scroll", () => {
+      const st = tab.scrollTop, d = st - last; last = st;
+      if (sheetIsOpen()) return;
+      if (st < 60) set(false); else if (d > 8) set(true); else if (d < -6) set(false);
+    }, { passive: true });
+  }
+})();
+
+// lists give a little at their bottom end and spring back (the "rubber band" of iPhone lists, Android's stretch).
+// iPhone does this itself, so only elsewhere; the top end belongs to pull to refresh.
+(function rubberBand() {
+  if (IOS) return;
+  const band = (d) => 90 * (1 - 1 / (d * 0.5 / 90 + 1));
+  for (const id of ["tab-matches", "tab-library", "tab-room"]) {
+    const tab = $(id); let p = null;
+    tab.addEventListener("touchstart", (e) => { p = e.touches.length === 1 ? { x0: e.touches[0].clientX, y0: e.touches[0].clientY, on: false } : null; }, { passive: true });
+    tab.addEventListener("touchmove", (e) => {
+      if (!p || calm()) return;
+      const dx = e.touches[0].clientX - p.x0, dy = e.touches[0].clientY - p.y0;
+      if (!p.on) {
+        const atEnd = tab.scrollTop + tab.clientHeight >= tab.scrollHeight - 1;
+        if (!atEnd || dy > -4) return; // only when already at the end and pushing further
+        if (Math.abs(dx) > Math.abs(dy) || e.target.closest?.(".chips, .faces, .people-row, .morelike")) { p = null; return; }
+        p.on = true; p.y0 = e.touches[0].clientY; tab.getAnimations().forEach((a) => a.cancel());
+      }
+      const off = band(Math.max(0, p.y0 - e.touches[0].clientY)); p.off = off;
+      if (off > 0 && e.cancelable) e.preventDefault();
+      tab.style.transform = off ? `translateY(${-off}px)` : "";
+    }, { passive: false });
+    const end = () => {
+      const q = p; p = null; if (!q?.on || !q.off) { tab.style.transform = ""; return; }
+      tab.style.transform = "";
+      tab.animate([{ transform: `translateY(${-q.off}px)` }, { transform: "none" }], { duration: 420, easing: "cubic-bezier(.2,.9,.3,1)" });
+    };
+    tab.addEventListener("touchend", end); tab.addEventListener("touchcancel", end);
+  }
 })();
 
 (function instantPaint() {

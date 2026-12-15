@@ -714,7 +714,8 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .mp-heart { position: absolute; left: 0; top: 0; color: var(--pink); font-style: normal; line-height: 1; pointer-events: none; text-shadow: 0 2px 10px rgba(253,41,123,.55); }
 
 /* empty lists: what goes there, how, and a way to get going */
-.none.empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 56px 24px; }
+.none.empty { position: static; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 8px; padding: 56px 24px; }
+.none.empty.sm { padding: 28px 16px; } .none.empty.sm b { font-size: 15px; }
 .none.empty .em-ic { width: 56px; height: 56px; border-radius: 50%; background: var(--panel); display: grid; place-items: center; font-size: 24px; color: var(--text); margin-bottom: 4px; }
 .none.empty b { color: var(--text); font-size: 16px; }
 .none.empty span { font-size: 14px; line-height: 1.4; max-width: 270px; }
@@ -771,4 +772,78 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
   .tile:active, .mtile:active .mpost, .tile.holding, .mtile.holding .mpost, .chips button:active, .face:active, .person-pill:active, .bottom button:active .ic { transform: none; }
   .sk, .skl, .ptr.spin svg { animation: none; }
   .imgfade :is(.tile, .mpost, .sh-head, .sr, .face, .person-pill, .ps-head) img.in { animation: none; }
+}
+
+/* ---------- wave 4: the named effects, where each fits ---------- */
+/* touch ripple: a wave of the button's own text colour spreading from the touch (Material ink ripple) */
+.rpl { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; z-index: 0; }
+.rpl i { position: absolute; border-radius: 50%; background: currentColor; opacity: 0; pointer-events: none; }
+.rpl { opacity: .16; } /* the wave itself animates to full; the box keeps it soft */
+.rpl-host { position: relative; }
+.btn-red .rpl, .btn-light .rpl, .chips.mchips button.on .rpl { opacity: .22; }
+
+/* press states the first build missed */
+.card .info-btn, .sim-x, .u-x, .seg button, .kick { transition: transform .2s cubic-bezier(.3,1.5,.5,1), background-color .15s; }
+.card .info-btn:active, .sim-x:active, .u-x:active, .kick:active { transform: scale(.88); transition-duration: .1s; }
+.seg button:active { transform: scale(.95); transition-duration: .1s; }
+.toggle:active { background-color: rgba(255,255,255,.04); }
+
+/* keyboard focus ring (every Apple and Google app): only for keyboards, never on a tap */
+:where(button, a, select, [tabindex], input[type=checkbox], input[type=radio]):focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.input:focus { border-color: #6a6a78; }
+
+/* a button waiting on the network: its words give way to a small spinner, its size stays the same */
+.btn.busy, .mbtn.busy { color: transparent !important; position: relative; pointer-events: none; }
+.btn.busy::after, .mbtn.busy::after { content: ""; position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%;
+  border: 2px solid rgba(255,255,255,.3); border-top-color: #fff; animation: spin .7s linear infinite; }
+.btn.done { display: inline-flex; align-items: center; gap: 5px; color: #8ff0b4; }
+/* the tick draws itself */
+.tick-ok { flex: none; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px; }
+.tick-ok path { stroke-dasharray: 22; stroke-dashoffset: 22; animation: tick-draw .38s .05s cubic-bezier(.6,0,.3,1) forwards; }
+@keyframes tick-draw { to { stroke-dashoffset: 0; } }
+.toast .tick-ok { color: #12a150; margin-right: 6px; }
+
+/* skeleton poster in place of the spinner while a deck fills */
+.empty .sk-card { width: 96px; height: 144px; border-radius: 12px; flex: none; }
+
+/* blur-up: the tiny poster, blurred, until the big one has arrived */
+.card[style*="--lo"]::before { content: ""; position: absolute; inset: -14px; background: var(--lo) center / cover no-repeat; filter: blur(14px);
+  opacity: 0; transition: opacity .4s ease-out; pointer-events: none; }
+.card.lo::before { opacity: 1; transition: none; }
+
+/* sideways rows stop neatly on a poster or face instead of halfway (Netflix rows, App Store) */
+.morelike, .faces, .people-row, .u-row { scroll-snap-type: x proximity; scroll-padding-inline: 2px; }
+.morelike > *, .faces > *, .people-row > *, .u-row > * { scroll-snap-align: start; }
+
+/* frosted glass where the page scrolls under something (iOS, Spotify) */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .m-chips { background: rgba(14,14,16,.74); -webkit-backdrop-filter: blur(18px) saturate(1.6); backdrop-filter: blur(18px) saturate(1.6); }
+  .undo-pill { background: rgba(36,36,43,.72); -webkit-backdrop-filter: blur(12px) saturate(1.5); backdrop-filter: blur(12px) saturate(1.5); }
+  .ptr { background: rgba(36,36,43,.8); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+  .ptr.armed, .ptr.spin { background: var(--pink); }
+}
+
+/* lift: a held poster and a flying one sit higher, with a deeper shadow */
+.tile, .mtile .mpost { transition-property: transform, filter, box-shadow; }
+.tile.holding, .mtile.holding .mpost { box-shadow: 0 14px 30px rgba(0,0,0,.6); }
+.fly-ghost.lift { box-shadow: 0 18px 44px rgba(0,0,0,.55); }
+
+/* parallax: the details backdrop drifts slower than the text */
+.sh-bd, .pick-bd { will-change: transform; }
+
+/* hide on scroll: the top bar slides up out of the way on long lists, back on any scroll up */
+#main > header.top { transition: margin-top .26s cubic-bezier(.2,.8,.2,1), opacity .2s; }
+#main > header.top.off { margin-top: calc(-1 * var(--hh, 56px)); opacity: 0; pointer-events: none; }
+
+/* lists end with a little give on Android (iPhone has its own bounce) */
+.droid #tab-matches, .droid #tab-library, .droid #tab-room { overscroll-behavior-y: none; }
+
+/* a list item leaving fades from its spot */
+.leaving { pointer-events: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tick-ok path { animation: none; stroke-dashoffset: 0; }
+  #main > header.top { transition: none; }
+  .card .info-btn:active, .sim-x:active, .u-x:active, .kick:active, .seg button:active { transform: none; }
+  .card[style*="--lo"]::before { display: none; }
 }
