@@ -58,14 +58,17 @@ function parseJson(text: string) {
   if (m) return JSON.parse(m[0]);
   throw new Error("bad json");
 }
-async function ask(prompt: string): Promise<{ out: any; model: string }> {
-  const errors: string[] = [];
+// timeout: per model; budget: the whole call gives up after this long (Dec 15 2026: a cut once tried every model for 39 s)
+async function ask(prompt: string, { timeout = 9000, budget = 30000 } = {}): Promise<{ out: any; model: string }> {
+  const errors: string[] = [], until = Date.now() + budget;
   for (const m of await models()) {
     if ((cooldown.get(m) ?? 0) > Date.now()) continue;
+    const left = until - Date.now();
+    if (left < 2500) { errors.push("out of time"); break; }
     const gemma = m.startsWith("gemma");
     try {
       const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(9000),
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(Math.min(timeout, left)),
         body: JSON.stringify({ contents: [{ parts: [{ text: prompt + (gemma ? "\nReply with the JSON only." : "") }] }],
           generationConfig: { temperature: 0.8, ...(gemma ? {} : { responseMimeType: "application/json" }) } }),
       });
@@ -79,6 +82,7 @@ async function ask(prompt: string): Promise<{ out: any; model: string }> {
       return { out: parseJson(text), model: m };
     } catch (e) { errors.push(`${m}: ${(e as Error).message}`); cooldown.set(m, Date.now() + 20e3); }
   }
+  console.error("usher-pick no model:", errors.join(" | "));
   throw new Error("no model: " + errors.join(" | "));
 }
 
@@ -122,39 +126,62 @@ Deno.serve(async (req) => {
     // wall, step 1: the closest titles already in the app (by meaning), then the picker keeps the ones that really fit.
     // "specific" is false for a wish with nothing to go on ("anything good"): the app then fills the wall from their taste.
     if (b.wall === "near") {
-      // "agreed": titles everyone watching already said yes to (the room's matches in Movie Night, their Want/Maybe list alone)
-      const wish = notes.join(". "), agreedIds = list(b.agreed, 120);
+      // Dec 15 2026 (owner: "people who go through hardships and still try to do the right thing" got his own saved list back):
+      // 1) read the wish: what kind it is, and what to look for in film terms (a story wish is about plot and arc, not genre)
+      // 2) search by that text, not their raw words; their saved list is ranked the same way, so only saved titles that fit
+      //    get in (they come first only because they load at once); 3) judge each title by its plot summary
+      const wish = notes.join(". "), agreedIds = list(b.agreed, 400);
       const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-      let agreed: any[] = [], near: any[] = [];
-      const [ag, v] = await Promise.all([
-        agreedIds.length ? admin.from("titles").select("id,title,year,genres,keywords,original_language").in("id", agreedIds) : Promise.resolve({ data: [] }),
-        wish ? embedOne(`${kind} someone wants to watch: ${wish}`) : Promise.resolve(null),
-      ]);
-      agreed = (ag as any).data ?? [];
-      if (v) {
-        const { data, error } = await admin.rpc("label_candidates", { q: JSON.stringify(v), media, n: 80 });
-        if (error) console.error("label_candidates", error.message);
-        const have = new Set(agreed.map((r) => r.id));
-        near = (data ?? []).filter((r: any) => !have.has(r.id));
-      }
-      const rows = [...agreed, ...near], nA = agreed.length;
-      const line = (r: any, i: number) => `${i}. ${i < nA ? "[agreed] " : ""}${r.title} (${r.year ?? "?"}; ${(r.genres ?? []).slice(0, 3).join("/")}; ${r.original_language ?? "?"}${r.keywords?.length ? "; " + r.keywords.slice(0, 4).join(", ") : ""})`;
-      const np = `${b.group ? "A small group in India" : "A person in India"} wants ${kind} to watch. What they said (oldest first; "NOW" lines matter most):
+      const who = b.group ? "A small group in India" : "A person in India";
+      const up = `${who} told a film app what ${kind} they want to watch. What they said (oldest first; "NOW" lines matter most):
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing)"}
-${b.limits ? `Hard limits: ${String(b.limits).slice(0, 300)}\n` : ""}
-1) "specific": true if they gave anything to go on (a mood, genre, feel, reference like "like X", era, language, length, something to avoid); false if it's only "anything good", "surprise me", "help us pick" and the like.
+1) "specific": true if they gave anything to go on (a mood, genre, feel, a story or theme, a reference like "like X", era, language, length, something to avoid); false if it's only "anything good", "surprise me", "help us pick" and the like.
 2) "only_agreed": true only if they asked to choose from ${b.group ? "their matches (titles they all already said yes to)" : "their own list (titles they already want to watch)"}, like "${b.group ? "pick from our matches" : "something from my list"}".
-3) From these titles, which fit what they said? ("[agreed]" ones are ${b.group ? "their matches" : "on their own list"}.) Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it. If they gave nothing specific, return all the [agreed] ones.
+3) "kind": "story" when the wish is about what happens or what it's about (characters, situations, a theme, a lesson, what it leaves you with); "mood" for a feel or genre; "like" for "like <title>"; "other" otherwise.
+4) "look_for": 40 to 80 words describing the ${kind} that fit, in the words a film summary would use: situations, character arcs, themes, tone, the kind of ending. Keep every detail they gave. No titles.
+Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look_for": string}`;
+      let specific = !!wish, onlyAg = false, wkind = "other", lookFor = wish, degraded = false;
+      if (wish) {
+        try {
+          const r = await ask(up, { timeout: 7000, budget: 12000 });
+          specific = r.out?.specific !== false; onlyAg = r.out?.only_agreed === true;
+          wkind = ["story", "mood", "like", "other"].includes(r.out?.kind) ? r.out.kind : "other";
+          if (typeof r.out?.look_for === "string" && r.out.look_for.length > 10) lookFor = r.out.look_for.slice(0, 700);
+        } catch { degraded = true; }
+      }
+      if (!specific) return json({ specific: false, only_agreed: false, kind: wkind, ids: [], model: "read" });
+      const v = await embedOne(`${kind}: ${lookFor}`) ?? (lookFor !== wish ? await embedOne(`${kind} someone wants to watch: ${wish}`) : null);
+      if (!v) degraded = true;
+      const q = v ? JSON.stringify(v) : null;
+      const [ag, nr] = await Promise.all([
+        q && agreedIds.length ? admin.rpc("rank_ids_by_vector", { q, ids: agreedIds, n: onlyAg ? 80 : 40 })
+          : agreedIds.length ? admin.from("titles").select("id,title,year,genres,keywords,overview,original_language").in("id", agreedIds.slice(0, 40)) : Promise.resolve({ data: [] }),
+        q && !onlyAg ? admin.rpc("label_candidates", { q, media, n: 80 }) : Promise.resolve({ data: [] }),
+      ]);
+      if ((ag as any).error) console.error("rank_ids_by_vector", (ag as any).error.message);
+      if ((nr as any).error) console.error("label_candidates", (nr as any).error.message);
+      const agreed: any[] = (ag as any).data ?? [], have = new Set(agreed.map((r) => r.id));
+      const near: any[] = ((nr as any).data ?? []).filter((r: any) => !have.has(r.id)).slice(0, 70);
+      const rows = [...agreed, ...near], nA = agreed.length;
+      const story = wkind === "story";
+      const line = (r: any, i: number) => `${i}. ${r.title} (${r.year ?? "?"}; ${(r.genres ?? []).slice(0, 3).join("/")}; ${r.original_language ?? "?"}): ${String(r.overview ?? "").slice(0, story ? 220 : 140)}${r.keywords?.length ? ` [${r.keywords.slice(0, 5).join(", ")}]` : ""}`;
+      const np = `${who} wants ${kind} to watch. What they said (oldest first; "NOW" lines matter most):
+${notes.map((n) => "- " + n).join("\n")}
+In film terms they want: ${lookFor}
+${b.limits ? `Hard limits: ${String(b.limits).slice(0, 300)}\n` : ""}
+Which of these titles fit? Read each summary. ${story ? "Their wish is about the STORY: keep a title only if its story clearly fits (what the characters go through and what it leaves the viewer with). Same genre is not enough. When unsure, leave it out." : "Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it."}
 ${rows.map(line).join("\n") || "(no titles)"}
-Return JSON: {"specific": boolean, "only_agreed": boolean, "fits": [numbers, best fit first], "why": {"<number>": string (max 10 words) for the top 6 only}}`;
+Return JSON: {"fits": [numbers, best fit first], "why": {"<number>": string (max 10 words) for the top 6 only}}`;
       const out = (fits: number[], why: Record<string, string> = {}) => fits.map((i) => ({ id: rows[i].id, agreed: i < nA, why: why[String(i)] ? String(why[String(i)]).slice(0, 80) : undefined }));
+      const meta = { specific: true, only_agreed: onlyAg, kind: wkind, look_for: lookFor };
+      if (!rows.length) return json({ ...meta, ids: [], degraded: true, model: "none" });
       try {
-        const r = await ask(np);
+        const r = await ask(np, { timeout: 15000, budget: 30000 });
         const fits = [...new Set((Array.isArray(r.out?.fits) ? r.out.fits : []).map(Number))].filter((i) => rows[i as number]) as number[];
-        return json({ specific: r.out?.specific !== false, only_agreed: r.out?.only_agreed === true, ids: out(fits, r.out?.why ?? {}), model: r.model });
-      } catch {   // no model: every agreed title, then the nearest by meaning
-        const top = near[0]?.sim ?? 0;
-        return json({ specific: !!wish, only_agreed: false, ids: out(rows.map((_, i) => i).filter((i) => i < nA || rows[i].sim >= top - 0.08)), model: "embedding" });
+        return json({ ...meta, ids: out(fits, r.out?.why ?? {}), degraded, model: r.model });
+      } catch {   // no model: the nearest by meaning only (saved ones that are close too), and say it was rough
+        const top = Math.max(near[0]?.sim ?? 0, agreed[0]?.sim ?? 0);
+        return json({ ...meta, ids: out(rows.map((_, i) => i).filter((i) => (rows[i].sim ?? 0) >= top - (story ? 0.05 : 0.08))), degraded: true, model: "embedding" });
       }
     }
 
@@ -163,11 +190,11 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "fits": [numbers, bes
       const need = Math.max(1, Math.min(100, Number(b.need) || 40)), ask_n = Math.min(70, need + 10);
       const fp = `Name ${ask_n} ${kind} that fit what ${b.group ? "a small group in India" : "a person in India"} said they want:
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing specific)"}
-${b.limits ? `Hard limits (never break these): ${String(b.limits).slice(0, 300)}\n` : ""}Make them varied: different years, famous ones and lesser-known gems, different lengths. Match tone and feel, not just genre. Real titles only, with the original release year.
+${b.look_for ? `In film terms they want: ${String(b.look_for).slice(0, 700)}\n` : ""}${b.limits ? `Hard limits (never break these): ${String(b.limits).slice(0, 300)}\n` : ""}Make them varied: different years, famous ones and lesser-known gems, different lengths. ${b.kind === "story" ? "Their wish is about the STORY: name only titles whose story clearly fits (what the characters go through and what it leaves the viewer with), not just the same genre." : "Match tone and feel, not just genre."} Real titles only, with the original release year.
 Do NOT name any of these: ${avoid.join("; ") || "(none)"}
 Return JSON: {"picks": [{"title": string, "year": number}]}`;
       let named: any[] = [], model = "";
-      try { const r = await ask(fp); model = r.model; named = (Array.isArray(r.out) ? r.out : r.out?.picks ?? []).slice(0, ask_n); } catch (e) { console.error("fresh:", (e as Error).message); }
+      try { const r = await ask(fp, { timeout: 15000, budget: 30000 }); model = r.model; named = (Array.isArray(r.out) ? r.out : r.out?.picks ?? []).slice(0, ask_n); } catch (e) { console.error("fresh:", (e as Error).message); }
       const yk = media === "movie" ? "year" : "first_air_date_year";
       let hits: any[] = await pool(named, 10, async (p: any) => {
         try {
@@ -195,19 +222,47 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
       return json({ cands, model: model || "fallback" });
     }
 
+    // wall, step 3 (Dec 15 2026): questions about the stories on this wall, written for it, with every title's answers,
+    // so the phone can still cut the wall the moment one is tapped. The app asks mood, era, length, language and fame itself.
+    if (b.wall === "facets") {
+      const ts = (Array.isArray(b.titles) ? b.titles : []).slice(0, 100).map((t: any) => ({ id: String(t.id ?? ""), line: String(t.line ?? "").slice(0, 200) })).filter((t: any) => t.id);
+      if (ts.length < 8) return json({ questions: [] });
+      const qp = `${b.group ? "A small group in India is" : "A person in India is"} choosing ${kind} to watch. What they said:
+${notes.map((n) => "- " + n).join("\n") || "- (nothing)"}
+These are the titles on their screen:
+${ts.map((t: any, i: number) => `${i}. ${t.line}`).join("\n")}
+
+Write 2 or 3 short, friendly questions that help them choose among THESE titles by their stories: for example where the hardship comes from, a true story or made up, how it ends (uplifting or bittersweet), one person's fight or a group's, how heavy it gets. Not about genre, year, length, language or how famous: the app asks those already.
+Each question has 2 or 3 answers of at most 4 words, and the answers should split the titles roughly evenly. Then, for every title, give the index of the answer that fits it for each question (-1 if you can't tell).
+Return JSON: {"questions": [{"q": string, "answers": [string]}], "tags": [[one answer index per question] for title 0, for title 1, ...]}`;
+      try {
+        const r = await ask(qp, { timeout: 15000, budget: 22000 });
+        const qs = (Array.isArray(r.out?.questions) ? r.out.questions : []).slice(0, 3)
+          .map((q: any) => ({ question: String(q?.q ?? "").slice(0, 80), answers: list(q?.answers, 3).map((a) => a.slice(0, 30)) }))
+          .filter((q: any) => q.question && q.answers.length >= 2);
+        const tags: any[] = Array.isArray(r.out?.tags) ? r.out.tags : [];
+        const questions = qs.map((q: any, k: number) => {
+          const t: Record<string, number[]> = {};
+          ts.forEach((x: any, i: number) => { const v = Number(Array.isArray(tags[i]) ? tags[i][k] : NaN); if (Number.isInteger(v) && v >= 0 && v < q.answers.length) t[x.id] = [v]; });
+          return { ...q, tags: t };
+        }).filter((q: any) => Object.keys(q.tags).length >= ts.length * 0.5);   // a question the picker couldn't tag isn't worth asking
+        return json({ questions, model: r.model });
+      } catch (e) { return json({ questions: [], error: (e as Error).message }); }
+    }
+
     // the funnel (Dec 14 2026): the titles on their screen, numbered; say which still fit what they just said, best first
     if (Array.isArray(b.rank)) {
-      const rows = b.rank.slice(0, 120).map((r: any) => `${Number(r.i)}. ${String(r.line ?? "").slice(0, 160)}`);
+      const rows = b.rank.slice(0, 120).map((r: any) => `${Number(r.i)}. ${String(r.line ?? "").slice(0, 280)}`);
       const rp = `${b.group ? "A small group in India is" : "A person in India is"} narrowing down ${kind} to watch. These are the titles still on their screen:
 ${rows.join("\n")}
 
 What they've said (oldest first; "NOW" lines matter most):
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing yet)"}
 
-Which of the titles above fit what they said, especially the NOW lines? Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it.
+Which of the titles above fit what they said, especially the NOW lines? ${b.kind === "story" ? "Their wish is about the STORY: keep a title only if its story clearly fits, not just its genre; when unsure, leave it out." : "Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it."}
 Return JSON: {"fits": [numbers, best fit first], "why": {"<number>": string (max 10 words) for the top 4 only}}`;
       try {
-        const r = await ask(rp);
+        const r = await ask(rp, { timeout: 12000, budget: 20000 });
         const valid = new Set(b.rank.map((x: any) => Number(x.i)));
         const fits = (Array.isArray(r.out?.fits) ? r.out.fits : []).map(Number).filter((i: number) => valid.has(i));
         const why: Record<string, string> = {};

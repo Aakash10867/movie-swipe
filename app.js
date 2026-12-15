@@ -3324,7 +3324,7 @@ navigator.serviceWorker?.addEventListener("message", (e) => {
 // ---------- Usher: the voice assistant (live conversation code copied from Nishpaksh: usher/talk.js) ----------
 // =====================================================================================================================
 const U = { talk: null, mode: null, lines: [], shown: [], short: new Set(), votes: new Map(),
-  joiners: new Map(), proposal: null, beat: null, joinedHost: null, startedAt: 0 };
+  joiners: new Map(), proposal: null, beat: null, joinedHost: null, startedAt: 0, fillGen: 0 };
 const shortId = (id) => (id.startsWith("tv:") ? "t" : "m") + id.split(":")[1];
 const fromShort = (s) => { const m = String(s || "").trim().replace(/^\[|\]$/g, "").match(/^([mt])(\d+)$/i); return m ? `${m[1].toLowerCase() === "t" ? "tv" : "movie"}:${m[2]}` : null; };
 const uShow = (id) => ["u-start", "u-live", "u-join"].forEach((x) => $(x).classList.toggle("hidden", x !== id));
@@ -3541,7 +3541,10 @@ async function uUpdateBrief(a) {
   const media = U.brief.media;
   B.applyPatch(U.brief, p);
   saveBrief(); renderBrief();
-  if (U.wall === "filling") return { ok: true, next: "The wall is still filling; this is taken into account. Wait for the app message with the first question." };
+  if (U.wall === "filling") {   // more of the wish arrived mid-fill (Dec 15 2026): start again with all of it
+    if (a.note || a.fresh_start) { fillWall({ fresh: !!a.fresh_start }).then((r) => afterFill(r === true ? null : r)); }
+    return { ok: true, next: "The wall is filling again with everything they've said. Wait for the app message with the first question." };
+  }
   if (!U.fun || a.fresh_start) {   // their first words (or "something completely different"): fill the wall from them
     fillWall({ fresh: !!a.fresh_start }).then((r) => afterFill(r === true ? null : r));
     return { ok: true, next: "The app is filling the wall from what they said. Say one short line (like \"Pulling up everything that fits…\") and wait for the app message with the first question." };
@@ -3555,7 +3558,10 @@ async function uUpdateBrief(a) {
   if (a.note) {
     if (U.final) { U.final = null; U.fun.reopen(); U.fun.steps = U.fun.steps.filter((s) => s.kind === "reject"); }   // after the final picks a new wish widens again, then cuts
     U.fun.skipOpen();
-    await rankCut();
+    if (!(await rankCut())) {
+      const r = await funAfter();
+      return { ...r, warn: "The app couldn't narrow the wall by those words just now (the picker didn't answer). Tell them in a few words, then go on with the question on the card; they can say it again in a moment." };
+    }
   }
   if (U.final && p.reject_ids?.length) return await funFinish();
   return funAfter();
@@ -3596,15 +3602,15 @@ function wallRules(fresh) {
   return { ok, score };
 }
 // a wall built from the set: the funnel over it, the first question, the guests' copy
-function wallReady(set, score) {
+function wallReady(set, score, story = []) {
   for (const t of set) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
-  U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t) });
+  U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t), story });
   U.final = null; U.wallFrom = set.length; U.wall = "ready";
   U.fun.nextQuestion();
   paintWall(); renderQ(); nightWall(true);
 }
 // no particular wish ("anything good"): ~100 from the app picked by everyone's taste, as before
-async function startWall({ fresh = false, first = [] } = {}) {
+async function startWall({ fresh = false, first = [], gen = U.fillGen } = {}) {
   try {
     const { ok, score } = wallRules(fresh);
     const { data, error } = await sb.from("titles").select(WALL_COLS).eq("media_type", U.brief.media).not("poster_path", "is", null).limit(3000);
@@ -3614,15 +3620,22 @@ async function startWall({ fresh = false, first = [] } = {}) {
     if (cands.length + first.length < 12) throw new Error("too few titles");
     const rest = F.startSet(cands, (t) => sc.get(t.id) || 0, Math.max(0, F.START - first.length));
     if (!first.length) U.why = new Map();
+    if (gen !== U.fillGen) return { stale: true };
     if (!first.length) buildWall($("u-wall"), []);
-    await growWall(rest); const set = [...first, ...rest]; wallReady(set, sc);
+    await growWall(rest, gen); if (gen !== U.fillGen) return { stale: true };
+    const set = [...first, ...rest]; wallReady(set, sc);
     return true;
   } catch (e) { console.warn("wall:", e.message); U.fun = null; U.wall = null; $("u-wall").innerHTML = ""; $("u-count").textContent = ""; return false; }
 }
 // (owner, Dec 14 2026) the wall starts empty; what they first say fills it: the closest fits already in the app, then, if
 // that's under 100, fresh ones from outside it. They arrive one by one and the count goes up; then the questions cut it down.
+// Dec 15 2026 (owner): a wish about the story ("people who keep doing the right thing through hard times") works too: the
+// picker reads what kind of wish it is and what to look for, every title that truly fits goes on the wall (their saved ones
+// that fit first, only because they load at once; then the app's; then fresh ones from outside), and the questions are
+// written for the stories on this wall. A wish that grows while the wall fills starts the fill again with all of it.
 async function fillWall({ fresh = false } = {}) {
-  U.wall = "filling"; U.fun = null; U.final = null; U.why = new Map();
+  const gen = ++U.fillGen, stale = () => gen !== U.fillGen;
+  U.wall = "filling"; U.fun = null; U.final = null; U.why = new Map(); U.refill = false; U.wish = null;
   const grid = $("u-wall"); buildWall(grid, []); renderQ();
   try {
     const { ok, score } = wallRules(fresh);
@@ -3632,10 +3645,12 @@ async function fillWall({ fresh = false } = {}) {
       .filter((id) => id.startsWith(media + ":"));
     U.agreed = new Set(agreedIds);
     const base = { media_type: media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night" };
-    const near = await fn({ ...base, wall: "near", agreed: agreedIds.slice(0, 120) }, "usher-pick");
+    const near = await fn({ ...base, wall: "near", agreed: agreedIds.slice(0, 400) }, "usher-pick");
+    if (stale()) return { stale: true };
+    U.wish = near?.specific ? { kind: near.kind || "other", look_for: near.look_for || "" } : null;
     const rowsFor = async (ids) => {
       if (!ids.length) return [];
-      const { data } = await sb.from("titles").select(WALL_COLS).in("id", ids);
+      const { data } = await sb.from("titles").select(WALL_COLS + ",overview").in("id", ids);
       const byId = new Map((data || []).map((t) => [t.id, t]));
       return ids.map((id) => byId.get(id)).filter(ok);
     };
@@ -3645,32 +3660,52 @@ async function fillWall({ fresh = false } = {}) {
     let first = await rowsFor(near?.specific === false ? [...fitsAg, ...agreedIds.filter((id) => !fitsAg.includes(id))] : fitsAg);
     if (near?.only_agreed && !first.length) first = await rowsFor(agreedIds);
     first = first.slice(0, F.START);
+    if (stale()) return { stale: true };
     if (near?.only_agreed && first.length) {   // "pick from our matches": only those, however few
-      await growWall(first); wallReady(first, new Map(first.map((t, i) => [t.id, 1 - 0.5 * i / first.length + 0.4 * score(t)])));
+      await growWall(first, gen); if (stale()) return { stale: true };
+      const sc = new Map(first.map((t, i) => [t.id, 1 - 0.5 * i / first.length + 0.4 * score(t)]));
+      wallReady(first, sc, first.length > F.DONE_AT * 2 ? await storyQuestions(first, base) : []);
       return { from: first.length, only: true };
     }
-    if (near?.specific === false) { await growWall(first); return await startWall({ fresh, first }); }   // vague: agreed first, the rest from taste
+    if (near?.specific === false) { await growWall(first, gen); return await startWall({ fresh, first, gen }); }   // vague: agreed first, the rest from taste
     let set = [...first, ...(await rowsFor(fits.filter((id) => !U.agreed.has(id))))].slice(0, F.START);
+    if (stale()) return { stale: true };
     const nearN = set.length;
-    await growWall(set);
+    await growWall(set, gen); if (stale()) return { stale: true };
     if (set.length < F.START) {
       const have = new Set(set.map((t) => t.id)), seen = seenIds();
       const avoid = [...set, ...[...seen].map((id) => S.titles.get(id)).filter(Boolean)].map(nameYear).slice(0, 150);
-      const r = await fn({ ...base, wall: "fresh", need: F.START - set.length, avoid }, "usher-pick");
+      const r = await fn({ ...base, wall: "fresh", need: F.START - set.length, avoid, kind: U.wish?.kind, look_for: U.wish?.look_for }, "usher-pick");
+      if (stale()) return { stale: true };
       const more = (r?.cands || []).filter((t) => !have.has(t.id) && !seen.has(t.id) && ok(t)).slice(0, F.START - set.length);
       set = [...set, ...more];
-      await growWall(more);
+      await growWall(more, gen); if (stale()) return { stale: true };
     }
-    if (set.length < 12) { buildWall(grid, []); return await startWall({ fresh }); }   // too little fits: fall back to their taste
+    if (set.length < 12) { buildWall(grid, []); const w = await startWall({ fresh, gen }); return w === true ? { degraded: near?.specific ? "taste" : false } : w; }   // too little fits: their taste, and Usher says so
     const sc = new Map(set.map((t, i) => [t.id, (i < nearN ? 1 - 0.5 * i / nearN : 0.8 - 0.5 * (i - nearN) / (set.length - nearN)) + 0.4 * score(t) + (U.agreed.has(t.id) ? 0.3 : 0)]));
-    wallReady(set, sc);
-    return { from: set.length, inApp: nearN, agreed: first.length };
-  } catch (e) { console.warn("fill:", e.message); buildWall(grid, []); return await startWall({ fresh }); }
+    const story = await storyQuestions(set, base);
+    if (stale()) return { stale: true };
+    wallReady(set, sc, story);
+    return { from: set.length, inApp: nearN, agreed: first.length, degraded: near?.degraded ? "rough" : false };
+  } catch (e) {
+    console.warn("fill:", e.message); if (stale()) return { stale: true };
+    buildWall(grid, []); const w = await startWall({ fresh, gen }); return w === true ? { degraded: "taste" } : w;
+  }
+}
+// the questions about the stories on this wall (a few seconds; none if the picker can't, and the usual questions still work)
+async function storyQuestions(set, base) {
+  try {
+    $("u-count").innerHTML = `<b>${set.length}</b> found · reading the stories…`;
+    const titles = set.slice(0, F.START).map((t) => ({ id: t.id, line: `${t.title} (${t.year || "?"}): ${String(t.overview || "").slice(0, 170)}` }));
+    const r = await fn({ ...base, wall: "facets", titles }, "usher-pick");
+    return (r?.questions || []).map((q) => ({ question: q.question, answers: q.answers, tags: new Map(Object.entries(q.tags || {})) }));
+  } catch (e) { console.warn("story questions:", e.message); return []; }
 }
 // tiles join the wall one after another and the count goes up (instant with reduced motion)
-async function growWall(titles) {
+async function growWall(titles, gen = U.fillGen) {
   const grid = $("u-wall"), count = $("u-count");
   for (const t of titles) {
+    if (gen !== U.fillGen) return;   // a newer fill took over
     if (!S.titles.has(t.id)) S.titles.set(t.id, t);
     grid.insertAdjacentHTML("beforeend", wallEl(t.id));
     const el = grid.lastElementChild;
@@ -3719,23 +3754,35 @@ async function funFinish() {
     say: "These are the final picks on screen (the wall shrank to them). Talk about these only: a few words each on why it fits; the surprise was cut along the way but is worth a look, say so. Then ask which one." };
 }
 // a free-form wish: the picker reads what's left and says which fit (a few seconds); the wall shows it's thinking
+// (Dec 15 2026) the plot goes with each title, so a wish about the story can be judged; if the picker doesn't answer, one
+// shorter try, then false so Usher can say so instead of going quiet
 async function rankCut() {
-  const ids = U.fun.alive(); if (ids.length <= F.FLOOR) return;
-  const rows = ids.slice(0, 120).map((id, i) => { const t = S.titles.get(id) || U.fun.titles.get(id);
-    return { i, line: `${t.title} (${t.year || "?"}; ${(t.genres || []).slice(0, 3).join("/")}; ${LANGN[t.original_language] || t.original_language}${t.runtime && t.media_type === "movie" ? `; ${t.runtime} min` : ""})` }; });
+  const ids = U.fun.alive(); if (ids.length <= F.FLOOR) return true;
+  const rowsOf = (n, plot) => ids.slice(0, n).map((id, i) => { const t = S.titles.get(id) || U.fun.titles.get(id);
+    return { i, line: `${t.title} (${t.year || "?"}; ${(t.genres || []).slice(0, 3).join("/")}; ${LANGN[t.original_language] || t.original_language}${t.runtime && t.media_type === "movie" ? `; ${t.runtime} min` : ""})${plot && t.overview ? ": " + String(t.overview).slice(0, plot) : ""}` }; });
   $("u-wall").classList.add("busy");
+  const people = U.mode === "night" ? S.members.map((m) => `${m.name?.split(" ")[0] || "Someone"}${m.note ? `: "${m.note}"` : ""}`) : [];
   try {
-    const people = U.mode === "night" ? S.members.map((m) => `${m.name?.split(" ")[0] || "Someone"}${m.note ? `: "${m.note}"` : ""}`) : [];
-    const r = await fn({ media_type: U.brief.media, notes: B.notesForPicker(U.brief), rank: rows, group: U.mode === "night", people }, "usher-pick");
-    const fits = (r?.fits || []).map((i) => ids[i]).filter(Boolean);
-    for (const [k, v] of Object.entries(r?.why || {})) if (ids[k]) U.why.set(ids[k], v);
-    if (fits.length) U.fun.keep(fits);
-  } catch (e) { console.warn("rank:", e.message); }
-  finally { $("u-wall").classList.remove("busy"); }
+    for (const [n, plot] of [[100, 150], [60, 90]]) {
+      try {
+        const r = await fn({ media_type: U.brief.media, notes: B.notesForPicker(U.brief), rank: rowsOf(n, plot), kind: U.wish?.kind, group: U.mode === "night", people }, "usher-pick");
+        if (!r || r.error || !Array.isArray(r.fits)) throw new Error(r?.error || "no answer");
+        const fits = r.fits.map((i) => ids[i]).filter(Boolean);
+        for (const [k, v] of Object.entries(r.why || {})) if (ids[k]) U.why.set(ids[k], v);
+        if (fits.length) U.fun.keep(fits);
+        return true;
+      } catch (e) { console.warn("rank:", e.message); }
+    }
+    return false;
+  } finally { $("u-wall").classList.remove("busy"); }
 }
 // once the wall is full, Usher asks the first question
 function afterFill(r) {
-  if (!U.talk) return;
+  if (!U.talk || r?.stale) return;
+  if (r?.degraded) {
+    const q0 = U.fun?.open();
+    if (U.fun) return U.talk.nudge(`(App: the picker couldn't read their wish properly just now, so the wall of ${U.wallFrom} is ${r.degraded === "taste" ? "from their taste instead" : "only a rough match by meaning"}. Say that in a few words, offer to try their words again, and ask the question on the card${q0 ? `: "${q0.question}" Answers: ${q0.options.map((o) => o.label).join(" / ")}` : ""}.)`);
+  }
   const q = U.fun?.open();
   if (!U.fun) return U.talk.nudge("(App: the wall couldn't be filled just now. Say so in a few words and offer to just suggest a few: call recommend if they want that.)");
   const ag = U.mode === "night" ? "the room's matches" : "their own Want/Maybe list";

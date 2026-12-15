@@ -52,4 +52,16 @@ const k = new F.Funnel(ts, { score, limits: (t) => t.original_language === "en" 
 assert.equal(k.alive().length, 75);
 k.reject("movie:1"); assert.ok(!k.alive().includes("movie:1"));
 assert.equal(F.matchOption([{ label: "Make us laugh" }, { label: "Edge of the seat" }], "laugh"), "Make us laugh");
+
+// story questions (Dec 15 2026): asked first, cut by the picker's tags, untagged titles stay whatever is picked
+const tags = new Map(ts.slice(0, 90).map((t, i) => [t.id, [i % 2]]));   // 45 "True story", 45 "Fiction", 10 untagged
+const s = new F.Funnel(ts, { score, story: [{ question: "A true story or made up?", answers: ["True story", "Fiction"], tags }] });
+const sq = s.nextQuestion();
+assert.equal(sq.question, "A true story or made up?", "the story question goes first");
+s.answer("True story");
+assert.equal(s.alive().length, 55, "45 tagged true + 10 untagged");
+assert.ok(!s.alive().includes("movie:1"), "a fiction-only title is cut");
+assert.notEqual(s.nextQuestion()?.facet, "story0", "not asked twice");
+// a broken story question (one answer) is ignored
+assert.equal(new F.Funnel(ts, { story: [{ question: "x", answers: ["only"] }] }).nextQuestion().facet, "mood");
 console.log("usher funnel: all good");

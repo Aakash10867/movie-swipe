@@ -287,3 +287,6 @@ alter table public.match_queue enable row level security; -- service role only
 -- function writes. room_moods gains meaning / embedding / cut_lo / cut_hi / labelled_at (the category's fingerprint and the
 -- similarity band for new titles); room_deck.label_checked_at marks rows already matched. label_candidates(q, media, n):
 -- nearest catalogue titles to a category (service role only). Swipes never change labels. room_deck.mood_tag is legacy.
+
+-- rank_ids_by_vector(q text, ids text[], n int): the given titles (Usher's agreed list) ordered by closeness to a query
+-- vector (Usher's rewritten wish). Service role only; used by usher-pick wall:"near". See migration usher_rank_ids_by_vector.
