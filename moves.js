@@ -75,10 +75,23 @@ export function makeMoves(getMotion) {
     if (!el) return Promise.resolve();
     const end = to ?? el.scrollHeight;
     if (Math.abs(end - from) < 2) return Promise.resolve();
-    el.style.overflow = "hidden";
+    el.style.overflow = "hidden"; el.style.height = from + "px"; // clipped from this very frame, so nothing flashes
     return move(el, { height: [from, end] }, opt).finished.then(() => { el.style.height = ""; el.style.overflow = ""; });
   }
-  return { move, anim, grow };
+  // follow: while `box` grows or folds from h0 to h1 px, glide `scroller` from s0 to s1 in step with it (so the page and
+  // the list move as one; scrolling ahead of the growth would hit the page's end and stop short)
+  function follow(scroller, box, h0, h1, s0, s1, done) {
+    if (!scroller || !box || Math.abs(s1 - s0) < 2 || Math.abs(h1 - h0) < 2) return;
+    let live = true;
+    done.then(() => { live = false; scroller.scrollTop = s1; });
+    const tick = () => {
+      if (!live) return;
+      const p = Math.min(1, Math.max(0, (box.offsetHeight - h0) / (h1 - h0)));
+      scroller.scrollTop = s0 + (s1 - s0) * p; requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+  return { move, anim, grow, follow };
 }
 
 // the sheet's current slide (px down), from its live transform

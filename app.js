@@ -2341,13 +2341,13 @@ function renderMatches() {
   });
   const sum = $("m-sum"); sum.classList.toggle("hidden", mood === "any" || !pool.length);
   sum.innerHTML = `<b>${esc(moodLabel(mood))}</b><span> · ${shown} ${noun}${shown === 1 || S.media === "tv" ? "" : "s"}</span>`;
-  const seeAll = (key, n, lim) => n > lim ? `<button class="see" data-open="${key}">${S.mOpen.has(key) ? "Show less" : "See all"}<svg viewBox="0 0 8 12" width="7" height="11" aria-hidden="true"><path d="M1.5 1.5 6 6l-4.5 4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg></button>` : "";
+  const seeAll = (key, n, lim) => n > lim ? `<button class="see${S.mOpen.has(key) ? " open" : ""}" data-open="${key}">${S.mOpen.has(key) ? "Show less" : "See all"}<i class="see-ar"><svg viewBox="0 0 8 12" width="7" height="11" aria-hidden="true"><path d="M1.5 1.5 6 6l-4.5 4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg></i></button>` : "";
   let html = "";
   for (const c of SECS) {
     const list = pick(c.list); if (!list.length) continue;
     const vis = S.mOpen.has(c.key) ? list : list.slice(0, 4);
     html += `<section class="msec"><div class="msec-h"><b>${c.name}</b><span class="n">${list.length}</span>${seeAll(c.key, list.length, 4)}</div><div class="msec-s">${c.sub}</div>
-      <div class="mgrid">${vis.map((m) => mtile(m.t, { isNew: isNew.has(m.t.id) })).join("")}</div></section>`;
+      <div class="mgrid">${vis.map((m) => mtile(m.t, { isNew: isNew.has(m.t.id) })).join("")}</div>${S.mOpen.has(c.key) && list.length > 4 ? `<button class="mbtn sm see-end" data-open="${c.key}">Show less</button>` : ""}</section>`;
   }
   if (!html && pool.length) html = `<div class="m-empty">Nothing you agree on fits <b>${esc(moodLabel(mood))}</b> yet.<button class="mbtn sm" id="m-swipe-mood">Swipe ${moodKinds(mood).length > 1 ? "these moods" : "this mood"}</button></div>`;
   const rows = ROWS.map((r) => ({ ...r, list: pick(r.list) })).filter((r) => r.list.length);
@@ -2366,28 +2366,53 @@ function renderMatches() {
   renderReviews(); updateBadge();
 }
 // See all, the rows at the bottom and their Show all slide open and shut (moves.js "grow"): the box keeps its old height
-// for a moment and grows or shrinks to the new one, and the new posters rise in one after another, so the page
-// never jumps.
+// for a moment and grows or folds to the new one, the new posters rise in one after another, and the page glides with
+// it ("follow"), so the new posters come onto the screen even when the button sat at the bottom of it, and a list
+// folding shut brings its title back into view. The arrow by See all points down when shut and up when open.
 async function toggleOpen(k) {
-  const root = $("matches"), q = (sel) => root.querySelector(sel), key = CSS.escape(k.replace(/\+$/, ""));
-  const sec = () => q(`.see[data-open="${key}"]`)?.closest(".msec")?.querySelector(".mgrid");
+  const root = $("matches"), sc = $("tab-matches"), q = (sel) => root.querySelector(sel), key = CSS.escape(k.replace(/\+$/, ""));
+  const secEl = () => q(`.see[data-open="${key}"]`)?.closest(".msec");
+  const sec = () => secEl()?.querySelector(".mgrid");
   const row = () => q(`.mrow[data-open="${key}"]`);
   const body = () => { const b = row()?.nextElementSibling; return b?.classList.contains("mrow-body") ? b : null; };
   const opening = !S.mOpen.has(k), flip = () => { opening ? S.mOpen.add(k) : S.mOpen.delete(k); renderMatches(); };
   if (RM.matches) return flip();
-  const isRow = !!row() && !k.endsWith("+"), box = isRow ? body() : k.endsWith("+") ? body() : sec();
-  if (isRow && !opening) { // a row folding shut: fold first, then redraw without it
-    anim(row()?.querySelector(".chev"), { rotate: [90, 0] }, Mv.SPRING.close);
-    if (box) await Promise.all([MOVES.grow(box, box.offsetHeight, 0, Mv.SPRING.close), anim(box, { opacity: [1, 0] }, { duration: 0.15 })]);
+  const isRow = !!row() && !k.endsWith("+"), box = isRow || k.endsWith("+") ? body() : sec();
+  const head = () => (isRow || k.endsWith("+") ? row() : secEl()); // the title that should stay on screen
+  const top = () => sc.getBoundingClientRect().top + 8;
+  // folding shut: fold the open box to its new height first, then redraw (the redraw then lands with no jump)
+  if (!opening && box) {
+    const tiles = [...box.querySelectorAll(".mtile")], keep = isRow ? 0 : 4;
+    const h0 = box.offsetHeight, br = box.getBoundingClientRect().top;
+    const h1 = isRow || !tiles[keep - 1] ? 0 : Math.ceil(tiles[keep - 1].getBoundingClientRect().bottom - br);
+    const ht = head()?.getBoundingClientRect().top ?? top(), s0 = sc.scrollTop;
+    const s1 = ht < top() ? Math.max(0, s0 - (top() - ht)) : s0; // title above the screen: bring it back
+    if (isRow) anim(row()?.querySelector(".chev"), { rotate: [90, 0] }, Mv.SPRING.close);
+    else anim(secEl()?.querySelector(".see-ar"), { rotate: [-90, 90] }, Mv.SPRING.close);
+    const done = MOVES.grow(box, h0, h1, Mv.SPRING.close);
+    MOVES.follow(sc, box, h0, h1, s0, s1, done);
+    await Promise.all([done, anim(tiles.slice(keep), { opacity: [1, 0.25] }, { duration: 0.2 })]);
     return flip();
   }
-  if (!opening && box) await anim([...box.children].slice(4), { opacity: [1, 0] }, { duration: 0.1 }); // Show less: extras step back first
   const h0 = isRow ? 0 : box?.offsetHeight ?? 0, n0 = isRow ? 0 : box?.querySelectorAll(".mtile").length ?? 0;
   flip();
-  const now = isRow ? body() : k.endsWith("+") ? body() : sec(); if (!now) return;
+  const now = isRow || k.endsWith("+") ? body() : sec(); if (!now) return;
   if (isRow) anim(row()?.querySelector(".chev"), { rotate: [0, 90] }, Mv.SPRING.open);
-  MOVES.grow(now, h0);
-  if (opening) anim([...now.querySelectorAll(".mtile")].slice(n0, n0 + 12), { opacity: [0, 1], y: [14, 0] }, { ...Mv.SPRING.open, step: 0.035, startDelay: 0.05 });
+  else if (!k.endsWith("+")) anim(secEl()?.querySelector(".see-ar"), { rotate: [90, -90] }, Mv.SPRING.open);
+  // where things land once open (the layout is final already; only the clip moves)
+  const fresh = [...now.querySelectorAll(".mtile")].slice(n0), first = fresh[0];
+  const h1 = now.scrollHeight, s0 = sc.scrollTop, view = sc.getBoundingClientRect();
+  let s1 = s0;
+  if (first) {
+    const want = first.getBoundingClientRect().bottom + 28 - view.bottom;          // the first new row in full on screen
+    const room = (head()?.getBoundingClientRect().top ?? view.top) - (view.top + 8); // but never push the title off the top
+    s1 = s0 + Math.max(0, Math.min(want, room, h1 - h0));
+  }
+  const show = fresh.slice(0, 12);
+  for (const el of show) el.style.opacity = "0"; // hidden from the first frame; they rise in below
+  const done = MOVES.grow(now, h0, h1);
+  MOVES.follow(sc, now, h0, h1, s0, s1, done);
+  anim(show, { opacity: [0, 1], y: [18, 0] }, { ...Mv.SPRING.open, step: 0.045, startDelay: 0.06 });
 }
 function renderLibrary() {
   const f = { want: (s) => s.status === "want", maybe: (s) => s.status === "maybe", liked: (s) => s.status === "watched" && s.liked !== false, disliked: (s) => s.status === "watched" && s.liked === false, no: (s) => s.status === "no" }[S.lib];
