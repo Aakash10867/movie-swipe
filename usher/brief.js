@@ -6,11 +6,14 @@
 // and counting questions.
 //
 // The brief: the person's own words (newest count most; old ones fade out after 12 notes) + hard limits that stay until lifted.
+// (Dec 16 2026, owner: "after we reach a conclusion and I ask to keep trying, it forgets the core ask from the start and
+// builds up what I want again") the wish they started with is kept apart as the core ask: it never fades out with the
+// notes, it goes first to the picker every time, and only "something completely different" (fresh_start) replaces it.
 
 export const MAX_NOTES = 12;
 
 export function newBrief(media = "movie") {
-  return { media, notes: [], hard: { not_genres: [], langs: [], year_from: null, year_to: null, max_minutes: null },
+  return { media, ask: [], notes: [], hard: { not_genres: [], langs: [], year_from: null, year_to: null, max_minutes: null },
     rejected: [], shown: [], shortlist: [], turns: 0 };
 }
 const clampYear = (y) => (Number.isInteger(y) && y > 1900 && y < 2100 ? y : null);
@@ -18,10 +21,13 @@ const clampYear = (y) => (Number.isInteger(y) && y > 1900 && y < 2100 ? y : null
 /** Apply what the person just said. `p.note` is their wish in (nearly) their own words. */
 export function applyPatch(b, p = {}) {
   b.turns++;
-  if (p.fresh_start) { b.notes = []; b.shortlist = []; }
+  if (p.fresh_start) { b.notes = []; b.shortlist = []; b.ask = []; }
+  b.ask = b.ask || [];
   if (p.media === "film" || p.media === "series") { const m = p.media === "film" ? "movie" : "tv"; if (m !== b.media) { b.media = m; b.shortlist = []; } }
   const note = String(p.note || "").trim().slice(0, 300);
   if (note) { b.notes.push({ text: note, turn: b.turns }); if (b.notes.length > MAX_NOTES) b.notes.shift(); }
+  // p.core: these words are part of the wish they came with (said before the wall was ready, or a new start)
+  if (note && p.core && !b.ask.includes(note)) { b.ask.push(note); while (b.ask.length > 1 && b.ask.join(" ").length > 700) b.ask.splice(1, 1); }
   const h = b.hard;
   for (const g of p.never_genres || []) if (typeof g === "string" && !h.not_genres.includes(g)) h.not_genres.push(g);
   for (const g of p.allow_genres || []) h.not_genres = h.not_genres.filter((x) => x !== g);
@@ -43,15 +49,27 @@ export function limitsText(b) {
   if (h.max_minutes && b.media === "movie") lim.push(`shorter than ${h.max_minutes} minutes`);
   return lim.join("; ");
 }
+/** The wish they came with, in their words ("" if none yet). */
+export function askText(b) { return (b.ask || []).join(" ").trim(); }
 /** What the voice model hears back, so it knows what Usher is holding on to. */
 export function describe(b) {
-  const recent = b.notes.slice(-4).map((n) => n.text);
-  return [b.media === "tv" ? "series" : "films", limitsText(b) ? "limits: " + limitsText(b) : "", recent.length ? "they said: " + recent.join(" | ") : ""].filter(Boolean).join("; ");
+  const ask = new Set(b.ask || []), recent = b.notes.filter((n) => !ask.has(n.text)).slice(-4).map((n) => n.text);
+  return [b.media === "tv" ? "series" : "films", askText(b) ? "what they came for: " + askText(b) : "", limitsText(b) ? "limits: " + limitsText(b) : "", recent.length ? "since then: " + recent.join(" | ") : ""].filter(Boolean).join("; ");
 }
-/** The notes as the picker sees them: oldest first, the last few marked as what matters most now. */
+/** The notes as the picker sees them: the core ask first (it always holds), then the rest oldest first, the last few
+ *  marked as what matters most now (they narrow the core ask; they don't replace it). */
 export function notesForPicker(b) {
-  const n = b.notes.length;
-  return b.notes.map((x, i) => (i >= n - 3 ? "NOW: " : "earlier: ") + x.text);
+  const ask = new Set(b.ask || []), rest = b.notes.filter((x) => !ask.has(x.text)), n = rest.length;
+  const core = askText(b) ? [`CORE ASK (what they came for; it still holds, every NOW line is within it): ${askText(b)}`] : [];
+  return [...core, ...rest.map((x, i) => (i >= n - 3 ? "NOW: " : "earlier: ") + x.text)];
+}
+/** A genre they asked for in the core ask is never ruled out by a limit read from later words (they can still say so
+ *  themselves, but the picker's reading of an answer can't undo what they came for). */
+export function clashesWithAsk(b, genre) {
+  const a = askText(b).toLowerCase(), g = String(genre || "").toLowerCase();
+  if (!a || !g) return false;
+  const stem = g.split(/[\s&]+/).filter((w) => w.length > 3).map((w) => w.slice(0, 5));
+  return stem.some((w) => a.includes(w)) || (g.includes("science") && /sci-?fi/.test(a));
 }
 
 export function passesHard(b, c) {

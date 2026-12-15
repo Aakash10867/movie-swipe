@@ -3478,13 +3478,13 @@ function whereWeAre(renewed = false) {
     const now = r.found ? `They found it: ${r.found.title}. Ask nothing.` : g ? `On screen: the guess ${g.title} (${g.year ?? "?"}) [${shortId(g.id)}].` : r.memory.length ? "Questions are on screen; stay quiet." : `Invite them in one line to tell you what they remember about the ${lfKind()}.`;
     return `(App: ${renewed ? "the line was renewed in the background; the person didn't notice. Carry on smoothly, don't mention it" : "they tapped Continue with Usher"}. Don't greet. Lost & Found. What they remember: ${r.memory.join(" / ") || "nothing yet"}. ${now})`;
   }
-  const notes = (U.brief?.notes || []).slice(-6).map((x) => x.text).join("; ");
+  const notes = U.brief ? B.describe(U.brief) : "";
   const ans = U.fun ? U.fun.answers().slice(-8).join("; ") : "";
   let now;
   if (!U.fun) now = U.wall === "filling" ? "The wall is still filling; say one short line and wait for the app message." : "Ask what they're in the mood for.";
   else if (U.final) now = `Usher's picks are on screen: ${[...U.final.picks, U.final.surprise].filter(Boolean).map((id) => S.titles.get(id)?.title || U.fun.titles.get(id)?.title).filter(Boolean).join(", ")} (the last is the surprise). Ask which one, or if they'd like to keep going.`;
   else now = funNext();
-  return `(App: ${renewed ? "the line was renewed in the background; the person didn't notice. Carry on smoothly, don't mention it" : "they tapped Continue with Usher"}. Don't greet. Their wish: ${notes || "nothing yet"}.${ans ? ` Answered: ${ans}.` : ""} ${U.fun ? `${U.fun.alive().length} up front of ${U.fun.all().length} on the wall.` : ""} ${now})`;
+  return `(App: ${renewed ? "the line was renewed in the background; the person didn't notice. Carry on smoothly, don't mention it" : "they tapped Continue with Usher"}. Don't greet. Their wish (${notes || "nothing yet"}).${ans ? ` Answered: ${ans}.` : ""} ${U.fun ? `${U.fun.alive().length} up front of ${U.fun.all().length} on the wall.` : ""} ${now})`;
 }
 
 function usherEnded(reason, resetsAt) {
@@ -3652,7 +3652,14 @@ async function showPicks(picks) {
   return full.map(({ t, c }) => ({ ...briefT(t), why: c.why || "", ...(c.keep ? { kept: true } : {}), ...(c.wildcard ? { wildcard: true } : {}) }));
 }
 async function uUpdateBrief(a) {
-  const p = { ...a };
+  a = { ...a };
+  // (Dec 16 2026, owner: "after we reach a conclusion and I ask to keep trying, it forgets the core ask from the start")
+  // "keep going" / "keep trying" / "show me others" is never a new start: what they came for still holds. A fresh start
+  // needs a new wish in their words; without one it's the same as Keep going.
+  if (a.fresh_start && U.fun && (!String(a.note || "").trim() || (sayIntent(a.note) === "more" && String(a.note).trim().split(/\s+/).length <= 7))) delete a.fresh_start;
+  const q0 = U.fun?.open();
+  if (a.note && q0?.about && !a.fresh_start) a.note = aboutNote(q0, a.note);   // what's not right about the 3 they passed on
+  const p = { ...a, core: !U.fun || U.wall === "filling" || !!a.fresh_start };   // the wish they came with (see usher/brief.js)
   if (Array.isArray(a.reject_ids)) p.reject_ids = a.reject_ids.map(fromShort).filter(Boolean);
   const media = U.brief.media;
   B.applyPatch(U.brief, p);
@@ -3793,7 +3800,7 @@ async function fillWall({ fresh = false } = {}) {
     const agreedIds = (U.mode === "night" ? matchIds() : [...S.swipes.values()].filter((x) => x.status === "want" || x.status === "maybe").map((x) => x.title_id))
       .filter((id) => id.startsWith(media + ":"));
     U.agreed = new Set(agreedIds);
-    const kindW = media === "tv" ? "series" : "films", wishW = (U.brief.notes || []).slice(-3).map((x) => x.text).join(" ").slice(0, 220);
+    const kindW = media === "tv" ? "series" : "films", wishW = (B.askText?.(U.brief) || (U.brief.notes || []).slice(-3).map((x) => x.text).join(" ")).slice(0, 220);
     narrate(`What they asked for: "${wishW}". First, their ${agreedIds.length ? `${agreedIds.length} saved ${kindW} are` : `${kindW} in the app are`} being checked for ones that truly fit.`);
     const base = { media_type: media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night" };
     const near = await fn({ ...base, wall: "near", small: true, agreed: agreedIds.slice(0, 400) }, "usher-pick");
@@ -4158,6 +4165,9 @@ function pivotApply(q, label) {
 // (still on the wall, never picked or asked about), the open card is redone if it shows one, and when fewer than 3 are
 // left the app finds more that meet them before anything is offered. Mood and story stay with the picker, by meaning.
 function applyLimits(lim, fun) {
+  // (Dec 16 2026) a genre they came for is never ruled out by the picker's reading of a later answer ("no Comedy" turned
+  // up after Keep going when he'd asked for an absurd comedy); they can still rule it out themselves, by voice
+  if (Array.isArray(lim?.never_genres)) lim = { ...lim, never_genres: lim.never_genres.filter((g) => !B.clashesWithAsk?.(U.brief, g)) };
   const before = B.limitsText(U.brief);
   B.applyPatch(U.brief, lim);
   const now = B.limitsText(U.brief); if (now === before) return;
@@ -4437,7 +4447,7 @@ async function typeAnswer(text, { via = "typed", noted = false } = {}) {
   const q = U.fun.open();
   if (q?.offer) { const act = sayIntent(text); return tapAnswer(act === "good" ? "These look good" : "Keep going"); }
   logStep("answer", `${q ? q.question : "(their own words)"} → in their words: ${text}`, [], via);
-  if (!noted) { B.applyPatch(U.brief, { note: q && !q.open ? `${q.question} → ${text}` : text }); saveBrief(); renderBrief(); }
+  if (!noted) { B.applyPatch(U.brief, { note: q?.about ? aboutNote(q, text) : q && !q.open ? `${q.question} → ${text}` : text }); saveBrief(); renderBrief(); }
   U.flat = IDK.test(text) ? (U.flat || 0) + 1 : 0;
   U.fun.skipOpen(text);
   const step = q, fun = U.fun;
@@ -4494,7 +4504,7 @@ async function routeHeard() {
     if (sayIntent(text) !== "more") return;
     done("Keep going"); U.talk.active?.(); uHush();
     const r = await keepGoing(false);
-    if (!r?.error && U.talk) U.talk.nudge(`(App: they said keep going; the picks have gone and the questions are back on screen. Don't talk about the picks. ${QUIET_RULE})`);
+    if (!r?.error && U.talk) U.talk.nudge(`(App: they said keep going; the picks have gone and the questions are back on screen. What they came for still holds; it's not a new start. Don't talk about the picks. ${QUIET_RULE})`);
     return;
   }
   const q = U.fun.open(); if (!q || q.waiting) return;
@@ -4530,6 +4540,13 @@ const picksLine = (what, r) => `(App: ${what}. Usher's picks are on screen: ${r.
 // (Dec 16 2026, owner: "at the end it should ask on its own") Usher offers once to put the picks on their Want list
 const ASK_WANTS = (picks) => { const left = (picks || []).filter((p) => !["want", "watched"].includes(S.swipes.get(fromShort(p.id))?.status));
   return left.length ? `After that, ask once, in a few words, whether to add ${left.length > 1 ? "them" : "it"} to their Want list; if they say yes, call add_to_list with ids [${left.map((p) => p.id).join(", ")}] and list "want".` : ""; };
+// what they said after Keep going about the ones they passed on, kept with those titles (so the picker reads it as "not
+// these, for this reason", within what they came for, and not as a new wish)
+function aboutNote(q, text) {
+  const names = (q.about || []).map((id) => tOf(id)?.title).filter(Boolean);
+  const t = String(text || "").trim();
+  return names.length && !t.startsWith("Not quite right about") ? `Not quite right about ${names.join(", ")} (they wanted others that still fit what they came for): ${t}` : t;
+}
 // what they said to the top 3, in their own words: carry on ("more"), happy ("good") or neither
 function sayIntent(text) {
   const t = String(text || "").toLowerCase();
@@ -4543,7 +4560,7 @@ async function keepGoing(tap = true) {
   const was = snapFront(), saw = [...U.final.picks, U.final.surprise].filter(Boolean);
   U.final = null; U.fun.reopen(); U.fun.passOn(saw);
   const r = await funAfter(was);
-  if (tap && U.talk) uSayNow(`(App: they tapped Keep going; the wall is back. ${r.next})`);
+  if (tap && U.talk) uSayNow(`(App: they tapped Keep going; the wall is back. What they came for still holds (${B.askText?.(U.brief) || "their wish"}): it's not a new start. ${r.next})`);
   return r;
 }
 // (Dec 15-16 2026, owner: "how Claude asks me questions and gives me options and I can type as well"; then "the thinking
@@ -4775,8 +4792,9 @@ function posterAct(a, id, t) {
   busyWhile(rankBoost(() => U.fun === fun)).then(() => { if (U.fun !== fun || U.final) return; paintWall(); renderQ(); nightWall(); maybeAddMore(); });
 }
 function renderBrief() {
-  const n = U.brief?.notes || [], lim = U.brief ? B.limitsText(U.brief) : "";
-  $("u-brief").textContent = n.length || lim ? "🧭 " + [lim, ...n.slice(-3).map((x) => x.text)].filter(Boolean).join(" · ") : "";
+  // what they came for first (it holds through Keep going), then the limits, then the latest thing they said
+  const ask = U.brief && B.askText ? B.askText(U.brief) : "", n = (U.brief?.notes || []).filter((x) => !(U.brief.ask || []).includes(x.text)), lim = U.brief ? B.limitsText(U.brief) : "";
+  $("u-brief").textContent = ask || n.length || lim ? "🧭 " + [ask, lim, ...n.slice(ask ? -1 : -3).map((x) => x.text)].filter(Boolean).join(" · ") : "";
 }
 
 // --- drawing the wall (the host's and a guest's use the same code) ---

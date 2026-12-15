@@ -119,12 +119,12 @@ const GENRE_NAMES = {
 };
 function limitsAsk(media: string, now: unknown) {
   const y = new Date().getFullYear();
-  return `Also read the NOW lines for plain facts a title must meet, and put them in "limits" (only keys their words clearly set or lift; {} if none):
+  return `Also read the NOW lines (the CORE ASK too when there are no NOW lines) for plain facts a title must meet, and put them in "limits" (only keys their words clearly set or lift; {} if none):
 - "year_from" / "year_to": release years. "new", "newer", "recent", "latest", "too old", "nothing old" mean year_from ${y - 9}, unless they name a year or decade ("90s" = 1990 to 1999). "Old is fine" or "any year" lifts it: null.
 - "max_minutes": a length they state ("under 2 hours" = 120). Lifting it: null.
 - "only_languages": ISO 639-1 codes when they ask for a language ("Hindi" = ["hi"]; "no subtitles" = ["en","hi"]). Lifting it: [].
 - "never_genres": genres they rule out, using only these names: ${GENRE_NAMES[media === "tv" ? "tv" : "movie"]}. "allow_genres": ruled-out genres they take back.
-Mood, feel, tone, story and themes are never limits: leave those out. "Something new" means a recent release, not just one they haven't seen. Never write a key just to set it to null: null only when they lift that limit.
+Mood, feel, tone, story and themes are never limits: leave those out. Never rule out a genre the CORE ASK asks for (if they came for a comedy, Comedy is never a never_genre). "Something new" means a recent release, not just one they haven't seen. Never write a key just to set it to null: null only when they lift that limit.
 Limits in force now: ${String(now || "none").slice(0, 200)}.
 `;
 }
@@ -147,7 +147,8 @@ Deno.serve(async (req) => {
     const b = await req.json();
     const media: "movie" | "tv" = b.media_type === "tv" ? "tv" : "movie";
     const kind = media === "movie" ? "films" : "TV series";
-    const notes = list(b.notes, 12), shortlist = list(b.shortlist, 4), avoid = list(b.avoid, 150);
+    // (Dec 16 2026) the core ask comes first and may be longer than a note; up to 13 lines (the core ask + 12 notes)
+    const notes = (Array.isArray(b.notes) ? b.notes : []).map((x: unknown) => { const t = String(x); return t.slice(0, t.startsWith("CORE ASK") ? 820 : 200); }).filter(Boolean).slice(0, 14), shortlist = list(b.shortlist, 4), avoid = list(b.avoid, 150);
     const t = b.taste ?? {};
 
     // wall, step 1: the closest titles already in the app (by meaning), then the picker keeps the ones that really fit.
@@ -160,7 +161,7 @@ Deno.serve(async (req) => {
       const wish = notes.join(". "), agreedIds = list(b.agreed, 400);
       const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
       const who = b.group ? "A small group in India" : "A person in India";
-      const up = `${who} told a film app what ${kind} they want to watch. What they said (oldest first; "NOW" lines matter most):
+      const up = `${who} told a film app what ${kind} they want to watch. What they said (the CORE ASK first: what they came for, it always holds; then oldest first, and "NOW" lines matter most, always within the CORE ASK):
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing)"}
 1) "specific": true if they gave anything to go on (a mood, genre, feel, a story or theme, a reference like "like X", era, language, length, something to avoid); false if it's only "anything good", "surprise me", "help us pick" and the like.
 2) "only_agreed": true only if they asked to choose from ${b.group ? "their matches (titles they all already said yes to)" : "their own list (titles they already want to watch)"}, like "${b.group ? "pick from our matches" : "something from my list"}".
@@ -199,7 +200,7 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
       const rows = [...agreed, ...near], nA = agreed.length;
       const story = wkind === "story";
       const line = (r: any, i: number) => `${i}. ${r.title} (${r.year ?? "?"}; ${(r.genres ?? []).slice(0, 3).join("/")}; ${r.original_language ?? "?"}): ${String(r.overview ?? "").slice(0, small ? (story ? 160 : 100) : story ? 220 : 140)}${r.keywords?.length ? ` [${r.keywords.slice(0, 5).join(", ")}]` : ""}`;
-      const np = `${who} wants ${kind} to watch. What they said (oldest first; "NOW" lines matter most):
+      const np = `${who} wants ${kind} to watch. What they said (the CORE ASK first: what they came for, it always holds; then oldest first, and "NOW" lines matter most, always within the CORE ASK):
 ${notes.map((n) => "- " + n).join("\n")}
 In film terms they want: ${lookFor}
 ${b.limits ? `Hard limits: ${String(b.limits).slice(0, 300)}\n` : ""}
@@ -272,7 +273,7 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
       const taste = b.taste ?? {};
       const tasteLines = [taste.loved?.length ? `Loved: ${list(taste.loved, 12).join(", ")}` : "", taste.disliked?.length ? `Didn't like or ruled out: ${list(taste.disliked, 8).join(", ")}` : ""].filter(Boolean);
       const qp = `${b.group ? "A small group in India is" : "A person in India is"} choosing ${kind} to watch, and you help them narrow down by asking questions, like a friend who has seen everything.
-What they asked for (their own words):
+What they asked for (their own words; the CORE ASK is what they came for and every question must stay within it):
 ${notes.map((x) => "- " + x).join("\n") || "- (nothing particular)"}
 ${lookFor ? `What that means in film terms: ${lookFor}\n` : ""}${tasteLines.length ? `Their taste (from their swipes):\n${tasteLines.map((x) => "- " + x).join("\n")}\n` : ""}${answered.length ? `Already asked and answered (don't ask these again, build on them):\n${answered.map((x) => "- " + x).join("\n")}\n` : ""}
 The titles ${next ? "still left" : "on their screen"}:
@@ -351,10 +352,10 @@ Return JSON: {"questions": [{"q": string, "answers": [string]}], "tags": [[one a
       const rp = `${b.group ? "A small group in India is" : "A person in India is"} narrowing down ${kind} to watch. These are the titles still on their screen:
 ${rows.join("\n")}
 
-What they've said (oldest first; "NOW" lines matter most):
+What they've said (the CORE ASK first: what they came for, it always holds; then oldest first, and "NOW" lines matter most, always within the CORE ASK):
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing yet)"}
 
-Which of the titles above fit what they said, especially the NOW lines? ${b.kind === "story" ? "Their wish is about the STORY: keep a title only if its story clearly fits, not just its genre; when unsure, leave it out." : "Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it."}
+Which of the titles above fit what they said, especially the NOW lines? A title that doesn't fit the CORE ASK (what they came for) doesn't fit, whatever the NOW lines say. ${b.kind === "story" ? "Their wish is about the STORY: keep a title only if its story clearly fits, not just its genre; when unsure, leave it out." : "Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it."}
 ${b.soft ? `Also list in "against" only the titles that clearly go AGAINST what they said (not ones you're unsure about): they move back, nothing is removed.\n` : ""}${b.read_limits ? limitsAsk(media, b.limits_now) : ""}Return JSON: {"fits": [numbers, best fit first], ${b.soft ? `"against": [numbers], ` : ""}${b.read_limits ? `"limits": {only the keys their words set or lift}, ` : ""}"why": {"<number>": string (max 10 words) for the top 4 only}}`;
       try {
         const r = await ask(rp, { timeout: 18000, budget: 30000 });
@@ -369,7 +370,7 @@ ${b.soft ? `Also list in "against" only the titles that clearly go AGAINST what 
 
     const prompt = `You pick ${kind} for ${b.group ? "a small group in India watching together" : "a person in India"}. Suggest what they asked for in THIS conversation.
 
-What they've said in this conversation (oldest first; "NOW" lines matter most, earlier lines still count unless the NOW lines change them):
+What they've said in this conversation (the CORE ASK first: what they came for, it always holds; then oldest first, and "NOW" lines matter most, earlier lines still count unless the NOW lines change them):
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing specific yet: suggest well-loved, varied picks that suit their taste)"}
 ${b.limits ? `\nHard limits (never break these): ${String(b.limits).slice(0, 300)}` : ""}
 ${list(b.people, 4).length ? `\nWho is watching and their standing preferences (soft):\n${list(b.people, 4).map((p) => "- " + p).join("\n")}` : ""}
