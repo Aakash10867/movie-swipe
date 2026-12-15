@@ -3555,7 +3555,7 @@ const briefT = (t) => ({ id: shortId(t.id), title: t.title, year: t.year, stream
 async function usherCall(name, a) {
   try {
     if (["update_brief", "answer"].includes(name) && routedJustNow(a.note || a.option)) return { ok: true, next: "The app has already put what they said on the card. Say \"Got it\" at most, or nothing." };
-    if (["update_brief", "answer", "add_to_list", "recommend"].includes(name)) U.voiceActAt = Date.now();
+    if (["update_brief", "answer", "add_to_list", "move_in_library", "recommend"].includes(name)) U.voiceActAt = Date.now();
     if (name === "update_brief") return await uUpdateBrief(a);
     if (name === "answer") return await funAnswer(a.option, "voice");
     if (name === "recommend") return U.wall === "filling" ? { error: "The wall is still filling. Wait for the app message." } : U.fun ? (U.final ? { ok: true, final: true, note: "Usher's picks are already on screen and stay as they are." } : await funFinish(U.fun.open()?.offer ? offerPicks(U.fun.open()) : null)) : await uRecommend(a);
@@ -3590,6 +3590,8 @@ async function usherCall(name, a) {
       return saved.length ? { ok: true, saved, list: LIB[kind][2], ...(failed ? { not_saved: failed, say: `Say plainly that ${failed} couldn't be saved.` } : {}), say_after: "Say it's done in a few words." }
         : { error: "Nothing was saved. Say so plainly; they can tap the poster and pick the list instead." };
     }
+    if (name === "find_in_library") return libFind(a);
+    if (name === "move_in_library") return await libMove(a);
     if (name === "create_category") {
       const label = String(a.label || "").trim().slice(0, 40); if (!label) return { error: "Empty label." };
       const doIt = async () => { const c = await createCategory(label, false); if (c) toastUndo(`New category: ${label}`, () => deleteCategory(c.id)); return c; };
@@ -4606,6 +4608,84 @@ async function libMark(id, kind, via = "tap", { quiet = false } = {}) {
   });
   if (via !== "voice") U.talk?.nudge(`(App: they put ${t.title} [${shortId(t.id)}] on ${label} in their library themselves; it's saved${kind === "liked" || kind === "disliked" ? " and it moved back on the wall" : ""}. Don't reply to this, or say "Got it" at most, and never ask about it.)`);
   return { ok: true, title: t.title, list: label };
+}
+// (Dec 16 2026, owner: "it can put them in, but it needs to have the ability to take them out too… back to swipe, not
+// interested, whatever") Usher can look in their own library and move any title in it: to another list, or out of it
+// altogether so it comes back in the swipe deck. Only their own swipes; nobody else's lists change.
+const LIB_NAME = { want: "Want", maybe: "Maybe", liked: "Seen, liked", disliked: "Seen, didn't like", seen: "Seen", no: "Not interested" };
+const listOf = (s) => !s ? null : s.status === "watched" ? (s.liked === true ? "liked" : s.liked === false ? "disliked" : "seen") : LIB_NAME[s.status] ? s.status : null;
+const LIST_ARG = { want: "want", maybe: "maybe", watched_liked: "liked", watched_disliked: "disliked", watched: "seen", not_interested: "no" };
+function libRows() { return [...S.swipes.values()].filter((x) => x.titles?.id && listOf(x)); }
+function libByName(name) {   // their own library first: the exact title, then one whose title holds all the words said
+  const k = norm(name).join(" "); if (!k) return [];
+  const rows = libRows(), raw = String(name).trim().toLowerCase(), same = rows.filter((x) => String(x.titles.title).trim().toLowerCase() === raw);
+  if (same.length) return same;
+  const exact = rows.filter((x) => norm(x.titles.title).join(" ") === k);
+  if (exact.length) return exact;
+  const w = norm(name); return rows.filter((x) => { const tw = new Set(norm(x.titles.title)); return w.every((y) => tw.has(y)); });
+}
+const libLine = (x) => ({ id: shortId(x.titles.id), title: x.titles.title, year: x.titles.year || null, type: x.titles.media_type === "tv" ? "series" : "film", genres: (x.titles.genres || []).slice(0, 3), list: LIB_NAME[listOf(x)] });
+function libFind(a = {}) {
+  const rows = libRows(), counts = {};
+  for (const x of rows) { const l = LIB_NAME[listOf(x)]; counts[l] = (counts[l] || 0) + 1; }
+  if ((a.names || []).length) {
+    const found = [], missing = [];
+    for (const n of a.names.slice(0, 12)) { const m = libByName(n); if (m.length) found.push(...m.slice(0, 3).map(libLine)); else missing.push(n); }
+    return { found, ...(missing.length ? { not_in_library: missing } : {}), counts };
+  }
+  const want = a.list && a.list !== "any" ? LIST_ARG[a.list] : null;
+  const pick = rows.filter((x) => !want || listOf(x) === want || (want === "seen" && x.status === "watched"))
+    .filter((x) => !a.type || (a.type === "series") === (x.titles.media_type === "tv"))
+    .sort((p, q) => String(q.updated_at || "").localeCompare(String(p.updated_at || "")));
+  return { titles: pick.slice(0, 60).map(libLine), total: pick.length, ...(pick.length > 60 ? { note: `Only the 60 most recent of ${pick.length} are listed.` } : {}), counts };
+}
+async function libMove(a = {}) {
+  const to = a.to === "back_to_swipe" ? "del" : LIST_ARG[a.to];
+  if (!to || to === "seen") return { error: "Unknown list." };
+  const ids = [...new Set([...(a.ids || [])].map(fromShort).filter(Boolean))], unclear = [];
+  for (const n of (a.names || []).slice(0, 12)) {
+    const m = libByName(n);
+    if (m.length === 1) ids.push(m[0].titles.id);
+    else if (m.length > 1) unclear.push({ said: n, could_be: m.slice(0, 4).map(libLine) });
+    else if (to !== "del") { const t = await findByName({ title: n }).catch(() => null); if (t) ids.push(t.id); else unclear.push({ said: n, could_be: [] }); }
+    else unclear.push({ said: n, could_be: [] });
+  }
+  const list = [...new Set(ids)].slice(0, 12);
+  if (!list.length) return { error: unclear.length ? "Not sure which titles they mean." : "No titles came with it.", ...(unclear.length ? { unclear, say: "Ask which one they mean (say the year)." } : {}) };
+  if (list.length > 5 && !a.confirmed) {
+    const names = list.map((id) => S.swipes.get(id)?.titles?.title || S.titles.get(id)?.title).filter(Boolean);
+    return { confirm_first: true, titles: names, say: `Read these back in a few words and ask if you should move all ${names.length} to ${to === "del" ? "the swipe deck" : LIB_NAME[to]}. Only after they say yes, call move_in_library again with the same ids and confirmed: true.` };
+  }
+  const done = [], undo = [];
+  for (const id of list) {
+    const prev = S.swipes.get(id) ? { ...S.swipes.get(id) } : null, local = S.localSwipes.get(id), prevMark = U.libMarks?.get(id);
+    const t = prev?.titles || (await ensureTitle(id)); if (!t || t.fresh) continue;
+    if (to === "del") {
+      if (!prev) continue;   // not in their library: nothing to take out
+      await revertSwipe({ t, prev: null, status: prev.status });
+      U.libMarks?.delete(id); showLibMark(id);
+      logStep("library", `${t.title} → back to swipe`, [], "voice");
+    } else {
+      const r = await libMark(id, to, "voice", { quiet: true }); if (!r.ok) continue;
+    }
+    done.push(t.title); undo.push({ t, prev, local, prevMark });
+  }
+  if (to === "del" && done.length) { await loadDeck(); flip($("library"), renderLibrary); flip($("tab-matches"), renderMatches); }
+  if (done.length) {
+    const where = to === "del" ? "back to swipe" : LIB_NAME[to];
+    toastUndo(done.length === 1 ? `${done[0]} → ${where}` : `${done.length} moved → ${where}`, async () => {
+      for (const u of undo) {
+        if (u.prev) { const { titles, ...row } = u.prev; await revertSwipe({ t: u.t, prev: { ...row, titles: u.t }, local: u.local, status: u.prev.status }); }
+        else await revertSwipe({ t: u.t, prev: null, status: "no" });
+        if (u.prevMark) (U.libMarks ||= new Map()).set(u.t.id, u.prevMark); else U.libMarks?.delete(u.t.id);
+        showLibMark(u.t.id);
+      }
+      await loadDeck(); flip($("library"), renderLibrary); flip($("tab-matches"), renderMatches);
+      U.talk?.nudge(`(App: they undid that move on screen; ${done.join(", ")} went back where they were. Say nothing about it.)`);
+    });
+  }
+  return done.length ? { ok: true, moved: done, to: to === "del" ? "back to the swipe deck" : LIB_NAME[to], ...(done.length < list.length ? { not_moved: list.length - done.length } : {}), ...(unclear.length ? { unclear } : {}), say_after: "Say it's done in a few words." }
+    : { error: "Nothing was moved. Say so plainly.", ...(unclear.length ? { unclear } : {}) };
 }
 function showLibMark(id) {
   for (const el of document.querySelectorAll(`.wt[data-id="${CSS.escape(id)}"] .wt-lib`)) {

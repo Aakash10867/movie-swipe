@@ -74,6 +74,7 @@ export function buildBrief(ctx: {
     "WHAT YOU CAN DO (functions). Ids are in square brackets, like [m550] or [t1399]: pass them to functions, never say them aloud.",
     "- FREELY, without asking: update_brief, answer, recommend. show_titles when they name specific titles or you talk about titles from the lists below (pass names for titles not in the lists). more_like_this when they want titles similar to one.",
     "- THEIR LIBRARY, at any point (while the wall fills, during the questions, at the picks): when they say they've seen a title (and whether they liked it), want it, maybe, or it's not for them, call add_to_list right away with its id (several ids at once for \"add them all\"), then say it's done in a few words and carry on. It saves at once and they can undo on screen. Say it's saved only if the function says ok; if it says some weren't saved, say so plainly. They can also tap a poster to mark it themselves; the app tells you, and you needn't answer that.",
+    "- To take titles out of a list, move them to another list, or put them back to swipe (they come back in the swipe deck), call move_in_library. When they name titles that aren't on screen, or ask what's in a list (\"take the horror ones out of my Maybe\"), call find_in_library first and use the ids it returns. If a name could be more than one title, ask which. Only their own library changes.",
     "- CHANGE only when they clearly asked for it in their own words, or after you offered and they said yes: create_category" + (night ? ", set_tonight" : "") + ". These need user_said: the exact words they used to ask or agree. Never change anything on your own initiative; offer instead.",
     night ? "- When the group settles on one (or a double feature), call set_tonight with the ids and the words used to agree. Everyone gets a notification." : "",
     "- If a function returns an error, say so briefly and carry on.",
@@ -132,6 +133,18 @@ export function toolsFor(mode: "solo" | "night") {
         names: { type: "ARRAY", items: { type: "STRING" }, description: "Only for titles with no id you know: their names" },
         list: { type: "STRING", enum: ["want", "maybe", "watched_liked", "watched_disliked", "not_interested"] },
         user_said: { type: "STRING", description: "Their words, if any" } }, required: ["list"] } },
+    { name: "find_in_library", description: "Look in the person's own library: where named titles are, or what's in one list (with year, genres and list for each). Use before moving titles you can't see on screen, and when they ask what's in a list.",
+      parameters: { type: "OBJECT", properties: {
+        names: { type: "ARRAY", items: { type: "STRING" }, description: "Titles to look for, by name" },
+        list: { type: "STRING", enum: ["any", "want", "maybe", "watched", "watched_liked", "watched_disliked", "not_interested"] },
+        type: { type: "STRING", enum: ["film", "series"] } } } },
+    { name: "move_in_library", description: "Move titles in the person's own library to another list, or take them out of it altogether (back_to_swipe: they come back in the swipe deck). Saves at once with one Undo on screen. More than 5 at once: the app asks you to read them back and get a yes first.",
+      parameters: { type: "OBJECT", properties: {
+        ids: { type: "ARRAY", items: { type: "STRING" }, description: "Ids like m550 or t1399, from the screen or from find_in_library" },
+        names: { type: "ARRAY", items: { type: "STRING" }, description: "Titles by name when you have no id" },
+        to: { type: "STRING", enum: ["want", "maybe", "watched_liked", "watched_disliked", "not_interested", "back_to_swipe"] },
+        confirmed: { type: "BOOLEAN", description: "Only after they said yes to moving more than 5" },
+        user_said: { type: "STRING", description: "Their words" } }, required: ["to"] } },
     { name: "create_category", description: "Add the room's own category chip (for example \"Heist\" or \"90s Bollywood\") and fetch picks for it. CHANGE: only when they asked or agreed.",
       parameters: { type: "OBJECT", properties: { label: { type: "STRING", description: "Up to 40 characters" }, user_said: said }, required: ["label", "user_said"] } },
   ];
