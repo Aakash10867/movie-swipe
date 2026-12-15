@@ -50,7 +50,7 @@ export const WRAP_UP_SECONDS = 20;       // before the longest conversation ends
 export const STILL_WAIT_SECONDS = 25;    // after the quiet spell, the guide asks "Still there?"; it ends only if nothing comes this long after
 const MAX_RENEWS = 5;                    // a talk quietly reconnects (same session, new token) up to this many times: about 48 minutes in all
 const RENEW_BEFORE_S = 30;               // this long before the token's limit, at a quiet moment
-const SAY_CHECK_MS = 3500;               // a line the app must have said out loud: not heard within this long, it is sent again (once)
+const SAY_CHECK_MS = 6000;               // a line the app must have said out loud: not heard within this long, it is sent again (once)
 const TEXT_MAX = 1500;                   // the longest message the app sends the guide (it was 300 and cut the question off the end)
 
 // -- audio conversion (pure) ----------------------------------------------------------------------------------
@@ -324,6 +324,7 @@ export function createTalk(opts) {
   let openPending = 0, curVoice = null, curLang = "en", lastFiller = 0;   // articles being fetched for the guide, the voice and language of this conversation, the filler played last
   const opened = new Map();      // story id -> the article's answer (a promise); an article is fetched once per conversation
   let runId = 0;                 // each start() is a run; stop() during connecting must stop THAT run from carrying on
+  let inTurn = false, lastOutAt = 0;   // (Dec 15 2026) the guide is mid-reply: nothing from the app is sent until it finishes, so it is never cut off
   let busy = 0, stillAsked = false, stillAt = 0, lastUserAt = 0, lastAudioAt = 0, renews = 0, renewing = false, sayId = 0, liveStyle = null;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const sendText = (t) => { if (ws && ws.readyState === 1 && ready && !ending && t) ws.send(JSON.stringify({ realtimeInput: { text: String(t).slice(0, TEXT_MAX) } })); };
@@ -339,7 +340,7 @@ export function createTalk(opts) {
   // playback: each chunk of the guide's voice is queued right after the one before
   function playPcm(int16) {
     if (!ctx || ending) return;
-    touch(); lastAudioAt = Date.now();
+    touch(); lastAudioAt = lastOutAt = Date.now(); inTurn = true;
     if (askEnd || turnCompleteSeen) {
       turnStart = 0; turnTotal = 0; turnOffset = 0; turnClockActive = false; turnCompleteSeen = false;
     }
@@ -603,14 +604,14 @@ export function createTalk(opts) {
           ready = true; o.onMetric?.({ socketReadyMs: Date.now() - t0 }); readyWake?.(); maybeOpenMic();
         },
         audio: (x) => { if (mine()) playPcm(x); },
-        interrupted: () => { if (mine()) interrupt(); },
+        interrupted: () => { if (mine()) { inTurn = false; interrupt(); } },
         toolReplied: () => { toolReplyAt = Date.now(); },
-        turnComplete: () => { if (!mine()) return; touch(); turnCompleteSeen = true; if (askEnd) silentAt = Date.now(); introWake?.(); if (state === "thinking" && !playing.size) set("listening"); o.onTurnComplete(); },
-        tool: () => { if (askEnd && !firstTool) firstTool = Date.now(); toolCount++; },
+        turnComplete: () => { if (!mine()) return; touch(); inTurn = false; turnCompleteSeen = true; if (askEnd) silentAt = Date.now(); introWake?.(); if (state === "thinking" && !playing.size) set("listening"); o.onTurnComplete(); },
+        tool: () => { inTurn = true; lastOutAt = Date.now(); if (askEnd && !firstTool) firstTool = Date.now(); toolCount++; },
         highlight: (id) => { touch(); o.onHighlight(id); },
         open: openArticle,
         call: o.onCall,       // Movie Swipe
-        transcript: (lines, meta) => { if (!mine()) return; touch(); o.onTranscript(lines, meta); },
+        transcript: (lines, meta) => { if (!mine()) return; touch(); lastOutAt = Date.now(); o.onTranscript(lines, meta); },
         goAway: () => { if (mine()) renewOrEnd("goaway"); },
       },
     });
@@ -677,6 +678,22 @@ export function createTalk(opts) {
   // a line the guide must say out loud (a question on the card). Sent once the guide has finished what it is saying; if
   // nothing is heard within SAY_CHECK_MS (and the person hasn't spoken), it is sent again, once. The quiet clock is held
   // until the line is heard, so a question being asked never counts as silence.
+  // (Dec 15 2026, owner: "it would ask a question, then it got cut in the middle and it asked a completely different one")
+  // anything from the app waits until the guide has finished its reply (its turn is complete and its voice has played
+  // out) and the person isn't talking, so a new message never cuts the guide off mid-sentence.
+  const free = () => ready && !renewing && !playing.size && Date.now() - lastAudioAt > 400 && Date.now() - lastUserAt > 1200
+    && (!inTurn || Date.now() - lastOutAt > 15000);   // a reply that went quiet 15 s ago without saying it ended counts as ended
+  async function whenFree(maxMs) {
+    const until = Date.now() + maxMs;
+    while (!ending && Date.now() < until && !free()) await wait(200);
+  }
+  function queueText(text) {
+    if (ending || !text) return;
+    (async () => { await whenFree(20000); if (!ending) { sendText(text); inTurn = true; lastOutAt = Date.now(); } })();
+  }
+  // a line the app needs said out loud (the next question, the picks): the quiet clock is held while it waits its turn
+  // and until the guide is heard. A newer line replaces one still waiting (it carries the newest state). Not heard
+  // within SAY_CHECK_MS (the guide said nothing at all and the person didn't speak): sent again, once.
   function say(text) {
     if (ending || !text) return;
     const id = ++sayId;
@@ -685,13 +702,12 @@ export function createTalk(opts) {
     const release = () => { if (!released) { released = true; busy = Math.max(0, busy - 1); touch(); } };
     (async () => {
       try {
-        const until = Date.now() + 8000;
-        while (!ending && Date.now() < until && (playing.size || renewing || !ready)) await wait(250);
-        if (ending) return;
+        await whenFree(30000);
+        if (ending || id !== sayId) return;   // a newer line took its place
         const at = Date.now();
-        sendText(text);
+        sendText(text); inTurn = true; lastOutAt = at;
         await wait(SAY_CHECK_MS);
-        if (!ending && id === sayId && lastAudioAt < at && lastUserAt < at && !playing.size) {
+        if (!ending && id === sayId && lastOutAt <= at && lastUserAt < at && !playing.size) {
           o.onMetric?.({ resaid: true });
           sendText(`(App: you haven't said this yet. Say it out loud now, in one or two short sentences.) ${text}`);
         }
@@ -802,7 +818,8 @@ export function createTalk(opts) {
     warm,
     stop: () => end("stopped"),
     // ask the guide, in words, to sound different from now on (pace, tone, accent); best effort, nothing happens when not talking
-    nudge: (text) => sendText(text),
+    nudge: (text) => queueText(text),
+    nudgeIfFree: (text) => { if (!ending && text && free()) { sendText(text); inTurn = true; lastOutAt = Date.now(); } },   // a passing remark: dropped if the guide is busy
     // Movie Swipe: a line that must be said out loud (checked and sent again if it isn't), the app at work (the quiet
     // clock waits), and a tap on the screen (counts as the person being there)
     say,

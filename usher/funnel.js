@@ -25,6 +25,7 @@ export const CAP = 40;        // the wall never grows past this
 export const FLOOR = 4;       // fewer than this up front: offer instead of asking
 export const DONE_AT = 4;     // the end shows 4: the best 3 + a surprise
 const HIT = 0.35, MISS = 0.6, CLASH = 0.6;
+const PASS = 0.5;             // "Keep going" on the offered 3: they move down this much, so the next offer isn't the same 3
 const LEAD_GAP = 0.45;        // the top 3 "clearly lead" when the 4th is this far behind (or only 3 are up front)
 
 export class Funnel {
@@ -86,10 +87,14 @@ export class Funnel {
       } else if (s.kind === "keep") {
         (s.rank || []).forEach((id, i, all) => { if (sc.has(id)) sc.set(id, sc.get(id) + 0.8 * (1 - i / Math.max(1, all.length))); });
         for (const id of s.against || []) if (sc.has(id)) { sc.set(id, sc.get(id) - CLASH); miss.set(id, miss.get(id) + 1); }
+      } else if (s.kind === "pass") {   // they saw these 3 and wanted to keep going: others get a turn up front (the 3 stay
+        for (const id of s.ids || []) if (sc.has(id)) { sc.set(id, sc.get(id) - PASS); miss.set(id, miss.get(id) + 1); }   // on the wall, can come back)
       }
     }
     const least = ids.length ? Math.min(...ids.map((id) => miss.get(id))) : 0;
-    const by = (a, b) => sc.get(b) - sc.get(a) || ids.indexOf(a) - ids.indexOf(b);
+    // titles they passed on ("Keep going") sort after the others with as many misses, so the next top 3 is new
+    const passed = new Set(this.steps.filter((s) => s.kind === "pass").flatMap((s) => s.ids || []));
+    const by = (a, b) => Number(passed.has(a)) - Number(passed.has(b)) || sc.get(b) - sc.get(a) || ids.indexOf(a) - ids.indexOf(b);
     const front = ids.filter((id) => miss.get(id) === least).sort(by), back = ids.filter((id) => miss.get(id) > least).sort(by);
     return { front, back, sc, miss };
   }
@@ -123,29 +128,37 @@ export class Funnel {
     const n = this.signals(), { front } = this.rank();
     if (n >= 2 && n >= this.offeredAt + 2 && (front.length < FLOOR || this.leading())) {
       this.offeredAt = n;
-      const step = { kind: "q", id: ++this.qid, facet: "offer", offer: true, source: "offer", question: "These 3 look closest. Happy with them, or keep going?",
+      const step = { kind: "q", id: ++this.qid, facet: "offer", offer: true, source: "offer", top: front.slice(0, 3), question: "These 3 look closest. Happy with them, or keep going?",
         answers: ["These look good", "Keep going"], options: [{ label: "These look good" }, { label: "Keep going" }] };
       this.steps.push(step); return step;
     }
-    const best = this.bestWritten(front);
+    const last = this.steps[this.steps.length - 1];
+    const after = last?.kind === "pass";   // right after "Keep going": ask what isn't right about the ones they saw, first
+    const best = after ? null : this.bestWritten(front);
     if (best) {
       const f = this.extra[best.key];
       const step = { kind: "q", id: ++this.qid, facet: best.key, question: f.question, answers: f.answers, tags: f.tags, source: f.source,
         options: f.answers.map((label, j) => ({ label, n: best.counts[j] })) };
       this.steps.push(step); return step;
     }
-    const step = { kind: "q", id: ++this.qid, facet: "open" + this.qid, open: true, source: "open", question: "What else matters to you in this one?", answers: [], options: [] };
+    // (Dec 15 2026, owner: a stand-in question replaced seconds later felt like being cut off) an open step first WAITS
+    // while the picker writes questions for what's up front; the app asks it out loud only if none arrives in time.
+    // Right after "Keep going" it asks what isn't right about the 3 they just saw.
+    const step = { kind: "q", id: ++this.qid, facet: "open" + this.qid, open: true, source: after ? "keepgoing" : "open", waiting: !after, about: after ? last.ids : null,
+      question: after ? "What's not quite right about these three?" : "What else matters to you in this one?", answers: [], options: [] };
     this.steps.push(step); return step;
   }
   /** Among the written questions not asked yet: the one whose answers split the titles up front most evenly. Looks at the
    *  top of the front when it's big (that's where the choice is). Null when none tells them apart. */
   bestWritten(front = this.alive()) {
     const asked = new Set(this.steps.filter((s) => s.kind === "q").map((s) => s.facet));
+    const askedQs = this.steps.filter((s) => s.kind === "q" && !s.offer && !s.open);
     const top = front.slice(0, Math.max(12, Math.min(front.length, 40))), N = top.length;
     if (N < 2) return null;
     let best = null;
     for (const [key, f] of Object.entries(this.extra)) {
       if (asked.has(key)) continue;
+      if (askedQs.some((a) => nearCopy(a, f))) continue;   // (Dec 15 2026) never the same question in other words
       const counts = f.answers.map(() => 0); let tagged = 0;
       for (const id of top) { const a = f.tags.get(id); if (!a || !a.length) continue; tagged++; for (const j of a) if (counts[j] != null) counts[j]++; }
       if (tagged < Math.max(2, N * 0.4)) continue;                               // the picker couldn't place most of them
@@ -168,10 +181,11 @@ export class Funnel {
     const hit = label === "*" ? "*" : matchOption(s.options, label);
     if (!hit) return null;
     s.chosen = s.chosen || new Set(); s.chosen.add(hit); if (close) s.closed = true;
+    if (s.offer && hit === "Keep going" && s.top?.length) this.steps.push({ kind: "pass", ids: s.top });
     return { step: s, label: hit };
   }
   /** Close the open question without an answer (they said something else instead). */
-  skipOpen() { const s = this.open(); if (s) s.closed = true; }
+  skipOpen(said = "") { const s = this.open(); if (s) { s.closed = true; if (said) s.said = String(said).slice(0, 140); } }
 
   /** Their own words: the picker's fits move up (best first), the ones that clearly clash move back. Nothing is removed. */
   keep(ids, rank = ids, against = []) { this.steps.push({ kind: "keep", ids: new Set(ids), rank, against }); }
@@ -182,6 +196,21 @@ export class Funnel {
     return this.steps.filter((s) => s.kind === "q" && !s.offer && !s.open && s.chosen?.size && !s.chosen.has("*")).map((s) => `${s.question} → ${[...s.chosen].join(" or ")}`);
   }
 
+  /** Everything asked so far and what came of it, newest first (so the picker never asks the same thing again, in any
+   *  words): an answer, "doesn't matter", their own words, or skipped; and the offers they passed on. */
+  asked(n = 20) {
+    const name = (id) => this.titles.get(id)?.title || id;
+    const out = [];
+    for (const s of this.steps) {
+      if (s.kind !== "q" || !s.closed && !s.chosen?.size) continue;
+      if (s.offer) { if (s.chosen?.has("Keep going")) out.push(`Offered ${(s.top || []).map(name).join(", ")} → they wanted to keep going (find others)`); continue; }
+      if (s.open) { if (s.said) out.push(`${s.question} → in their words: ${s.said}`); continue; }
+      const got = s.chosen?.has("*") ? "doesn't matter (don't ask about this again)" : s.chosen?.size ? [...s.chosen].join(" or ") : s.said ? `in their words: ${s.said}` : "skipped";
+      out.push(`${s.question} → ${got}`);
+    }
+    return out.reverse().slice(0, n);
+  }
+
   /** The end, only when they say so: the best 3 + the 4th as a surprise (from the back if only 3 are up front). */
   finish(n = 3) {
     this.done = true; this.skipOpen();
@@ -190,6 +219,20 @@ export class Funnel {
     return { picks, surprise, surpriseCut: !!surprise && !front.includes(surprise) };
   }
   reopen() { this.done = false; }
+  /** "Keep going" on picks they saw (the offer, or the final picks): those move behind the others, and the next step asks
+   *  what isn't right about them. */
+  passOn(ids = []) { if (ids.length) this.steps.push({ kind: "pass", ids: [...ids] }); }
+}
+
+// the same question in other words ("true story or fiction?" twice): most of the shorter one's words, answers included,
+// are in the other. Small words don't count; "fictional" and "fiction" are the same word.
+const STOP = new Set("a an the and or of to in on is are be do does you your would should prefer like want more mainly about it its this that these those with for what which how kind one some any".split(" "));
+const words = (q) => new Set(`${q.question} ${(q.answers || []).join(" ")}`.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/)
+  .filter((w) => w.length > 2 && !STOP.has(w)).map((w) => w.replace(/(al|s)$/, "")));
+export function nearCopy(a, b) {
+  const x = words(a), y = words(b); if (x.size < 2 || y.size < 2) return false;
+  let both = 0; for (const w of x) if (y.has(w)) both++;
+  return both >= 2 && both / Math.min(x.size, y.size) >= 0.5;
 }
 
 /** "laugh" -> "Make us laugh", "the second one" is the voice model's job; this only forgives case and partial words. */

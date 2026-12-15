@@ -8,7 +8,8 @@ let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 214748364
 // 14 written questions, each title tagged at random (about 10% unknown)
 const story = Array.from({ length: 14 }, (_, k) => {
   const tags = new Map(); for (const t of ts) { const r = rnd(); if (r > 0.1) tags.set(t.id, [r < 0.55 ? 0 : 1]); }
-  return { question: `Story question ${k}?`, answers: [`A${k}`, `B${k}`], level: 1 + (k % 3), tags };
+  const w = ["dragons", "pirates", "robots", "trains", "oceans", "deserts", "winters", "kitchens", "courtrooms", "hospitals", "schools", "farms", "rivers", "castles"][k];
+  return { question: `Any ${w}?`, answers: [`Yes ${w}`, `No ${w}`], level: 1 + (k % 3), tags };
 });
 
 // opening set: variety cap keeps any one first genre at ~30%
@@ -54,6 +55,27 @@ console.log("  front:", path.join(" > "), `| offers: ${offers} | open questions:
 assert.ok(offers >= 1, "offered the top 3 at some point");
 assert.ok(opens >= 1, "asks an open question when no written one helps");
 assert.ok(path.every((x) => x >= 1));
+
+// (Dec 15 2026) the same question in other words is never asked; every question asked is reported to the picker
+assert.ok(F.nearCopy({ question: "Do you prefer a real-life story or fiction?", answers: ["True story", "Fictional"] }, { question: "Would you like a true story or fiction?", answers: ["True story", "Fiction"] }));
+assert.ok(!F.nearCopy({ question: "Should the tone be lighthearted or serious?", answers: ["Uplifting", "Serious"] }, { question: "Is the hardship about war?", answers: ["Yes, war", "No, personal"] }));
+const gg = new F.Funnel(ts.slice(0, 20), { score, story: [
+  { question: "Do you prefer a real-life story or fiction?", answers: ["True story", "Fictional"], tags: Object.fromEntries(ts.slice(0, 20).map((t, i) => [t.id, [i % 2]])) },
+  { question: "Would you like a true story or fiction?", answers: ["True story", "Fiction"], tags: Object.fromEntries(ts.slice(0, 20).map((t, i) => [t.id, [(i >> 1) % 2]])) }] });
+let gq = gg.nextQuestion(); gg.answer("*");
+gq = gg.nextQuestion();
+assert.ok(gq.open && gq.waiting, "the copy is skipped; the open step waits for written questions first");
+assert.ok(gg.asked()[0].includes("doesn't matter"), "doesn't matter is reported as asked");
+gg.skipOpen("something hopeful");
+// Keep going: the offered 3 move down, and Usher asks what isn't right about them
+const hh = new F.Funnel(ts.slice(0, 10), { score });
+const three = [ts[5].id, ts[6].id, ts[7].id], rest = ts.slice(0, 10).map((t) => t.id).filter((id) => !three.includes(id));
+hh.keep(three, three, rest.slice(0, 3)); hh.keep(three, three, rest.slice(3));
+const off = hh.nextQuestion(); assert.ok(off.offer && off.top.length === 3, "offer remembers its 3");
+const top = off.top.join(); hh.answer("Keep going");
+const kq = hh.nextQuestion(); assert.ok(kq.open && !kq.waiting && /not quite right/.test(kq.question), "after Keep going: what isn't right about the 3");
+assert.notEqual(hh.alive().slice(0, 3).join(), top, "a different top 3 after Keep going");
+assert.ok(hh.asked().some((x) => x.includes("keep going")));
 
 // the end comes only when they say so: best 3 + the 4th
 const { picks, surprise } = f.finish();
