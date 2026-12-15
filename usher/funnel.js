@@ -18,7 +18,10 @@
 // It never ends by itself: when three titles clearly lead, it OFFERS them ("These look good" / "Keep going"); when no
 // written question helps, it asks an open one ("what else matters?") while the picker writes more.
 
-export const START = 100;     // owner, Dec 14 2026: 100 posters, 3 columns, scroll
+export const START = 24;      // owner, Dec 15 2026: a smaller wall that loads fast (was 100); answers can add more
+export const ADD_BELOW = 8;   // fewer than this up front after an answer: look for a few more that fit
+export const ADD_N = 3;       // how many join at a time
+export const CAP = 40;        // the wall never grows past this
 export const FLOOR = 4;       // fewer than this up front: offer instead of asking
 export const DONE_AT = 4;     // the end shows 4: the best 3 + a surprise
 const HIT = 0.35, MISS = 0.6, CLASH = 0.6;

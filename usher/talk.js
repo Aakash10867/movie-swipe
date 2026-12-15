@@ -46,6 +46,12 @@ const SLOW_AFTER_MS = 2500;            // still no answer this long after the re
 const PING_SECONDS = 15;               // how often the page tells the function the conversation is still going
 export const IDLE_SECONDS = 45;          // nobody speaking (either side) this long: the conversation ends
 export const WRAP_UP_SECONDS = 20;       // before the longest conversation ends, the guide is asked to close
+// Movie Swipe, Dec 15 2026 (owner: "it closes after the session is long"; "it shows the question but doesn't ask it out loud")
+export const STILL_WAIT_SECONDS = 25;    // after the quiet spell, the guide asks "Still there?"; it ends only if nothing comes this long after
+const MAX_RENEWS = 5;                    // a talk quietly reconnects (same session, new token) up to this many times: about 48 minutes in all
+const RENEW_BEFORE_S = 30;               // this long before the token's limit, at a quiet moment
+const SAY_CHECK_MS = 3500;               // a line the app must have said out loud: not heard within this long, it is sent again (once)
+const TEXT_MAX = 1500;                   // the longest message the app sends the guide (it was 300 and cut the question off the end)
 
 // -- audio conversion (pure) ----------------------------------------------------------------------------------
 
@@ -318,6 +324,9 @@ export function createTalk(opts) {
   let openPending = 0, curVoice = null, curLang = "en", lastFiller = 0;   // articles being fetched for the guide, the voice and language of this conversation, the filler played last
   const opened = new Map();      // story id -> the article's answer (a promise); an article is fetched once per conversation
   let runId = 0;                 // each start() is a run; stop() during connecting must stop THAT run from carrying on
+  let busy = 0, stillAsked = false, stillAt = 0, lastUserAt = 0, lastAudioAt = 0, renews = 0, renewing = false, sayId = 0, liveStyle = null;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const sendText = (t) => { if (ws && ws.readyState === 1 && ready && !ending && t) ws.send(JSON.stringify({ realtimeInput: { text: String(t).slice(0, TEXT_MAX) } })); };
 
   const set = (s) => {
     if (state === s) return;
@@ -330,7 +339,7 @@ export function createTalk(opts) {
   // playback: each chunk of the guide's voice is queued right after the one before
   function playPcm(int16) {
     if (!ctx || ending) return;
-    touch();
+    touch(); lastAudioAt = Date.now();
     if (askEnd || turnCompleteSeen) {
       turnStart = 0; turnTotal = 0; turnOffset = 0; turnClockActive = false; turnCompleteSeen = false;
     }
@@ -403,7 +412,7 @@ export function createTalk(opts) {
       const level = rms(f32);
       const voice = gate.process(level, (f32.length / ctx.sampleRate) * 1000);      // the reader, not the room
       o.onLevel(voice ? level : 0);
-      if (voice) { touch(); if (!playing.size && state !== "speaking") { voiced = true; lastVoice = Date.now(); if (state === "thinking") set("listening"); } }   // not while the guide speaks: its own voice may leak into the microphone   // talking again: the thinking was early
+      if (voice) { touch(); lastUserAt = Date.now(); stillAsked = false; if (!playing.size && state !== "speaking") { voiced = true; lastVoice = Date.now(); if (state === "thinking") set("listening"); } }   // not while the guide speaks: its own voice may leak into the microphone   // talking again: the thinking was early
       ws.send(JSON.stringify({ realtimeInput: { audio: { data: int16ToBase64(floatTo16kPcm(voice || !gateOn ? f32 : new Float32Array(f32.length), ctx.sampleRate)), mimeType: `audio/pcm;rate=${IN_RATE}` } } }));
     };
     try {
@@ -436,12 +445,12 @@ export function createTalk(opts) {
 
   function maybeOpenMic() { if (introDone && ready && !ending) startMic(); }
 
-  async function grantFor(storyId, lang, style, recap) {
+  async function grantFor(storyId, lang, style, recap, extra = {}) {
     let r;
     const t0 = Date.now();
     try {
       // Movie Swipe: the page may send its own request (room, mode) instead of an article id
-      const body = o.grantBody ? o.grantBody({ lang, style }) : recap ? { recap, lang, style } : { story_id: storyId, lang, style };
+      const body = { ...(o.grantBody ? o.grantBody({ lang, style }) : recap ? { recap, lang, style } : { story_id: storyId, lang, style }), ...extra };
       r = await fetch(o.tokenUrl, { method: "POST", headers: { "Content-Type": "application/json", ...(await o.getHeaders()) }, body: JSON.stringify(body) });
     } catch { throw new TalkError("network", "could not reach the server"); }
     let j = {};
@@ -578,34 +587,118 @@ export function createTalk(opts) {
     introStop = null;
   }
 
-  function openSocket() {
-    wsOpenAt = Date.now();
-    ws = new WebSocket(`${WS_URL}?access_token=${encodeURIComponent(grant.token)}`);
-    proto = new LiveProtocol({
-      sentenceIds: grant.sentence_ids,
-      send: (m) => ws && ws.readyState === 1 && ws.send(JSON.stringify(m)),
-      nonBlocking: (grant.tools || []).some((t) => (t.functionDeclarations || []).some((d) => d.behavior === "NON_BLOCKING")),
+  // one socket to the voice service. The first one becomes `ws` at once; a renewal's (onSwap) takes over only once it is
+  // ready, so the old one keeps talking until then. Only the socket in use plays sound or ends the talk.
+  function openSocket(g, onSwap = null) {
+    const t0 = Date.now();
+    const sock = new WebSocket(`${WS_URL}?access_token=${encodeURIComponent(g.token)}`);
+    const mine = () => sock === ws;
+    const pr = new LiveProtocol({
+      sentenceIds: g.sentence_ids,
+      send: (m) => sock.readyState === 1 && sock.send(JSON.stringify(m)),
+      nonBlocking: (g.tools || []).some((t) => (t.functionDeclarations || []).some((d) => d.behavior === "NON_BLOCKING")),
       on: {
-        ready: () => { ready = true; o.onMetric?.({ socketReadyMs: Date.now() - wsOpenAt }); readyWake?.(); maybeOpenMic(); },
-        audio: playPcm,
-        interrupted: interrupt,
+        ready: () => {
+          if (onSwap) return onSwap(sock, pr);
+          ready = true; o.onMetric?.({ socketReadyMs: Date.now() - t0 }); readyWake?.(); maybeOpenMic();
+        },
+        audio: (x) => { if (mine()) playPcm(x); },
+        interrupted: () => { if (mine()) interrupt(); },
         toolReplied: () => { toolReplyAt = Date.now(); },
-        turnComplete: () => { touch(); turnCompleteSeen = true; if (askEnd) silentAt = Date.now(); introWake?.(); if (state === "thinking" && !playing.size) set("listening"); o.onTurnComplete(); },
+        turnComplete: () => { if (!mine()) return; touch(); turnCompleteSeen = true; if (askEnd) silentAt = Date.now(); introWake?.(); if (state === "thinking" && !playing.size) set("listening"); o.onTurnComplete(); },
         tool: () => { if (askEnd && !firstTool) firstTool = Date.now(); toolCount++; },
         highlight: (id) => { touch(); o.onHighlight(id); },
         open: openArticle,
         call: o.onCall,       // Movie Swipe
-        transcript: (lines, meta) => { touch(); o.onTranscript(lines, meta); },
-        goAway: () => end("goaway"),
+        transcript: (lines, meta) => { if (!mine()) return; touch(); o.onTranscript(lines, meta); },
+        goAway: () => { if (mine()) renewOrEnd("goaway"); },
       },
     });
-    ws.onopen = () => ws.send(JSON.stringify(setupMessage({ model: grant.model, instruction: grant.instruction, voice: grant.voice || undefined, languageCode: grant.language_code || null, nested: true, tools: grant.tools || null, silenceMs: Number(grant.silence_ms) || 500, thinking: grant.thinking || null })));
-    ws.onmessage = async (e) => {
-      try { proto.handle(JSON.parse(typeof e.data === "string" ? e.data : await e.data.text())); }
+    sock.onopen = () => sock.send(JSON.stringify(setupMessage({ model: g.model, instruction: g.instruction, voice: g.voice || undefined, languageCode: g.language_code || null, nested: true, tools: g.tools || null, silenceMs: Number(g.silence_ms) || 500, thinking: g.thinking || null })));
+    sock.onmessage = async (e) => {
+      try { pr.handle(JSON.parse(typeof e.data === "string" ? e.data : await e.data.text())); }
       catch { /* one bad frame does not end the conversation */ }
     };
-    ws.onerror = () => {};
-    ws.onclose = (e) => { if (!ending) end(ready ? "closed" : "refused", `${e.code} ${e.reason || ""}`.trim()); };
+    sock.onerror = () => {};
+    sock.onclose = (e) => { if (!ending && mine()) renewOrEnd(ready ? "closed" : "refused", `${e.code} ${e.reason || ""}`.trim()); };
+    if (!onSwap) { ws = sock; proto = pr; wsOpenAt = t0; }
+    return sock;
+  }
+
+  // (Movie Swipe, Dec 15 2026) before the token's limit, or when the voice service says it will close or does close, the
+  // page asks the function for a new token for the same session and moves to a new socket. The guide is told it continues.
+  async function renew(reason) {
+    if (ending) return true;
+    if (renewing) return true;
+    if (renews >= MAX_RENEWS || !grant?.session || (reason === "refused")) return false;
+    renewing = true; renews++;
+    try {
+      if (reason === "time") {   // a quiet moment: not while the guide talks or works on an answer (at most 20 s)
+        const until = Date.now() + 20000;
+        while (!ending && Date.now() < until && (playing.size || state === "thinking" || openPending)) await wait(300);
+      }
+      const g = await grantFor(null, curLang, liveStyle, null, { renew: grant.session, style: liveStyle });
+      if (ending) return true;
+      const old = ws;
+      await new Promise((res, rej) => {
+        let done = false;
+        const timer = setTimeout(() => { if (!done) { done = true; try { sock.close(); } catch { /* done */ } rej(new Error("timeout")); } }, 15000);
+        const sock = openSocket(g, (s2, p2) => {
+          if (done) return; done = true; clearTimeout(timer);
+          if (ending) { try { s2.close(1000); } catch { /* done */ } return res(); }
+          ws = s2; proto = p2; grant = { ...g, session: grant.session }; ready = true;
+          try { if (old) { old.onclose = null; old.readyState <= 1 && old.close(1000); } } catch { /* done */ }
+          res();
+        });
+        sock.addEventListener("close", () => { if (!done) { done = true; clearTimeout(timer); rej(new Error("closed")); } }, { once: true });
+      });
+      o.onMetric?.({ renewed: renews, reason });
+      schedule();
+      touch();
+      try { o.onRenewed?.({ reason, count: renews }); } catch { /* the page's own trouble */ }
+      return true;
+    } catch (e) { o.onMetric?.({ renewFailed: String(e?.message || e) }); return false; }
+    finally { renewing = false; }
+  }
+  async function renewOrEnd(reason, detail) {
+    if (ending) return;
+    if (await renew(reason)) return;
+    end(reason === "goaway" ? "time" : reason, detail);
+  }
+  // the token's limit: renew a little before it (while renewals are left); after the last one, a goodbye and the end
+  function schedule() {
+    clearTimeout(wrapTimer); clearTimeout(maxTimer);
+    const max = (grant?.max_seconds || 480) * 1000;
+    if (renews < MAX_RENEWS && grant?.session) { maxTimer = setTimeout(() => renewOrEnd("time"), Math.max(10000, max - RENEW_BEFORE_S * 1000)); return; }
+    wrapTimer = setTimeout(() => sendText("The conversation is about to end. Say a short goodbye in one sentence."), Math.max(0, max - WRAP_UP_SECONDS * 1000));
+    maxTimer = setTimeout(() => end("time"), max);
+  }
+
+  // a line the guide must say out loud (a question on the card). Sent once the guide has finished what it is saying; if
+  // nothing is heard within SAY_CHECK_MS (and the person hasn't spoken), it is sent again, once. The quiet clock is held
+  // until the line is heard, so a question being asked never counts as silence.
+  function say(text) {
+    if (ending || !text) return;
+    const id = ++sayId;
+    busy++;
+    let released = false;
+    const release = () => { if (!released) { released = true; busy = Math.max(0, busy - 1); touch(); } };
+    (async () => {
+      try {
+        const until = Date.now() + 8000;
+        while (!ending && Date.now() < until && (playing.size || renewing || !ready)) await wait(250);
+        if (ending) return;
+        const at = Date.now();
+        sendText(text);
+        await wait(SAY_CHECK_MS);
+        if (!ending && id === sayId && lastAudioAt < at && lastUserAt < at && !playing.size) {
+          o.onMetric?.({ resaid: true });
+          sendText(`(App: you haven't said this yet. Say it out loud now, in one or two short sentences.) ${text}`);
+        }
+        const u2 = Date.now() + 8000;
+        while (!ending && lastAudioAt < at && lastUserAt < at && Date.now() < u2) await wait(250);
+      } finally { release(); }
+    })();
   }
 
   // tell the function the conversation is over, so its place on the site is free at once (best effort)
@@ -643,10 +736,11 @@ export function createTalk(opts) {
     o.onEnd({ reason, detail, ...extra });
   }
 
-  async function start({ storyId, recap, lang, style }) {
+  async function start({ storyId, recap, lang, style, quiet = false }) {
     const kind = recap ? "recap" : "article";
     if (state !== "idle" && state !== "ended") return;
     ending = false; muted = false; micOn = false; voiced = false; introDone = false; ready = false; nextAt = 0
+    busy = 0; stillAsked = false; renews = 0; renewing = false; liveStyle = style || null;
     const run = ++runId;
     const stale = () => ending || run !== runId;     // stopped (or restarted) while this run was waiting on something
     set("connecting");
@@ -657,7 +751,7 @@ export function createTalk(opts) {
       await ctx.resume();                  // inside the reader's tap, so the browser lets it play
       if (stale()) return;
       let micOpened; const micAsked = new Promise((r) => { micOpened = r; });
-      const clip = startClip(lang, style?.voice, micAsked, kind, style?.pace);   // the recording is made ready now and plays the moment the microphone is open, before the login and the socket
+      const clip = quiet ? { started: Promise.resolve(false), cancelled: true } : startClip(lang, style?.voice, micAsked, kind, style?.pace);   // quiet: a talk that continues an earlier one has no hello   // the recording is made ready now and plays the moment the microphone is open, before the login and the socket
       let mic;
       try {
         mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
@@ -671,7 +765,7 @@ export function createTalk(opts) {
       curLang = lang; curVoice = grant.voice || style?.voice || null; opened.clear(); openPending = 0;
       for (let n = 1; n <= FILLERS; n++) fetchClip(fillerName(curVoice, curLang, n));      // the filler lines are small: ready before the first article is opened
       if (o.onGrant) o.onGrant({ lang, headline: grant.headline, instruction: grant.instruction, sentenceIds: grant.sentence_ids, maxSeconds: grant.max_seconds, hourly: grant.hourly });
-      openSocket();
+      openSocket(grant);
       startPings();
       const played = await Promise.race([clip.started, new Promise((r) => setTimeout(() => r(false), CLIP_WAIT_MS))]);
       if (!played) clip.cancelled = true;              // too late (or none): the guide says the intro itself, and the recording must not start on top of it
@@ -680,15 +774,23 @@ export function createTalk(opts) {
         const left = Math.max(0, (nextAt - ctx.currentTime) * 1000);          // what is still to play of the recording
         if (left > 0) await sleep(left + 150, (stop) => { introStop = stop; });
         introStop = null;
-      } else await playIntro(lang, kind);
+      } else if (!quiet) await playIntro(lang, kind);
       if (stale()) return;
+      if (quiet) { const until = Date.now() + INTRO_WAIT_MS; while (!ready && !stale() && Date.now() < until) await wait(100); if (stale()) return; }
       introDone = true;
       maybeOpenMic();
       touch();
-      idleTimer = setInterval(() => { if (!muted && Date.now() - lastActive > IDLE_SECONDS * 1000) end("idle"); }, 2000);     // a muted reader is not "gone quiet": the 8-minute limit still ends it
-      const max = (grant.max_seconds || 480) * 1000;
-      wrapTimer = setTimeout(() => proto?.send({ realtimeInput: { text: "The conversation is about to end. Say a short goodbye in one sentence." } }), Math.max(0, max - WRAP_UP_SECONDS * 1000));
-      maxTimer = setTimeout(() => end("time"), max);
+      // the quiet clock (Dec 15 2026): it doesn't run while the app works (hold) or a question is being asked (say);
+      // after IDLE_SECONDS of quiet the guide asks "Still there?", and only STILL_WAIT_SECONDS of quiet after that ends it
+      idleTimer = setInterval(() => {
+        if (muted || renewing) return;
+        if (busy > 0) { touch(); return; }
+        const now = Date.now();
+        if (!stillAsked && now - lastActive > IDLE_SECONDS * 1000) { stillAsked = true; stillAt = now; sendText("(App: nobody has said anything for a while. Ask if they're still there, in a few warm words, and nothing else.)"); return; }
+        if (stillAsked && lastUserAt < stillAt && now - Math.max(stillAt, lastActive) > STILL_WAIT_SECONDS * 1000) end("idle");
+      }, 2000);
+      schedule();
+      try { o.onLive?.({ quiet }); } catch { /* the page's own trouble */ }
     } catch (e) {
       if (!stale()) { const code = e instanceof TalkError ? e.code : "error"; end(code === "error" ? "error" : code, e.message, e instanceof TalkError ? { resetsAt: e.resetsAt, scope: e.scope } : {}); if (e instanceof TalkError) o.onError({ code: e.code, message: e.message }); }
     }
@@ -700,7 +802,12 @@ export function createTalk(opts) {
     warm,
     stop: () => end("stopped"),
     // ask the guide, in words, to sound different from now on (pace, tone, accent); best effort, nothing happens when not talking
-    nudge: (text) => { if (ws && ws.readyState === 1 && ready && !ending && text) ws.send(JSON.stringify({ realtimeInput: { text: String(text).slice(0, 300) } })); },
+    nudge: (text) => sendText(text),
+    // Movie Swipe: a line that must be said out loud (checked and sent again if it isn't), the app at work (the quiet
+    // clock waits), and a tap on the screen (counts as the person being there)
+    say,
+    hold: (on) => { busy = Math.max(0, busy + (on ? 1 : -1)); touch(); },
+    active: () => { lastUserAt = Date.now(); stillAsked = false; touch(); },
     skipIntro: () => { try { introWake?.(); introStop?.(); interrupt(); } catch { /* done */ } },
     setMuted: (m) => {
       muted = !!m;

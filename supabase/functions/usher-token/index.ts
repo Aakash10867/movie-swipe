@@ -23,6 +23,7 @@ const CONCURRENT = Number(Deno.env.get("LIVE_CONCURRENT")) || 3;   // at the sam
 const SILENCE_MS = 500;                                            // the same number is used by usher/talk.js
 const MAX_SECONDS = 480;                                           // the longest conversation: the token expires then
 const GEMINI = "https://generativelanguage.googleapis.com/v1beta/auth_tokens";
+const CONTINUE = "\n\nThis talk CONTINUES one that was just cut off (same person, same wall on their screen). Do not greet them or introduce yourself, and do not start over. Stay quiet until the app's message says where things stand, then carry on from exactly there in one short line.";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -121,6 +122,40 @@ Deno.serve(async (req) => {
     return reply({ ok: true });
   }
 
+  // (Dec 15 2026, owner: "it closes after the session is long") a talk near its 8-minute limit, or cut off by the voice
+  // service, quietly gets a new token for the SAME session: no new count against the limits. Only the person's own session,
+  // still open, seen in the last 90 s and started within the hour.
+  if (b.renew !== undefined) {
+    const id = Number(b.renew);
+    if (!Number.isInteger(id) || id < 1) return reply({ error: "bad request" }, 400);
+    if (!KEYS.length) return reply({ error: "not configured" }, 500);
+    try {
+      const user = await me(req);
+      if (!user) return reply({ error: "login" }, 401);
+      const { data: row } = await admin.from("usher_sessions").select("id, reader, room_id, mode, lang, started_at, ended_at, last_seen").eq("id", id).maybeSingle();
+      const now = Date.now(), seen = Date.parse(row?.last_seen || row?.started_at || "");
+      if (!row || row.reader !== user.id || row.ended_at || now - Date.parse(row.started_at) > 3600e3 || !(now - seen < 90e3)) return reply({ error: "gone" }, 404);
+      const ctx = await roomData(row.room_id, user.id).catch(() => null);
+      if (!ctx) return reply({ error: "unavailable", detail: "room data" }, 503);
+      const style = cleanStyle(b.style), mode = row.mode === "night" ? "night" : "solo", lang = row.lang === "hi" ? "hi" : "en";
+      const brief = buildBrief({ mode, lang, hinglish: b.hinglish === true, style, me: user.id, ...ctx });
+      const instruction = brief.instruction + CONTINUE;
+      const tools = toolsFor(mode);
+      let token = "", last = "";
+      for (let k = 0; k < KEYS.length && !token; k++) {
+        try { token = await mint(KEYS[(id + k) % KEYS.length], instruction, style.voice, tools, null); }
+        catch (e) { last = String((e as Error).message || e); console.error("usher renew mint failed:", last); }
+      }
+      if (!token) return reply({ error: "unavailable", detail: last }, 503);
+      await admin.rpc("usher_ping", { p_id: id, p_reader: user.id });
+      return reply({
+        token, model: MODEL, lang, headline: brief.headline, instruction, voice: style.voice, tools,
+        thinking: THINKING, noise_gate: true, silence_ms: SILENCE_MS, language_code: null, sentence_ids: [],
+        max_seconds: MAX_SECONDS, hourly: HOURLY, session: id, renewed: true,
+      });
+    } catch (e) { return reply({ error: String((e as Error).message || e) }, 500); }
+  }
+
   const roomId = String(b.room_id || "");
   const mode = b.mode === "night" ? "night" : "solo";
   const lang = b.lang === "hi" ? "hi" : "en";
@@ -145,6 +180,7 @@ Deno.serve(async (req) => {
 
     if (!ctx) { await admin.rpc("usher_cancel", { p_id: data.id }); return reply({ error: "unavailable", detail: "room data" }, 503); }
     const brief = buildBrief({ mode, lang, hinglish, style, me: user.id, ...ctx });
+    if (b.resume === true) brief.instruction += CONTINUE;   // "Continue with Usher" after a talk ended: no new hello
     const tools = toolsFor(mode);
     const lc = null;   // never pin a language code: Usher follows whatever language the person speaks (Dec 13 2026)
     let token = "", last = "";

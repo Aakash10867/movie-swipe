@@ -165,11 +165,13 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
       ]);
       if ((ag as any).error) console.error("rank_ids_by_vector", (ag as any).error.message);
       if ((nr as any).error) console.error("label_candidates", (nr as any).error.message);
-      const agreed: any[] = ((ag as any).data ?? []).filter((r: any) => !exclude.has(r.id)).slice(0, more ? 10 : 80), have = new Set(agreed.map((r) => r.id));
-      const near: any[] = ((nr as any).data ?? []).filter((r: any) => !have.has(r.id) && !exclude.has(r.id)).slice(0, more ? 30 : 70);
+      // b.small (Dec 15 2026, owner: a smaller wall that loads fast): fewer to read, shorter summaries, so the model answers in seconds
+      const small = b.small === true;
+      const agreed: any[] = ((ag as any).data ?? []).filter((r: any) => !exclude.has(r.id)).slice(0, more ? (small ? 6 : 10) : small ? 30 : 80), have = new Set(agreed.map((r) => r.id));
+      const near: any[] = ((nr as any).data ?? []).filter((r: any) => !have.has(r.id) && !exclude.has(r.id)).slice(0, more ? (small ? 14 : 30) : small ? 30 : 70);
       const rows = [...agreed, ...near], nA = agreed.length;
       const story = wkind === "story";
-      const line = (r: any, i: number) => `${i}. ${r.title} (${r.year ?? "?"}; ${(r.genres ?? []).slice(0, 3).join("/")}; ${r.original_language ?? "?"}): ${String(r.overview ?? "").slice(0, story ? 220 : 140)}${r.keywords?.length ? ` [${r.keywords.slice(0, 5).join(", ")}]` : ""}`;
+      const line = (r: any, i: number) => `${i}. ${r.title} (${r.year ?? "?"}; ${(r.genres ?? []).slice(0, 3).join("/")}; ${r.original_language ?? "?"}): ${String(r.overview ?? "").slice(0, small ? (story ? 160 : 100) : story ? 220 : 140)}${r.keywords?.length ? ` [${r.keywords.slice(0, 5).join(", ")}]` : ""}`;
       const np = `${who} wants ${kind} to watch. What they said (oldest first; "NOW" lines matter most):
 ${notes.map((n) => "- " + n).join("\n")}
 In film terms they want: ${lookFor}
@@ -237,7 +239,7 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
       const next = b.wall === "next";
       const ts = (Array.isArray(b.titles) ? b.titles : []).slice(0, 100).map((t: any) => ({ id: String(t.id ?? ""), line: String(t.line ?? "").slice(0, 220) })).filter((t: any) => t.id);
       if (ts.length < 6) return json({ questions: [] });
-      const n = next ? 3 : 12;
+      const n = next ? 3 : Math.max(3, Math.min(12, Number(b.count) || 12));   // b.count: a few first, fast (Dec 15 2026)
       const lookFor = String(b.look_for ?? "").slice(0, 400);
       const answered = list(b.answered, 12);
       const taste = b.taste ?? {};

@@ -849,3 +849,20 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
   .card .info-btn:active, .sim-x:active, .u-x:active, .kick:active, .seg button:active { transform: none; }
   .card[style*="--lo"]::before { display: none; }
 }
+
+/* Usher's picks (Dec 15 2026, owner: "show these are the 4 I picked, but we can go on"): 3 big numbered posters + the surprise above the wall */
+.u-wall.folded { display: none; }
+.u-picks { margin: 2px 0 12px; }
+.u-picks .up-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0 2px 8px; font-size: 16px; }
+.u-picks .up-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.u-picks .up-card { display: flex; flex-direction: column; gap: 4px; text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.u-picks .up-img { position: relative; display: block; aspect-ratio: 2 / 3; border-radius: 12px; overflow: hidden; background: var(--panel2); box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+.u-picks .up-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.u-picks .up-n { position: absolute; top: 8px; left: 8px; min-width: 28px; height: 28px; padding: 0 9px; border-radius: 999px; display: flex; align-items: center; justify-content: center;
+  font-weight: 800; font-size: 14px; color: #fff; background: rgba(0,0,0,.72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.u-picks .up-card.sur .up-n { background: linear-gradient(135deg, #8b5cf6, #ec4899); }
+.u-picks .up-card.sur .up-img { outline: 2px solid rgba(236,72,153,.7); outline-offset: -2px; }
+.u-picks .up-t { font-weight: 700; font-size: 14px; line-height: 1.25; }
+.u-picks .up-w { font-size: 12px; line-height: 1.3; opacity: .75; }
+.u-picks .up-card:active .up-img { transform: scale(.97); transition: transform .12s; }
+.u-picks .up-actions { display: flex; gap: 8px; justify-content: center; margin-top: 12px; }
