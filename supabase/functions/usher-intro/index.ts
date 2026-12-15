@@ -28,6 +28,8 @@ const LOAD: string[] = [
   "A few of these really fit what you described.",
   "Almost there, I'm just checking the stories.",
   "Give me a few more seconds, I want to get this right.",
+  // 9: (Dec 16 2026, owner) played the moment the first question shows, so it's never silent
+  "Here's my first question. Tap an answer, or just tell me.",
 ];
 const LOAD_FILE = (voice: string, lang: string, n: number) => `load1-${voice}-${lang}-${n}.m4a`;
 // a guard as well: a clip much longer than its words could take means extra speech crept in, so that model's take is thrown away

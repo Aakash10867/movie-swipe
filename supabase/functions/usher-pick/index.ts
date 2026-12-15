@@ -111,6 +111,33 @@ async function pool<T, R>(items: T[], n: number, f: (x: T) => Promise<R>): Promi
   return out;
 }
 
+// (Dec 16 2026, owner: "I want something new" kept getting a 1974 film) the plain facts in what they said (how recent,
+// how long, which language, genres ruled out) come back as limits the app holds the wall to; mood and story never do
+const GENRE_NAMES = {
+  movie: "Action, Adventure, Animation, Comedy, Crime, Documentary, Drama, Family, Fantasy, History, Horror, Music, Mystery, Romance, Science Fiction, Thriller, War, Western",
+  tv: "Action & Adventure, Animation, Comedy, Crime, Documentary, Drama, Family, Kids, Mystery, Reality, Sci-Fi & Fantasy, War & Politics, Western",
+};
+function limitsAsk(media: string, now: unknown) {
+  const y = new Date().getFullYear();
+  return `Also read the NOW lines for plain facts a title must meet, and put them in "limits" (only keys their words clearly set or lift; {} if none):
+- "year_from" / "year_to": release years. "new", "newer", "recent", "latest", "too old", "nothing old" mean year_from ${y - 9}, unless they name a year or decade ("90s" = 1990 to 1999). "Old is fine" or "any year" lifts it: null.
+- "max_minutes": a length they state ("under 2 hours" = 120). Lifting it: null.
+- "only_languages": ISO 639-1 codes when they ask for a language ("Hindi" = ["hi"]; "no subtitles" = ["en","hi"]). Lifting it: [].
+- "never_genres": genres they rule out, using only these names: ${GENRE_NAMES[media === "tv" ? "tv" : "movie"]}. "allow_genres": ruled-out genres they take back.
+Mood, feel, tone, story and themes are never limits: leave those out. "Something new" means a recent release, not just one they haven't seen. Never write a key just to set it to null: null only when they lift that limit.
+Limits in force now: ${String(now || "none").slice(0, 200)}.
+`;
+}
+function cleanLimits(l: any) {
+  const out: Record<string, unknown> = {};
+  if (!l || typeof l !== "object") return out;
+  for (const k of ["year_from", "year_to", "max_minutes"]) if (k in l) out[k] = l[k] === null ? null : Number.isFinite(Number(l[k])) ? Math.round(Number(l[k])) : undefined;
+  if (Array.isArray(l.only_languages)) out.only_languages = l.only_languages.filter((x: unknown) => typeof x === "string" && x.length === 2).slice(0, 5);
+  for (const k of ["never_genres", "allow_genres"]) if (Array.isArray(l[k])) out[k] = l[k].filter((x: unknown) => typeof x === "string").slice(0, 6);
+  for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+  return out;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
@@ -328,7 +355,7 @@ What they've said (oldest first; "NOW" lines matter most):
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing yet)"}
 
 Which of the titles above fit what they said, especially the NOW lines? ${b.kind === "story" ? "Their wish is about the STORY: keep a title only if its story clearly fits, not just its genre; when unsure, leave it out." : "Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it."}
-${b.soft ? `Also list in "against" only the titles that clearly go AGAINST what they said (not ones you're unsure about): they move back, nothing is removed.\n` : ""}Return JSON: {"fits": [numbers, best fit first], ${b.soft ? `"against": [numbers], ` : ""}"why": {"<number>": string (max 10 words) for the top 4 only}}`;
+${b.soft ? `Also list in "against" only the titles that clearly go AGAINST what they said (not ones you're unsure about): they move back, nothing is removed.\n` : ""}${b.read_limits ? limitsAsk(media, b.limits_now) : ""}Return JSON: {"fits": [numbers, best fit first], ${b.soft ? `"against": [numbers], ` : ""}${b.read_limits ? `"limits": {only the keys their words set or lift}, ` : ""}"why": {"<number>": string (max 10 words) for the top 4 only}}`;
       try {
         const r = await ask(rp, { timeout: 18000, budget: 30000 });
         const valid = new Set(b.rank.map((x: any) => Number(x.i)));
@@ -336,7 +363,7 @@ ${b.soft ? `Also list in "against" only the titles that clearly go AGAINST what 
         const why: Record<string, string> = {};
         for (const [k, v] of Object.entries(r.out?.why ?? {})) if (valid.has(Number(k))) why[k] = String(v).slice(0, 80);
         const against = (Array.isArray(r.out?.against) ? r.out.against : []).map(Number).filter((i: number) => valid.has(i) && !fits.includes(i));
-        return json({ fits: [...new Set(fits)], against: [...new Set(against)], why, model: r.model });
+        return json({ fits: [...new Set(fits)], against: [...new Set(against)], why, ...(b.read_limits ? { limits: cleanLimits(r.out?.limits) } : {}), model: r.model });
       } catch (e) { return json({ error: (e as Error).message }, 502); }
     }
 

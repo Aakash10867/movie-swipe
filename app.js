@@ -3383,7 +3383,7 @@ function warmUsher() {
   const lang = "en", clip = `${INTRO_BASE}intro2-Kore-${lang}.m4a`;   // Usher starts in English, then follows whatever language you speak
   fetch(`${SUPABASE_URL}/functions/v1/usher-token`, { method: "POST", headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY }, body: JSON.stringify({ warm: 1 }) }).catch(() => {});
   fetch(clip).then((r) => { if (!r.ok) fn({ voice: "Kore", lang }, "usher-intro").then(() => fetch(clip)).catch(() => {}); }).catch(() => {});
-  fetch(`${INTRO_BASE}load1-Kore-en-8.m4a`, { method: "HEAD" }).then((r) => { if (!r.ok) fn({ voice: "Kore", lang, kind: "load" }, "usher-intro").catch(() => {}); }).catch(() => {});   // the recorded load lines (made once)
+  fetch(`${INTRO_BASE}load1-Kore-en-9.m4a`, { method: "HEAD" }).then((r) => { if (!r.ok) fn({ voice: "Kore", lang, kind: "load" }, "usher-intro").catch(() => {}); }).catch(() => {});   // the recorded load lines (made once)
   import("./usher/brief.js?v=" + Date.now()).then((m) => { B = B || m; }).catch(() => {});
   import("./usher/funnel.js?v=" + Date.now()).then((m) => { F = F || m; }).catch(() => {});
 }
@@ -3421,7 +3421,7 @@ async function openTalk(mode, resume) {
       introBase: INTRO_BASE,   // intro2-Kore-<lang>.m4a lives in Storage (usher-intro); no intro.json there, so without a clip the mic opens straight away
       grantBody: ({ style }) => ({ room_id: S.room.id, mode, lang: "auto", style, ...(resume ? { resume: true } : {}) }),
       onState: (s) => setUState(s),
-      onTranscript: (lines) => { U.lines = lines; },
+      onTranscript: (lines) => { U.lines = lines; if (U.talk === talk) heardLine(lines); },
       onLevel: (l) => { $("u-orb").style.transform = `scale(${1 + Math.min(0.25, l * 4)})`; },
       onCall: usherCall,
       onLive: () => { if (U.talk !== talk) return; applyMic(); if (resume) uSay(whereWeAre()); },
@@ -3529,6 +3529,8 @@ const briefT = (t) => ({ id: shortId(t.id), title: t.title, year: t.year, stream
 
 async function usherCall(name, a) {
   try {
+    if (["update_brief", "answer"].includes(name) && routedJustNow(a.note || a.option)) return { ok: true, next: "The app has already put what they said on the card. Say \"Got it\" at most, or nothing." };
+    if (["update_brief", "answer", "add_to_list", "recommend"].includes(name)) U.voiceActAt = Date.now();
     if (name === "update_brief") return await uUpdateBrief(a);
     if (name === "answer") return await funAnswer(a.option, "voice");
     if (name === "recommend") return U.wall === "filling" ? { error: "The wall is still filling. Wait for the app message." } : U.fun ? (U.final ? { ok: true, final: true, note: "Usher's picks are already on screen and stay as they are." } : await funFinish(U.fun.open()?.offer ? offerPicks(U.fun.open()) : null)) : await uRecommend(a);
@@ -3702,7 +3704,7 @@ function wallReady(set, score, story = []) {
   U.final = null; U.wallFrom = set.length; U.wall = "ready"; U.ahead = new Map(); U.logged = new Set();
   U.quiet = true; U.flat = 0; U.pivots = 0; U.qNo = 0;   // questions are on screen from here (Dec 16 2026)
   U.narr = null; fillSteps(-1);   // the talk-through ends; the line being said finishes (nothing is cut)
-  U.qsAll = [...story]; U.moreBusy = false; U.moreAgain = false; U.askingFresh = null;
+  U.qsAll = [...story]; U.moreBusy = false; U.moreAgain = false; U.askingFresh = null; U.foundAt = -1; U.finding = false; U.routed = null;
   const q = U.fun.nextQuestion();
   paintWall(); renderQ(); nightWall(true); prepareAhead();
   if (q?.open && q.waiting) waitForQuestions(q);
@@ -3825,7 +3827,7 @@ const LOAD_CLIPS = [[0, 1], [0, 2], [1, 3], [1, 6], [2, 4], [2, 7], [-1, 5], [-1
 const loadClip = (n) => `load1-Kore-en-${n}.m4a`;
 function narrateStart(gen) {
   U.narr = { gen, q: [], said: new Set(), clips: new Set(), sentAt: Date.now() };
-  U.talk?.preloadClips?.(LOAD_CLIPS.map(([, k]) => loadClip(k)));
+  U.talk?.preloadClips?.([...LOAD_CLIPS.map(([, k]) => loadClip(k)), FIRST_Q_CLIP]);
   (async () => {
     await new Promise((r) => setTimeout(r, 2500));   // its own first line ("let me pull up what fits…") goes first, uncut
     while (U.narr?.gen === gen && U.wall === "filling" && U.talk) {
@@ -4044,12 +4046,53 @@ function pivotApply(q, label) {
   if (q.pivot === "anchor") return label === "None of these" ? null : `Loved ${label} lately; something in that spirit`;
   return `${q.question} → ${label}`;
 }
+// (Dec 16 2026, owner: "I want something new", then a 1974 film came back as number 1) the plain facts the picker found in
+// their words (how recent, how long, language, genres ruled out) become limits: titles that break them leave the running
+// (still on the wall, never picked or asked about), the open card is redone if it shows one, and when fewer than 3 are
+// left the app finds more that meet them before anything is offered. Mood and story stay with the picker, by meaning.
+function applyLimits(lim, fun) {
+  const before = B.limitsText(U.brief);
+  B.applyPatch(U.brief, lim);
+  const now = B.limitsText(U.brief); if (now === before) return;
+  saveBrief(); renderBrief(); logStep("limits", now || "none", [], "picker");
+  afterLimits(fun);
+}
+async function afterLimits(fun) {
+  if (U.fun !== fun || U.final) return;
+  const ok = (id) => !id || fun.limits(fun.titles.get(id));
+  if (fun.alive().length < 3) await findMore(fun);
+  if (U.fun !== fun || U.final) return;
+  const q = fun.open();
+  if (q?.offer) { q.top = fun.alive().slice(0, 3); delete q.shown; }
+  else if (q?.pivot && Object.values(q.ids || {}).some((id) => !ok(id))) { const p = makePivot(); if (p) fun.swapLast(p); }
+  paintWall(); renderQ(); nightWall();
+}
+// fewer than 3 up front: more that fit (and meet their limits) join before the next question or offer; "Finding more
+// films that fit…" shows meanwhile. Gives up after ~20 s so the questions never stall.
+async function findMore(fun) {
+  if (U.finding || !fun) return;
+  U.finding = true; renderQ();
+  const until = Date.now() + 20000;
+  try {
+    while (U.moreBusy && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+    for (let k = 0; k < 2 && Date.now() < until && U.fun === fun && !U.final && fun.alive().length < 3; k++) {
+      const before = fun.all().length;
+      await Promise.race([addMore({ need: 8 }), new Promise((r) => setTimeout(r, Math.max(0, until - Date.now())))]);
+      if (fun.all().length === before) break;
+    }
+  } finally { U.finding = false; if (U.fun === fun) renderQ(); }
+}
 function pivotBoost() {
   const fun = U.fun; if (!fun) return;
   busyWhile(rankBoost(() => U.fun === fun)).then(() => { if (U.fun !== fun || U.final) return; paintWall(); renderQ(); nightWall(); maybeAddMore(); });
 }
 // after any change: repaint, then the next question (an offer, a written question or an open one)
 async function funAfter(was) {
+  const fun = U.fun;
+  if (!U.final && !fun.open() && fun.alive().length < 3 && U.foundAt !== fun.signals()) {
+    U.foundAt = fun.signals(); await findMore(fun);
+    if (U.fun !== fun) return { ok: true, next: "" };
+  }
   let q = U.fun.nextQuestion();
   // (Dec 16 2026, owner: "I don't know what I want, that's why I'm here") two answers in a row that moved nothing, or
   // nothing written to ask: another kind of question in place of "What else matters?"
@@ -4110,7 +4153,10 @@ async function rankBoost(still = null) {
   try {
     for (const [n, plot] of [[36, 110]]) {
       try {
-        const r = await fn({ media_type: U.brief.media, notes: B.notesForPicker(U.brief), rank: rowsOf(n, plot), kind: U.wish?.kind, soft: true, group: U.mode === "night", people }, "usher-pick");
+        const fun = U.fun;
+        const r = await fn({ media_type: U.brief.media, notes: B.notesForPicker(U.brief), rank: rowsOf(n, plot), kind: U.wish?.kind, soft: true, group: U.mode === "night", people,
+          read_limits: true, limits_now: B.limitsText(U.brief) }, "usher-pick");
+        if (r?.limits && Object.keys(r.limits).length && U.fun === fun && (!still || still())) applyLimits(r.limits, fun);
         if (!r || r.error || !Array.isArray(r.fits)) throw new Error(r?.error || "no answer");
         const fits = r.fits.map((i) => ids[i]).filter(Boolean), against = (r.against || []).map((i) => ids[i]).filter((id) => id && !fits.includes(id));
         for (const [k, v] of Object.entries(r.why || {})) if (ids[k]) U.why.set(ids[k], v);
@@ -4165,14 +4211,14 @@ function maybeAddMore() {
   if (fun.alive().length >= (F.ADD_BELOW || 8) || fun.all().length >= (F.CAP || 40)) return;
   addMore();
 }
-async function addMore() {
+async function addMore({ need = 0 } = {}) {
   const fun = U.fun; if (!fun || !U.wish) return;
   if (U.moreBusy) { U.moreAgain = true; return; }
   U.moreBusy = true;
   try {
     const { ok, score } = wallRules(false), media = U.brief.media, on = new Set(fun.order), seen = seenIds();
     const base = { media_type: media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night" };
-    const room = Math.min(F.ADD_N || 3, (F.CAP || 40) - fun.all().length); if (room <= 0) return;
+    const room = Math.min(need || F.ADD_N || 3, (F.CAP || 40) - fun.all().length); if (room <= 0) return;
     const r = await fn({ ...base, wall: "near", more: true, small: true, look_for: U.wish.look_for, kind: U.wish.kind, exclude: [...on].slice(0, 400),
       agreed: [...U.agreed].filter((id) => !on.has(id) && id.startsWith(media + ":")).slice(0, 300) }, "usher-pick");
     if (U.fun !== fun) return;
@@ -4219,11 +4265,25 @@ async function afterFill(r) {
     : ` (${U.agreed.size ? `${ag} first, marked, then ` : ""}picked from their taste)`;
   goQuiet(`The wall is ready: ${U.wallFrom} titles${how}; answers move titles forward or back, nothing is removed.`);
 }
+// (Dec 16 2026, owner: "the first question showed up and it did not say anything") the moment the first card is on
+// screen, a recorded line in Usher's voice says so (after whatever Usher is saying ends, never over it); the model is only
+// told what happened. Without the recording (or if Usher keeps talking), the model says it live as before.
+const FIRST_Q_CLIP = "load1-Kore-en-9.m4a";
+const QUIET_RULE = `Stay quiet from here: never read a question out loud, never ask one, never tell them to type. If they answer out loud, the app passes it to the card itself; say "Got it" at most.`;
 function goQuiet(about) {
   U.quiet = true;
-  const t = U.talk;
-  if (t) (t.say || t.nudge)(`(App: ${about} Say this now, in one or two short sentences in their language: the questions will show on their screen, they can tap an answer, type, or just say it, and you'll be back when you have a few picks. Then stay quiet: never read a question out loud, never ask one, never tell them to type. If they answer out loud, pass it on and say "Got it" at most.)`);
   renderQ();
+  const t = U.talk; if (!t) return;
+  const live = () => (t.say || t.nudge)(`(App: ${about} Say this now, in one or two short sentences in their language: the questions will show on their screen, they can tap an answer, type, or just say it, and you'll be back when you have a few picks. ${QUIET_RULE})`);
+  if (!t.playClip || !t.lastHeard) return live();
+  (async () => {
+    const until = Date.now() + 6000;
+    while (Date.now() < until && Date.now() - t.lastHeard() < 250) await new Promise((r) => setTimeout(r, 150));
+    if (U.talk !== t) return;
+    if (!(await t.playClip(FIRST_Q_CLIP))) return live();
+    logStep("load clip", "first question", [], "app");
+    t.nudge(`(App: ${about} A recording in your voice has just told them the first question is on their screen and they can tap an answer or just say it. Don't repeat it and don't reply to this. ${QUIET_RULE})`);
+  })();
 }
 async function tapAnswer(label, many = null, qid = null) {
   if (!U.fun?.open() || !U.talk) return;
@@ -4260,6 +4320,64 @@ async function typeAnswer(text, { via = "typed", noted = false } = {}) {
     if (U.fun !== fun || U.final) return;
     paintWall(); nightWall(); maybeAddMore();
   });
+}
+// (Dec 16 2026, owner: he said "I want something new" four times; Usher said "I understand" and the card never moved)
+// what they say out loud while a card is on screen goes to the card from the app itself, the way an assistant's speech
+// goes straight to the app's own handling: an answer on the card if it names one, otherwise the same as typing it. The
+// voice model's own tool call for the same words is skipped (whichever comes first counts). Their words are taken once
+// they pause; a line that only echoes what Usher just said is dropped.
+const HEARD_PAUSE_MS = 1300;
+function heardLine(lines) {
+  const i = lines.length - 1, l = lines[i];
+  if (!l || l.role !== "you") return;
+  if (!U.heard || U.heard.i !== i) U.heard = { i, start: Date.now() };
+  U.heard.text = String(l.text || "").trim();
+  clearTimeout(U.heardT);
+  U.heardT = setTimeout(routeHeard, HEARD_PAUSE_MS);
+}
+const wordsOf = (x) => norm(x).filter((w) => w.length > 2);
+function routedJustNow(text) {
+  const r = U.routed; if (!r || Date.now() - r.at > 12000) return false;
+  if (!text) return true;
+  const a = new Set(wordsOf(r.text)), b = wordsOf(text);
+  return !b.length || b.filter((w) => a.has(w)).length / b.length >= 0.5 || String(text).trim().toLowerCase() === r.label?.toLowerCase();
+}
+function echoOfUsher(text) {
+  const g = [...(U.lines || [])].reverse().find((l) => l.role === "guide"); if (!g) return false;
+  const said = new Set(wordsOf(g.text)), w = wordsOf(text);
+  return w.length >= 3 && w.filter((x) => said.has(x)).length / w.length >= 0.7;
+}
+function matchOption(q, text) {
+  const t = " " + norm(text).join(" ") + " ";
+  if (/^ (doesn t matter|doesnt matter|any|either|either one|anything|no preference|don t mind) $/.test(t)) return "*";
+  const hits = q.options.filter((o) => { const l = norm(o.label).join(" "); return l && (t === ` ${l} ` || t.includes(` ${l} `)); });
+  return hits.length === 1 ? hits[0].label : null;
+}
+async function routeHeard() {
+  const h = U.heard; if (!h || h.done || !h.text) return;
+  if (!U.talk || !U.fun || U.wall === "filling") return;
+  if ((U.voiceActAt || 0) >= h.start) { h.done = true; return; }   // the voice model already acted on these words
+  const text = h.text;
+  if (!/\p{L}{2,}/u.test(text) || echoOfUsher(text)) return;
+  const q0 = U.fun.open(), one = q0 && !q0.open && !q0.offer && matchOption(q0, text);
+  if (norm(text).length < 2 && !one && !sayIntent(text)) return;   // a lone "hmm" or a stray word from the room
+  const done = (label = null) => { h.done = true; U.routed = { text, label, at: Date.now() }; };
+  if (U.final) {   // the picks are on screen: only a clear "keep going" is acted on here; anything else is Usher's to answer
+    if (sayIntent(text) !== "more") return;
+    done("Keep going"); U.talk.active?.(); uHush();
+    const r = await keepGoing(false);
+    if (!r?.error && U.talk) U.talk.nudge(`(App: they said keep going; the picks have gone and the questions are back on screen. Don't talk about the picks. ${QUIET_RULE})`);
+    return;
+  }
+  const q = U.fun.open(); if (!q || q.waiting) return;
+  if (q.offer) {
+    const act = sayIntent(text); if (!act) return;
+    done(act === "good" ? "These look good" : "Keep going");
+    return tapAnswer(act === "good" ? "These look good" : "Keep going", null, q.id);
+  }
+  const hit = q.open ? null : matchOption(q, text);
+  if (hit) { done(hit); return tapAnswer(hit === "*" ? "Doesn't matter" : hit, null, q.id); }
+  done(); return typeAnswer(text, { via: "voice" });
 }
 // Back: the last answer is taken back and its question shows again
 function goBack() {
@@ -4313,6 +4431,11 @@ function renderQ() {
   $("u-ask").classList.toggle("hidden", !U.fun || !!U.final || off);
   applyMic();
   if (q && !q.waiting && U.logged && !U.logged.has(q)) { U.logged.add(q); logStep("question", q.question, q.options.map((o) => o.label), q.source || null); }
+  if (!q && U.finding && U.fun && !U.final && !off) {
+    box.classList.remove("hidden"); box.classList.add("thinking");
+    if (box.dataset.key !== "finding") { box.dataset.key = "finding"; box.innerHTML = `<div class="q-think" role="status"><span class="q-dots"><i></i><i></i><i></i></span><span class="q-shim">Finding more films that fit…</span></div>`; }
+    nightSend("ask", { id: null }); return;
+  }
   if (!q) { box.dataset.key = ""; box.classList.remove("thinking"); nightSend("ask", { id: null }); return; }
   const quiet = hushed(), back = U.fun.canBack(), many = !!U.qMany && U.qMany.id === q.id, front = U.fun.alive().length;
   const key = [q.id, q.waiting ? 1 : 0, quiet ? 1 : 0, back ? 1 : 0, many ? [...U.qMany.on].join("|") : "-", q.offer ? 1 : 0].join(":");
@@ -4494,7 +4617,8 @@ function paintWall() {
 // they're offered: the wall can keep moving behind them, and "These look good" keeps exactly these
 function offerPicks(q) {
   if (!q.shown) {
-    const top = (q.top || U.fun.alive().slice(0, 3)).filter(Boolean), rest = U.fun.all().filter((id) => !top.includes(id));
+    const ok = (id) => id && U.fun.limits(U.fun.titles.get(id));
+    const top = [...(q.top || []).filter(ok), ...U.fun.alive()].filter((id, i, a) => a.indexOf(id) === i).slice(0, 3), rest = U.fun.all().filter((id) => !top.includes(id));
     q.shown = { picks: top, surprise: rest[0] || null };
   }
   return { picks: [...q.shown.picks], surprise: q.shown.surprise, offer: true };

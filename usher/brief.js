@@ -61,6 +61,7 @@ export function passesHard(b, c) {
   if (h.langs.length && c.original_language && !h.langs.includes(c.original_language)) return false;
   if (h.year_from && (c.year ?? 0) < h.year_from) return false;
   if (h.year_to && (c.year ?? 9999) > h.year_to) return false;
+  if (h.max_minutes && b.media === "movie" && c.runtime && c.runtime > h.max_minutes) return false;
   return true;
 }
 
