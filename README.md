@@ -15,6 +15,12 @@ Room icon: the header shows only the room's icon; tap it for the room sheet (swi
 
 Secrets on the edge function: `TMDB_TOKEN`, `GEMINI_API_KEY` plus optional `GEMINI_API_KEY_2`…`GEMINI_API_KEY_5` (each from a different Google Cloud project — every Gemini call rotates through them and moves to the next key on a 429; see `supabase/functions/_shared/gemini.ts`), optional `GEMINI_MODEL`; `extras` optionally takes `GIPHY_KEY` for sticker search.
 
+## Opening fast
+- `index.html` paints the last screen from the phone's storage (the saved cards, `snap`) before any code loads; `app.js` redraws it a moment later and never waits for the sign-in refresh to show it.
+- `sw.js` keeps the app's own files on the phone and serves every open from that copy. A few seconds after opening, the page asks it to check GitHub; if any file changed, the whole set is saved as a new copy and used from the next open (a page left in the background reloads onto it when you come back after 5+ minutes). Add any new file the app loads to `FILES` in `sw.js`.
+- Ways out: open the app with `?fresh=1`, tap **Stuck? Reload fresh** (shows if the code hasn't started after 12 s), or set `OFF = true` in `sw.js` and push (the kill switch: phones drop the saved copy on their next open).
+- The APK shows the logo on the dark background while Chrome starts (splash, `android/app/src/main/res/drawable-xxhdpi/splash.png`).
+
 ## Android app
 GitHub Actions builds a Trusted Web Activity APK on every change under `android/` and publishes it to the
 **apk-latest** release: https://github.com/Aakash10867/movie-swipe/releases/tag/apk-latest

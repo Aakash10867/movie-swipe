@@ -11,7 +11,12 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
-<!-- always load the newest styles/code (GitHub Pages lets phones cache files for 10 min) -->
+<!-- start the handshakes with the database and the poster server while the page is still loading -->
+<link rel="preconnect" href="https://ahqnlsefgledacliljxa.supabase.co" crossorigin>
+<link rel="preconnect" href="https://image.tmdb.org">
+<style>html,body{background:#0e0e10}</style>
+<!-- always load the newest styles/code (GitHub Pages lets phones cache files for 10 min; once the service worker
+     keeps the app's files on the phone it ignores the ?v= and serves its saved copy) -->
 <script>document.write('<link rel="stylesheet" href="style.css?v=' + Date.now() + '">');</script>
 <noscript><link rel="stylesheet" href="style.css"></noscript>
 </head>
@@ -284,7 +289,60 @@
   </div>
 </div>
 
+<!-- instant open: paint the last screen straight from this phone's storage, before any code has loaded (like Instagram
+     opening on its saved feed). app.js takes over a moment later and redraws it properly; nothing here is needed by it. -->
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var show = function (id) { ["login", "setup", "main"].forEach(function (s) { $(s).classList.toggle("hidden", s !== id); }); };
+  var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  // way out if the saved app files are ever broken: drop them and load everything from the network
+  window.msFresh = function () {
+    var go = function () { location.replace(location.pathname + "?fresh=" + Date.now()); };
+    if (!window.caches) return go();
+    caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k.indexOf("ms-shell-") === 0; }).map(function (k) { return caches.delete(k); })); }).then(go, go);
+  };
+  window.msStuck = function () {
+    if ($("ms-stuck")) return;
+    var b = el("button", "", "Stuck? Reload fresh"); b.id = "ms-stuck"; b.onclick = window.msFresh;
+    b.style.cssText = "position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:9999;padding:10px 18px;border-radius:999px;border:0;background:#24242b;color:#f5f5f7;font:600 14px system-ui,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.5)";
+    document.body.appendChild(b);
+  };
+  setTimeout(function () { if (!window.msReady) window.msStuck(); }, 12000);
+  try {
+    if (/[?&#](code|access_token|error)=/.test(location.search + location.hash)) return; // coming back from Google sign-in: app.js finishes it
+    var signedIn = false;
+    for (var i = 0; i < localStorage.length; i++) if (/^sb-.*-auth-token$/.test(localStorage.key(i) || "")) { signedIn = true; break; }
+    if (!signedIn) return show("login");
+    show("main");
+    var snap = JSON.parse(localStorage.getItem("snap") || "null"), d = $("deck");
+    var sent = {}; try { sent = JSON.parse(localStorage.getItem("outbox-" + (snap && snap.uid)) || "{}"); } catch (e) {}
+    var room = (location.search.match(/[?&]room=([^&]+)/) || [])[1]; // a notification for another room opens that room instead
+    var deck = snap && snap.room && snap.deck && Date.now() - snap.ts < 7 * 864e5 && (!room || room === snap.room.id) ? snap.deck.filter(function (t) { return !sent[t.id]; }) : [];
+    if (!deck.length) { d.innerHTML = '<div class="card skeleton boot"><div class="sk-info"><i></i><i></i><i class="short"></i></div></div>'; return; }
+    $("room-title").textContent = snap.room.name;
+    [].forEach.call(document.querySelectorAll("#media-seg button"), function (b) { if (snap.media) b.classList.toggle("on", b.dataset.media === snap.media); });
+    var card = function (t, back) {
+      var c = el("div", "card boot" + (back ? " back" : ""));
+      c.dataset.id = t.id; c.dataset.flung = "boot"; // never reused: app.js draws its own card over this one
+      if (t.poster_path) c.style.backgroundImage = "url(https://image.tmdb.org/t/p/w500" + t.poster_path + ")";
+      c.appendChild(el("div", "shade"));
+      var info = el("div", "info"); info.appendChild(el("div", "t", t.title));
+      var meta = el("div", "meta");
+      if (t.year) meta.appendChild(el("span", "", String(t.year)));
+      if (t.rating) meta.appendChild(el("span", "star", "\u2605 " + t.rating));
+      if (t.genres && t.genres.length) meta.appendChild(el("span", "", t.genres.slice(0, 2).join(" \u00b7 ")));
+      info.appendChild(meta);
+      if (t.overview) info.appendChild(el("div", "ov", t.overview));
+      c.appendChild(info);
+      return c;
+    };
+    if (deck[1]) d.appendChild(card(deck[1], true));
+    d.appendChild(card(deck[0], false));
+  } catch (e) { /* storage blocked or odd data: app.js draws the screen as before */ }
+})();
+</script>
 <script src="supabase.js"></script>
-<script type="module">import("./app.js?v=" + Date.now());</script>
+<script type="module">import("./app.js?v=" + Date.now()).catch(function () { window.msStuck(); });</script>
 </body>
 </html>

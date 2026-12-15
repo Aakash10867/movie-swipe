@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the TWA hands its splash image to Chrome through this folder (androidbrowserhelper LauncherActivity) -->
+<paths>
+    <files-path path="twa_splash/" name="twa_splash" />
+</paths>

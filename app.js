@@ -1,12 +1,10 @@
 const { createClient } = window.supabase;
-// balanced-mix maths shared with the deck function (calibrated recommendations; see mix.js)
-const Mix = await import("./mix.js?v=" + Date.now());
-// what each person has been into lately, as themes (log-odds over TMDB keywords; see topics.js)
-const Topics = await import("./topics.js?v=" + Date.now());
-// swipe directions + the three-way "seen it" split (see gesture.js)
-const G = await import("./gesture.js?v=" + Date.now());
-// room icons: defaults, Noto animated emoji list, "changed 2h ago" (see roomicon.js)
-const RI = await import("./roomicon.js?v=" + Date.now());
+// four helper files, fetched side by side (not one after another, which held up every open):
+// Mix = balanced-mix maths shared with the deck function (calibrated recommendations; see mix.js)
+// Topics = what each person has been into lately, as themes (log-odds over TMDB keywords; see topics.js)
+// G = swipe directions + the three-way "seen it" split (see gesture.js)
+// RI = room icons: defaults, Noto animated emoji list, "changed 2h ago" (see roomicon.js)
+const [Mix, Topics, G, RI] = await Promise.all(["./mix.js", "./topics.js", "./gesture.js", "./roomicon.js"].map((f) => import(f + "?v=" + Date.now())));
 
 const SUPABASE_URL = "https://ahqnlsefgledacliljxa.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFocW5sc2VmZ2xlZGFjbGlsanhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwNzY0MTYsImV4cCI6MjExMjY1MjQxNn0.EmxVbK_VHBy_PK-_KAIBdwOSchAlSGobbYfCQdOI7f0";
@@ -2180,9 +2178,9 @@ $("media-seg").querySelectorAll("button").forEach((b) => b.onclick = () => {
   S.media = b.dataset.media; S.refilling = false; loadDeck(); renderMatches(); renderLibrary();
 });
 
-// initial
-const { data: { session } } = await sb.auth.getSession();
-if (!session) show("login");
+// initial: don't wait for the sign-in check (it can be a network round trip to refresh the token); the saved screen
+// (instantPaint, at the end of this file) shows at once, and onAuthStateChange boots or shows the login when it answers
+sb.auth.getSession().then(({ data: { session } }) => { if (!session) show("login"); }).catch(() => {});
 
 // ---------- install prompt (Android APK / iPhone Add to Home Screen) ----------
 (function installPrompt() {
@@ -3598,6 +3596,26 @@ function saveSnap() {
       deck: S.deck.filter((t) => !t.qcard && (t.back || !S.swipes.has(t.id))).slice(0, 10) }));
   } catch { /* storage full: skip */ }
 }
+// ---------- the app's own files kept on the phone (sw.js) ----------
+// Registered on every phone (not only when notifications are on), a few seconds after opening so it never competes
+// with the first screen. Each open then asks it to check for newer files; a newer version is used from the next open.
+// A page left open in the background reloads itself onto the new version when you come back after a while,
+// unless something is in progress (a sheet, Usher, More like this).
+let updateReady = false, swHiddenAt = 0;
+if ("serviceWorker" in navigator) {
+  setTimeout(() => {
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" })
+      .then((r) => { swReg ||= r; navigator.serviceWorker.controller?.postMessage({ type: "refresh" }); })
+      .catch((e) => console.warn("sw", e));
+  }, 4000);
+  navigator.serviceWorker.addEventListener("message", (e) => { if (e.data?.type === "update-ready") updateReady = true; });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { swHiddenAt = Date.now(); return; }
+    const busy = !$("sheet").classList.contains("hidden") || U.talk || !$("sim").classList.contains("hidden");
+    if (updateReady && swHiddenAt && Date.now() - swHiddenAt > 5 * 60e3 && !busy) location.reload();
+  });
+}
+
 (function instantPaint() {
   let snap; try { snap = JSON.parse(store.get("snap") || "null"); } catch { return; }
   if (!snap?.uid || !snap.room || !snap.deck?.length || Date.now() - snap.ts > 7 * 864e5) return;
@@ -3612,3 +3630,5 @@ function saveSnap() {
   $("room-title").textContent = snap.room.name; renderRoomIcons();
   renderMoodChips(); show("main"); renderDeck();
 })();
+// the code is up: the "Stuck? Reload fresh" pill in index.html is no longer needed
+window.msReady = true; $("ms-stuck")?.remove();
