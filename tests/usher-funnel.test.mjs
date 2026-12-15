@@ -134,4 +134,16 @@ assert.equal(k.preview("Real").length, 10); assert.equal(k.alive().length, 20, "
 const o = new F.Funnel(ts.slice(0, 30), { score });
 assert.ok(o.nextQuestion().open);
 assert.equal(F.matchOption([{ label: "Make us laugh" }, { label: "Edge of the seat" }], "laugh"), "Make us laugh");
+// (Dec 16 2026) films they haven't seen are described, never named: labels, hooks, and written questions naming one are skipped
+{
+  const a = { title: "Deewaar", genres: ["Action", "Crime", "Drama"], original_language: "hi", year: 1975, runtime: 174, overview: "Two brothers grow up poor. One turns to crime." };
+  const b = { title: "Candace", genres: ["Animation", "Comedy"], original_language: "en", year: 2020, runtime: 86, media_type: "movie" };
+  assert.equal(F.traitLabel(a, b), "Hindi action drama, 1975, 2h 54m");
+  assert.equal(F.traitLabel(b, a), "English animated comedy, 2020, 1h 26m");
+  assert.equal(F.hookOf(a), "Two brothers grow up poor.");
+  assert.ok(F.namesTitle({ question: "Something like Deewaar?", answers: ["Yes", "No"] }, ["Deewaar"]));
+  assert.ok(!F.namesTitle({ question: "Should it feel lighter?", answers: ["Up", "Down"] }, ["Up"]));
+  const w = new F.Funnel([{ ...a, id: "movie:1" }, { ...b, id: "movie:2" }]);
+  assert.equal(w.addQuestions([{ question: "More like Deewaar or less?", answers: ["More", "Less"] }, { question: "Laugh or cry?", answers: ["Laugh", "Cry"] }]), 1);
+}
 console.log("usher funnel: all good");

@@ -62,6 +62,8 @@ export class Funnel {
     let n = 0;
     for (const s of list || []) {
       if (!s || !s.question || (s.answers || []).length < 2 || have.has(String(s.question).toLowerCase())) continue;
+      // (Dec 16 2026, owner: "can't judge a movie I haven't seen") a question that names a title on the wall is skipped
+      if (namesTitle(s, [...this.titles.values()].map((t) => t.title))) continue;
       const tags = s.tags instanceof Map ? s.tags : new Map(Object.entries(s.tags || {}));
       const key = "w" + this.nx++;
       this.extra[key] = { question: s.question, answers: s.answers, tags, level: Number(s.level) || 2, lead, source: s.source || "wish" };
@@ -298,4 +300,45 @@ export function startSet(cands, scoreOf, n = START, rnd = Math.random) {
   }
   for (const t of spill) { if (out.length >= n) break; out.push(t); }
   return out;
+}
+
+// (Dec 16 2026, owner: "can't judge a movie I haven't seen") a film on the wall is one they haven't seen, so a question
+// never shows it by name: it's described by what it's like (kind of film, language, year, length) and its story hook.
+const NOUN = ["Drama", "Comedy", "Thriller", "Horror", "Documentary", "Western", "Musical", "Reality"];
+const ADJ = { "Animation": "animated", "Romance": "romantic", "Science Fiction": "sci-fi", "Sci-Fi & Fantasy": "sci-fi", "History": "historical",
+  "Action & Adventure": "action", "War & Politics": "political", "Kids": "kids'", "Music": "music" };
+const LANG = { en: "English", hi: "Hindi", ta: "Tamil", te: "Telugu", ml: "Malayalam", kn: "Kannada", bn: "Bengali", mr: "Marathi", ko: "Korean",
+  ja: "Japanese", fr: "French", es: "Spanish", de: "German", it: "Italian", zh: "Chinese", cn: "Cantonese", pt: "Portuguese", tr: "Turkish" };
+/** "Hindi crime drama" / "Animated comedy" / "Adventure film" from the genres (and the language when it helps). */
+export function kindOf(t, lang = true) {
+  const g = (t?.genres || []).slice(0, 3);
+  const noun = NOUN.find((n) => g.includes(n)) || null;
+  const mod = g.find((x) => x !== noun);
+  const word = (x) => (ADJ[x] || x.toLowerCase());
+  let k = noun ? `${mod ? word(mod) + " " : ""}${noun.toLowerCase()}` : mod ? `${word(mod)} ${t?.media_type === "tv" ? "series" : "film"}` : t?.media_type === "tv" ? "series" : "film";
+  const l = lang && LANG[t?.original_language];
+  if (l) k = `${l} ${k}`;
+  return k.charAt(0).toUpperCase() + k.slice(1);
+}
+const len = (t) => t?.media_type !== "tv" && t?.runtime ? `${Math.floor(t.runtime / 60)}h${t.runtime % 60 ? ` ${t.runtime % 60}m` : ""}` : "";
+/** A short label for a film they haven't seen, set apart from `other` where it can be: "Hindi crime drama, 1975, 2h 54m". */
+export function traitLabel(t, other = null) {
+  const langDiff = !other || other.original_language !== t?.original_language;
+  return [kindOf(t, langDiff), t?.year || "", len(t)].filter(Boolean).join(", ");
+}
+/** The story in a line: the picker's reason it fits if there is one, else the start of the plot, cut at a word. */
+export function hookOf(t, why = "") {
+  const s = String(why || "").trim() || String(t?.overview || "").split(/(?<=[.!?])\s/)[0].trim();
+  if (!s) return "";
+  if (s.length <= 90) return s;
+  return s.slice(0, 88).replace(/\s+\S*$/, "") + "…";
+}
+/** Does a written question (or its answers) name one of these titles? Short one-word titles only count as a whole word. */
+export function namesTitle(q, titles = []) {
+  const text = ` ${[q?.question, ...(q?.answers || [])].join(" | ").toLowerCase()} `;
+  return titles.some((name) => {
+    const n = String(name || "").toLowerCase().trim(); if (n.length < 3) return false;
+    if (n.includes(" ") && n.length >= 6) return text.includes(n);
+    return new RegExp(`[^a-z0-9]${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^a-z0-9]`).test(text) && n.length >= 5;
+  });
 }

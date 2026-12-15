@@ -4047,7 +4047,7 @@ function funNext() {
   const name = (id) => S.titles.get(id)?.title || U.fun.titles.get(id)?.title;
   if (q.offer) {
     const p = offerPicks(q), top = p.picks.map(name).filter(Boolean);
-    return `Say this out loud now: the top 3 clearly lead (${top.join(", ")}), shown big on screen with a 4th as a surprise (${name(p.surprise) || "none"}); ask in one short sentence if they're happy with these or want to keep going (buttons "These look good" / "Keep going"). Don't push. If they say keep going, show others or anything like it, call answer with "Keep going"; if they're happy, call answer with "These look good".`;
+    return `Say this out loud now: the top 3 clearly lead (${top.join(", ")}), shown big on screen with a 4th as a surprise (${name(p.surprise) || "none"}). They most likely haven't seen these, so for each say in a few words what it is (its story and feel), never only its name, and never ask them to compare or judge films by name; then ask in one short sentence if they're happy with these or want to keep going (buttons "These look good" / "Keep going"). Don't push. If they say keep going, show others or anything like it, call answer with "Keep going"; if they're happy, call answer with "These look good".`;
   }
   if (q.open && q.waiting) return "Say ONE short line now that you're looking at what's left (like \"Let me see what tells these apart…\"). Don't ask a question yet: the app sends the next question in a few seconds.";
   if (q.open && q.about) return `They wanted to keep going past ${q.about.map(name).filter(Boolean).join(", ")}. Ask now, out loud, in one short sentence, what isn't quite right about those (too heavy? not the right story?). Pass what they say to update_brief; those titles move behind the others.`;
@@ -4066,6 +4066,22 @@ const EVENING = [
   { question: "Laugh or cry tonight?", options: ["Laugh", "A good cry", "Neither, just gripped"] },
 ];
 const tOf = (id) => S.titles.get(id) || U.fun?.titles.get(id) || null;
+// a film they've seen and liked that's closest by kind to the titles up front (shared genres, then language and era);
+// in Movie Night one that others in the room have seen too comes first. Null when they've marked none as seen.
+function seenAnchor(pool, skip = new Set()) {
+  const mine = [...S.swipes.values()].filter((x) => x.status === "watched" && x.liked === true && x.titles?.id && x.titles.media_type === U.brief.media && !skip.has(x.titles.id));
+  if (!mine.length) return null;
+  const top = pool.slice(0, 6).map(tOf).filter(Boolean); if (!top.length) return null;
+  const others = U.mode === "night" ? S.members.filter((m) => m.id !== S.user.id) : [];
+  const score = (t) => {
+    let s = 0;
+    for (const w of top) { const g = new Set(w.genres || []); s += (t.genres || []).filter((x) => g.has(x)).length + (w.original_language === t.original_language ? 0.5 : 0)
+      + (Math.abs((w.year || 2000) - (t.year || 2000)) <= 10 ? 0.3 : 0); }
+    if (others.length) s += 3 * others.filter((m) => swipeOf(m.id, t.id)?.status === "watched").length / others.length;
+    return s + Math.random() * 0.2;
+  };
+  return mine.map((x) => x.titles).sort((a, b) => score(b) - score(a))[0] || null;
+}
 // (Dec 16 2026, owner: "if I knew what to look for, I would ask you") there is always one of these to ask: when every
 // kind has been used up, the films already paired or guessed come round again rather than an empty open question
 function makePivot() {
@@ -4081,26 +4097,32 @@ function makePivot1() {
     const kind = PIVOTS[(U.pivots || 0) % PIVOTS.length]; U.pivots = (U.pivots || 0) + 1;
     const mk = (question, labels, ids = null, extra = {}) => ({ facet: "pivot" + U.pivots, pivot: kind, source: "pivot:" + kind, question,
       options: labels.map((label) => ({ label })), ids, ...extra });
-    if (kind === "pair" && pool.length >= 2) {
+    if (kind === "pair" && pool.length >= 2 && F.traitLabel) {
+      // (Dec 16 2026, owner: "can't judge a movie I haven't seen") the two films are described by what they are and their
+      // story, never by title or poster: a film on the wall is one they haven't seen
       const a = pool.find((id) => ![...used.pairs].some((p) => p.includes(id))) || pool[0], ta = tOf(a); if (!ta) continue;
       const diff = (id) => { const t = tOf(id); if (!t) return -1; const g1 = new Set(ta.genres || []), g2 = t.genres || [];
         const shared = g2.filter((g) => g1.has(g)).length, all = new Set([...g1, ...g2]).size || 1;
         return (1 - shared / all) + Math.min(1, Math.abs((t.year || 2000) - (ta.year || 2000)) / 30) + (t.original_language !== ta.original_language ? 0.5 : 0); };
-      const b = pool.filter((id) => id !== a && !used.pairs.has(a + "|" + id)).sort((x, y) => diff(y) - diff(x))[0], tb = tOf(b); if (!tb) continue;
+      const b = pool.filter((id) => id !== a && !used.pairs.has(a + "|" + id) && F.traitLabel(tOf(id), ta) !== F.traitLabel(ta, tOf(id))).sort((x, y) => diff(y) - diff(x))[0], tb = tOf(b);
+      if (!tb) { used.pairs.add(a + "|"); continue; }
       used.pairs.add(a + "|" + b);
-      const la = ta.title, lb = tb.title === ta.title ? `${tb.title} (${tb.year})` : tb.title;
-      return mk("Which would you rather watch tonight?", [la, lb, "Neither"], { [la]: a, [lb]: b });
+      const la = F.traitLabel(ta, tb), lb = F.traitLabel(tb, ta);
+      return mk("Which sounds better tonight?", [la, lb, "Neither"], { [la]: a, [lb]: b }, { hooks: { [la]: F.hookOf(ta, U.why?.get(a)), [lb]: F.hookOf(tb, U.why?.get(b)) } });
     }
     if (kind === "guess") {
-      const g = pool.find((id) => !used.guessed.has(id)), t = tOf(g); if (!t) continue;
-      used.guessed.add(g);
-      return mk(`Something like ${t.title}?`, ["Yes, like that", "Lighter", "Darker", "Newer", "Less known"], { _: g });
+      // (Dec 16 2026, owner) "Something like X?" only names a film they've SEEN and liked (in Movie Night, one others in the
+      // room have seen too comes first), the closest to what's up front by kind; none seen: this kind is skipped
+      const anchor = seenAnchor(pool, used.guessed); if (!anchor) continue;
+      used.guessed.add(anchor.id); if (!S.titles.has(anchor.id)) S.titles.set(anchor.id, anchor);
+      return mk(`Something like ${anchor.title}, which you've seen?`, ["Yes, like that", "Lighter", "Darker", "Newer", "Less known"], { _: anchor.id }, { seen: true });
     }
     if (kind === "evening" && used.ev < EVENING.length) { const e = EVENING[used.ev++]; return mk(e.question, e.options); }
     if (kind === "avoid" && !used.avoid) { used.avoid = true; return mk("What would ruin tonight?", ["Too slow", "Too sad", "Too long", "Subtitles", "Too violent"]); }
     if (kind === "anchor") {
       const mine = [...S.swipes.values()].filter((x) => x.titles?.media_type === U.brief.media && x.titles?.id && !used.anchors.has(x.titles.id));
-      const loved = mine.filter((x) => x.status === "watched" && x.liked === true), pick = (loved.length >= 3 ? loved : mine.filter((x) => x.status === "want" || (x.status === "watched" && x.liked === true)));
+      // (Dec 16 2026, owner) only films they've seen and liked: a Want title is one they haven't seen
+      const pick = mine.filter((x) => x.status === "watched" && x.liked === true);
       const four = pick.sort(() => Math.random() - 0.5).slice(0, 4).map((x) => x.titles); if (four.length < 2) continue;
       four.forEach((t) => { used.anchors.add(t.id); if (!S.titles.has(t.id)) S.titles.set(t.id, t); });
       const ids = {}; four.forEach((t) => { ids[t.title] = t.id; });
@@ -4116,13 +4138,16 @@ function pivotApply(q, label) {
     const both = Object.values(ids);
     if (label === "Neither") { fun.keep([], [], both); return `Neither ${name(both[0])} nor ${name(both[1])} appeals tonight`; }
     const pick = ids[label], other = both.find((id) => id !== pick);
-    fun.keep([pick], [pick], []); return `Would rather watch ${name(pick)} than ${name(other)} tonight`;
+    fun.keep([pick], [pick], []); return `From the descriptions, ${label} (${name(pick)}) sounds better tonight than ${name(other)}`;
   }
   if (q.pivot === "guess") {
     const g = ids._, t = tOf(g) || {};
-    if (label === "Yes, like that") { fun.keep([g], [g], []); return `Something like ${t.title}`; }
+    if (q.seen) {   // the anchor is a film they've seen, not one on the wall: move up the wall's titles most like it
+      const near = (id) => { const w = tOf(id); const g = new Set(t.genres || []); return (w?.genres || []).filter((x) => g.has(x)).length; };
+      if (label === "Yes, like that") { const like = fun.all().filter((id) => near(id) > 0).sort((x, y) => near(y) - near(x)).slice(0, 12); if (like.length) fun.keep(like, like, []); return `Something like ${t.title} (they've seen it and liked it)`; }
+    } else if (label === "Yes, like that") { fun.keep([g], [g], []); return `Something like ${t.title}`; }
     if (label === "Newer") { const newer = fun.all().filter((id) => (tOf(id)?.year || 0) > (t.year || 0)); if (newer.length) fun.keep(newer.slice(0, 15), newer.slice(0, 15), []); }
-    return `Like ${t.title}, but ${label.toLowerCase()}`;
+    return `Like ${t.title}${q.seen ? " (seen it)" : ""}, but ${label.toLowerCase()}`;
   }
   if (q.pivot === "avoid") return `Would ruin tonight: ${label.toLowerCase()}`;
   if (q.pivot === "anchor") return label === "None of these" ? null : `Loved ${label} lately; something in that spirit`;
@@ -4141,7 +4166,7 @@ function applyLimits(lim, fun) {
 }
 async function afterLimits(fun) {
   if (U.fun !== fun || U.final) return;
-  const ok = (id) => !id || fun.limits(fun.titles.get(id));
+  const ok = (id) => !id || !fun.titles.has(id) || fun.limits(fun.titles.get(id));
   if (fun.alive().length < 3) await findMore(fun);
   if (U.fun !== fun || U.final) return;
   const q = fun.open();
@@ -4565,7 +4590,10 @@ function renderQ() {
   let body = "";
   if (q.pivot === "pair") {
     const opts = q.options.filter((o) => q.ids?.[o.label]);
-    body = `<div class="q-pair">${opts.map((o) => `<button class="q-pc" data-o="${esc(o.label)}">${thumb(q.ids[o.label], true)}<span>${esc(o.label)}</span></button>`).join("")}</div>
+    body = q.hooks   // (Dec 16 2026) described, not shown: no title, no poster
+      ? `<div class="q-rows">${opts.map((o) => `<button class="q-row q-desc" data-o="${esc(o.label)}"><span class="q-l"><b>${esc(o.label)}</b>${q.hooks[o.label] ? `<span class="q-hook">${esc(q.hooks[o.label])}</span>` : ""}</span></button>`).join("")}
+        <button class="q-row any" data-o="Neither"><span class="q-l">Neither</span></button></div>`
+      : `<div class="q-pair">${opts.map((o) => `<button class="q-pc" data-o="${esc(o.label)}">${thumb(q.ids[o.label], true)}<span>${esc(o.label)}</span></button>`).join("")}</div>
       <div class="q-rows"><button class="q-row any" data-o="Neither"><span class="q-l">Neither</span></button></div>`;
   } else if (q.open) {
     body = q.about ? `<div class="q-chips">${KEEP_CHIPS.map((c) => `<button class="q-chip" data-t="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : "";

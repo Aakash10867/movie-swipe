@@ -280,6 +280,7 @@ ${ts.map((t: any, i: number) => `${i}. ${t.line}`).join("\n")}
 
 Write ${n} questions that help THIS person pick among THESE titles for THIS wish. Think about what really differs between these stories that would matter to someone who asked for this: for example what the trouble is, how it ends, how heavy or hopeful it gets, one person or a group, real or made up, the setting, the pace, the kind of hero. ${next ? "Go a level deeper than what was already answered." : "Start broad (level 1) and get more specific (level 3)."} Skip anything their taste or earlier answers already settle. Genre, year, length, language or fame only if the wish makes them matter.
 Each question: short, warm, spoken style, at most 9 words; 2 or 3 answers of at most 4 words. The answers should split the titles close to half and half (never one answer for almost all of them).
+Never name a film or series in a question or an answer: they haven't seen these titles, so they can't say whether they want something "like" one or which of two they prefer. Ask about what the stories are like instead.
 Then tag every title: one character per question, in order: the index of the answer that fits it (0, 1 or 2), or "-" if you can't tell from what you know of the film.
 Return JSON: {"questions": [{"q": string, "answers": [string], "level": 1|2|3}], "tags": [string for title 0, string for title 1, ...]}`;
       try {
