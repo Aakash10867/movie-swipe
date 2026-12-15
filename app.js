@@ -3826,30 +3826,59 @@ async function fillWall({ fresh = false } = {}) {
 // fills the gap ("Now I'm looking a bit further…"), picked for the step on screen; its next live line queues after it.
 const LOAD_CLIPS = [[0, 1], [0, 2], [1, 3], [1, 6], [2, 4], [2, 7], [-1, 5], [-1, 8]];   // [step (-1 any), clip no.]
 const loadClip = (n) => `load1-Kore-en-${n}.m4a`;
+// (Dec 16 2026, owner: "I would love to have at least one being played when that event starts… then I'll know that
+// something is updating") each step starts with its own recording the moment it lights up: Usher finishes a sentence
+// that is nearly done or fades out smoothly, and a recording still playing is let finish first. The step's second
+// recording fills a real silence of 4 s, counted from the last sound heard (sending Usher news no longer resets it:
+// in his try Usher didn't voice the news, and the resets kept every recording from playing).
+const STEP_WAIT = [6000, 3000, 3000];   // how long a live sentence may run on before the step's recording: the first step waits for Usher's own opening line
 function narrateStart(gen) {
-  U.narr = { gen, q: [], said: new Set(), clips: new Set(), sentAt: Date.now() };
+  U.narr = { gen, q: [], said: new Set(), clips: new Set(), sentAt: Date.now(), clipping: null, mute: 0, missed: 0, heardAtSend: 0 };
   U.talk?.preloadClips?.([...LOAD_CLIPS.map(([, k]) => loadClip(k)), FIRST_Q_CLIP]);
+  stepClip(0, 1200);   // a moment for Usher's own opening line to start, so it is let finish rather than dropped
   (async () => {
     await new Promise((r) => setTimeout(r, 2500));   // its own first line ("let me pull up what fits…") goes first, uncut
     while (U.narr?.gen === gen && U.wall === "filling" && U.talk) {
       await new Promise((r) => setTimeout(r, 300));
       const n = U.narr, t = U.talk;
       if (!n || n.gen !== gen || U.wall !== "filling" || !t) break;
-      const now = Date.now();
+      if (n.clipping) continue;   // a step's recording is on its way or playing: Usher's news waits for it
+      const now = Date.now(), heard = t.lastHeard ? t.lastHeard() : now;
+      // news Usher didn't say out loud: after two of those, news goes every 8 s at most (not every 3.5 s)
+      if (n.heardAtSend && now - n.sentAt > 5000) { n.missed = heard > n.heardAtSend ? 0 : n.missed + 1; n.heardAtSend = 0; }
       if (t.isFree ? t.isFree() : false) {
         const fact = n.q[0] || spareFact(n);
-        if (fact && now - n.sentAt > 1500) {
+        if (fact && now - n.sentAt > (n.missed >= 2 ? 8000 : 1500)) {
           const sent = t.nudgeIfFree(`(App, while the wall fills: ${fact} Say ONE short, natural sentence about this in your own words, warm, like thinking out loud with them. No question. Don't repeat anything you've already said. Don't mention the app or a wall.)`);
-          if (sent) { n.sentAt = now; if (n.q[0] === fact) n.q.shift(); continue; }
+          if (sent) { n.sentAt = now; n.heardAtSend = heard || 1; if (n.q[0] === fact) n.q.shift(); continue; }
         }
       }
-      // nothing heard from Usher for 4.5 s, and nothing asked of it in the last 4 s: a recorded line
-      if (t.playClip && t.lastHeard && (U.lang || "en") === "en" && now - t.lastHeard() > 4500 && now - n.sentAt > 4000) {
+      // nothing heard from Usher for 4 s: the step's next recording (its live line, if one comes, queues after it)
+      if (t.playClip && t.lastHeard && (U.lang || "en") === "en" && now - heard > 4000 && now - n.mute > 4000) {
         const step = U.fillStep ?? -1, c = LOAD_CLIPS.find(([s, k]) => (s === step || s === -1) && !n.clips.has(k)) || null;
-        if (c) { n.clips.add(c[1]); if (await t.playClip(loadClip(c[1]))) logStep("load clip", String(c[1]), [], "app"); }
+        if (c) { n.clips.add(c[1]); if (await t.playClip(loadClip(c[1]))) logStep("load clip", `${c[1]} after a silence`, [], "app"); else n.mute = Date.now(); }
       }
     }
   })();
+}
+// the recording that opens step i, played at once (see above); one at a time, in step order
+function stepClip(i, delay = 0) {
+  const n = U.narr, t = U.talk;
+  if (!n || i < 0 || !t?.playNow || (U.lang || "en") !== "en") return;
+  const c = LOAD_CLIPS.find(([s, k]) => s === i && !n.clips.has(k));
+  if (!c) return;
+  n.clips.add(c[1]);
+  const shown = Date.now(), prev = n.clipping || Promise.resolve();
+  const run = prev.then(async () => {
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    if (U.narr !== n || U.wall !== "filling" || U.talk !== t) return;
+    if (await t.playNow(loadClip(c[1]), { waitMs: STEP_WAIT[i] ?? 3000, clipWaitMs: 15000 }))
+      logStep("load clip", `${c[1]} at "${FILL_STEPS[i]}", ${((Date.now() - shown) / 1000).toFixed(1)} s after the step began`, [], "app");
+    await new Promise((r) => setTimeout(r, 400));
+    while (U.narr === n && t.isPlayingClip?.()) await new Promise((r) => setTimeout(r, 200));   // Usher's news waits until it has ended
+  }).catch(() => {});
+  n.clipping = run;
+  run.finally(() => { if (n.clipping === run) n.clipping = null; });
 }
 const narrate = (fact) => { if (U.narr && U.wall === "filling") U.narr.q.push(fact); };
 function spareFact(n) {   // no news right now: a film on the wall not talked about yet, in wall order (best fits first)
@@ -3865,6 +3894,7 @@ function spareFact(n) {   // no news right now: a film on the wall not talked ab
 // the three steps of the first load, shown under the count while Usher talks them through (-1: gone)
 const FILL_STEPS = ["Checking your list", "Looking further", "Reading the stories"];
 function fillSteps(i) {
+  if (i > 0 && i !== U.fillStep) stepClip(i);
   U.fillStep = i;
   let el = $("u-steps");
   if (i < 0) { el?.remove(); return; }

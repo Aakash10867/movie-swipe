@@ -346,6 +346,9 @@ export function createTalk(opts) {
   // The audio clock is continuous across short gaps in one answer, and gets a new id for the next answer.
   let nextAt = 0, quietTimer = null, idleTimer = null, maxTimer = null, wrapTimer = null, lastActive = 0, slow = false;
   const playing = new Set();
+  const clipSrcs = new Set();    // the recordings among what is playing (they are never faded for a step change, only waited for)
+  let clipEnd = 0;               // audio-clock time when the recordings queued so far end
+  const FADE_MS = 900;           // a stop for a screen change or a tap: long enough to sound like a fade-out, not a cut
   const clipBytes = new Map();   // intro recordings already asked for: name -> Promise of its bytes (or null)
   let openPending = 0, curVoice = null, curLang = "en", lastFiller = 0;   // articles being fetched for the guide, the voice and language of this conversation, the filler played last
   const opened = new Map();      // story id -> the article's answer (a promise); an article is fetched once per conversation
@@ -406,10 +409,17 @@ export function createTalk(opts) {
 
   function interrupt(fadeMs = 0) {   // the reader started talking over the guide (or tapped): stop, with a short fade so it never clicks off mid-word
     const srcs = [...playing]; playing.clear();
-    for (const s of srcs) s.onended = null;
+    for (const s of srcs) { s.onended = null; clipSrcs.delete(s); }
     if (fadeMs && ctx && voiceOut && srcs.length) {
       const g = voiceOut, t = ctx.currentTime, stopAt = t + fadeMs / 1000;
-      try { g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0.0001, stopAt); } catch { /* old browsers: stops below */ }
+      // (Dec 16 2026, owner: "make the fade feel not abrupt but smooth") a cosine curve, not a straight line: the volume
+      // eases off at first and settles gently into silence, so there is no corner at either end
+      try {
+        g.gain.cancelScheduledValues(t);
+        const from = g.gain.value, n = 64, curve = new Float32Array(n);
+        for (let i = 0; i < n; i++) curve[i] = Math.max(0.0001, from * 0.5 * (1 + Math.cos(Math.PI * i / (n - 1))));
+        g.gain.setValueCurveAtTime(curve, t, fadeMs / 1000);
+      } catch { try { g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0.0001, stopAt); } catch { /* old browsers: stops below */ } }
       for (const s of srcs) { try { s.stop(stopAt + 0.02); } catch { /* already stopped */ } }
       voiceOut = null;   // the next speech gets a fresh path at full volume
       setTimeout(() => { try { g.disconnect(); } catch { /* done */ } }, fadeMs + 300);
@@ -558,10 +568,10 @@ export function createTalk(opts) {
       src.buffer = buf; src.connect(outNode());
       const at = Math.max(ctx.currentTime + 0.02, nextAt);
       src.start(at); nextAt = at + buf.duration;
-      playing.add(src); lastAudioAt = Date.now();
+      playing.add(src); clipSrcs.add(src); clipEnd = nextAt; lastAudioAt = Date.now();
       touch(); set("speaking");
       src.onended = () => {
-        playing.delete(src); lastAudioAt = Date.now();
+        playing.delete(src); clipSrcs.delete(src); lastAudioAt = Date.now();
         clearTimeout(quietTimer);
         quietTimer = setTimeout(() => { if (!playing.size && !ending && micOn) set("listening"); }, 250);
       };
@@ -572,9 +582,14 @@ export function createTalk(opts) {
   // the screen goes first, whatever the guide is saying: it may finish a sentence that is nearly done (up to `waitMs`),
   // otherwise its voice fades out over a third of a second; the rest of that reply (already made, waiting in the phone's
   // queue) is dropped, and the recording starts at once. playClip alone queued behind it all.
-  async function playNow(name, { waitMs = 2000 } = {}) {
+  // (Dec 16 2026) a recording that is playing is let finish when it ends within `clipWaitMs`; the new one follows it
+  async function playNow(name, { waitMs = 2000, clipWaitMs = waitMs } = {}) {
     if (!ctx || ending || !name) return false;
     const bytes = fetchClip(name);   // already downloaded at the start (preloadClips); this is the same promise
+    if (clipSrcs.size && (clipEnd - ctx.currentTime) * 1000 <= clipWaitMs) {
+      const until = Date.now() + clipWaitMs + 300;
+      while (!ending && clipSrcs.size && Date.now() < until) await wait(80);
+    }
     if (playing.size) {
       const c = turnClockActive && turnTotal ? Math.max(0, turnTotal - (ctx.currentTime - turnStart)) * 1000 : Infinity;
       const until = Date.now() + Math.min(waitMs, c + 150);
@@ -584,7 +599,7 @@ export function createTalk(opts) {
     const fading = playing.size > 0;
     hush();   // fades what's left (if anything), drops the rest of that reply and any line still waiting
     if (!(await bytes)) return false;
-    if (fading) await wait(380);   // the fade ends
+    if (fading) await wait(FADE_MS + 30);   // the fade ends
     return playClip(name);
   }
   async function openArticle(raw) {
@@ -790,7 +805,7 @@ export function createTalk(opts) {
   function hush() {
     sayId++;
     if (inTurn) { dropOld = true; clearTimeout(dropTimer); dropTimer = setTimeout(() => { dropOld = false; }, 30000); }
-    interrupt(350); inTurn = false;
+    interrupt(FADE_MS); inTurn = false;
   }
   // now: the screen just changed, so the line goes at once (whatever the guide was saying is stopped first); otherwise it
   // waits until the guide has finished, at most 12 s, and is dropped if a newer line came meanwhile
@@ -926,6 +941,7 @@ export function createTalk(opts) {
     isFree: () => !ending && free(),
     // (Dec 16 2026) the load talk-through: when the guide was last heard (now, if it is playing) and a recorded line to fill a gap
     lastHeard: () => (playing.size ? Date.now() : lastAudioAt),
+    isPlayingClip: () => clipSrcs.size > 0,
     playClip: (name) => playClip(name),
     playNow: (name, opts) => playNow(name, opts),
     preloadClips: (names) => { for (const n of names || []) fetchClip(n); },
