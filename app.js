@@ -2144,7 +2144,7 @@ function renderMatches() {
     html += `<div class="mmore-h">${pool.length ? "More in this room" : `Nothing new to pick from yet`}</div><div class="mgroup">` + rows.map((r) => {
       const open = S.mOpen.has(r.key), vis = S.mOpen.has(r.key + "+") ? r.list : r.list.slice(0, 12);
       return `<button class="mrow${open ? " open" : ""}" data-open="${r.key}"><span class="mrow-t"><b>${esc(r.name)}</b><small>${esc(r.sub)}</small></span><span class="n">${r.list.length}</span><svg class="chev" viewBox="0 0 8 12" width="8" height="12" aria-hidden="true"><path d="M1.5 1.5 6 6l-4.5 4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg></button>`
-        + (open ? `<div class="mrow-body"><div class="mgrid">${vis.map((m) => mtile(m.t, { info: r.info ? r.info(m.t) : undefined })).join("")}</div>${r.list.length > vis.length ? `<button class="mbtn sm" data-open="${r.key}+">Show all ${r.list.length}</button>` : ""}</div>` : "");
+        + (open ? `<div class="mrow-body"><div class="mrow-in"><div class="mgrid">${vis.map((m) => mtile(m.t, { info: r.info ? r.info(m.t) : undefined })).join("")}</div>${r.list.length > vis.length ? `<button class="mbtn sm" data-open="${r.key}+">Show all ${r.list.length}</button>` : ""}</div></div>` : "");
     }).join("") + `</div>`;
   }
   $("matches").innerHTML = html || `<div class="none">No matches yet.<br>When the room agrees on a ${S.media === "movie" ? "film" : "series"}, it shows up here.</div>`;

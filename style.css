@@ -642,7 +642,8 @@ emoji-picker { width: 100%; height: 320px; --background: var(--panel); --border-
 .mrow .n { color: var(--muted); font-size: 14px; font-weight: 500; }
 .mrow .chev { color: var(--muted); flex: none; }
 .mrow.open .chev { transform: rotate(90deg); }
-.mrow-body { padding: 4px 16px 16px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+/* the spacing sits on an inner box, so the row's height can grow from (and fold to) nothing smoothly */
+.mrow-in { padding: 4px 16px 16px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
 .mrow-body .mgrid { width: 100%; }
 @media (min-width: 560px) { .mgrid { grid-template-columns: repeat(3, 1fr); } }
 #tab-matches .tonight-row #btn-tonight, #tab-matches .tonight-row #btn-decide { flex: 1; width: auto; margin: 0; }
