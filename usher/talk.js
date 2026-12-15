@@ -50,6 +50,9 @@ export const WRAP_UP_SECONDS = 20;       // before the longest conversation ends
 export const STILL_WAIT_SECONDS = 25;    // after the quiet spell, the guide asks "Still there?"; it ends only if nothing comes this long after
 const MAX_RENEWS = 5;                    // a talk quietly reconnects (same session, new token) up to this many times: about 48 minutes in all
 const RENEW_BEFORE_S = 30;               // this long before the token's limit, at a quiet moment
+// (Dec 15 2026, owner: the first question showed but wasn't said until he tapped) only Usher's actual voice holds a line
+// back: a reply that has produced no sound or words for this long is treated as over (a tool call no longer counts)
+const TURN_QUIET_MS = 3500;
 const SAY_CHECK_MS = 6000;               // a line the app must have said out loud: not heard within this long, it is sent again (once)
 const TEXT_MAX = 1500;                   // the longest message the app sends the guide (it was 300 and cut the question off the end)
 
@@ -607,7 +610,8 @@ export function createTalk(opts) {
         interrupted: () => { if (mine()) { inTurn = false; interrupt(); } },
         toolReplied: () => { toolReplyAt = Date.now(); },
         turnComplete: () => { if (!mine()) return; touch(); inTurn = false; turnCompleteSeen = true; if (askEnd) silentAt = Date.now(); introWake?.(); if (state === "thinking" && !playing.size) set("listening"); o.onTurnComplete(); },
-        tool: () => { inTurn = true; lastOutAt = Date.now(); if (askEnd && !firstTool) firstTool = Date.now(); toolCount++; },
+        // (Dec 15 2026) a tool call isn't speech: it no longer holds the next line back
+        tool: () => { lastOutAt = Date.now(); if (askEnd && !firstTool) firstTool = Date.now(); toolCount++; },
         highlight: (id) => { touch(); o.onHighlight(id); },
         open: openArticle,
         call: o.onCall,       // Movie Swipe
@@ -682,7 +686,7 @@ export function createTalk(opts) {
   // anything from the app waits until the guide has finished its reply (its turn is complete and its voice has played
   // out) and the person isn't talking, so a new message never cuts the guide off mid-sentence.
   const free = () => ready && !renewing && !playing.size && Date.now() - lastAudioAt > 400 && Date.now() - lastUserAt > 1200
-    && (!inTurn || Date.now() - lastOutAt > 15000);   // a reply that went quiet 15 s ago without saying it ended counts as ended
+    && (!inTurn || Date.now() - lastOutAt > TURN_QUIET_MS);   // a reply that has said nothing for a few seconds counts as ended
   async function whenFree(maxMs) {
     const until = Date.now() + maxMs;
     while (!ending && Date.now() < until && !free()) await wait(200);
@@ -707,7 +711,7 @@ export function createTalk(opts) {
         const at = Date.now();
         sendText(text); inTurn = true; lastOutAt = at;
         await wait(SAY_CHECK_MS);
-        if (!ending && id === sayId && lastOutAt <= at && lastUserAt < at && !playing.size) {
+        if (!ending && id === sayId && lastAudioAt < at && lastUserAt < at && !playing.size) {   // only real voice counts as said
           o.onMetric?.({ resaid: true });
           sendText(`(App: you haven't said this yet. Say it out loud now, in one or two short sentences.) ${text}`);
         }

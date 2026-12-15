@@ -3606,6 +3606,18 @@ async function uUpdateBrief(a) {
     return { ok: true, next: "A new wall is filling. Say one short line and wait for the app message with the first question." };
   }
   for (const id of p.reject_ids || []) U.fun.reject(id);
+  // (Dec 15 2026, owner: saying "keep going" did nothing until he asked about the button) with the top 3 or the picks on
+  // screen, "keep going" / "show me others" and "these look good" work like the buttons. Longer words after "keep going"
+  // still go on as what's not right about those (below).
+  const act = a.note && !p.reject_ids?.length && (U.final || U.fun.open()?.offer) ? sayIntent(a.note) : null;
+  if (act === "good") {
+    if (U.final) return { ok: true, next: "They're happy with Usher's picks. Ask in one short sentence which one they'll watch." };
+    return await funAnswer("These look good", "voice");
+  }
+  if (act === "more") {
+    const r = U.final ? await keepGoing(false) : await funAnswer("Keep going", "voice");
+    if (String(a.note).trim().split(/\s+/).length <= 7) return r;
+  }
   if (a.note) {
     if (U.final) { U.final = null; U.fun.reopen(); paintWall(); }   // after the final picks they can keep going: nothing was cut
     U.fun.skipOpen(a.note); renderQ();   // kept as what they said to that question, so it isn't asked again
@@ -3869,7 +3881,7 @@ function funNext() {
   const name = (id) => S.titles.get(id)?.title || U.fun.titles.get(id)?.title;
   if (q.offer) {
     const p = offerPicks(q), top = p.picks.map(name).filter(Boolean);
-    return `Say this out loud now: the top 3 clearly lead (${top.join(", ")}), shown big on screen with a 4th as a surprise (${name(p.surprise) || "none"}); ask in one short sentence if they're happy with these or want to keep going (buttons "These look good" / "Keep going"). Don't push.`;
+    return `Say this out loud now: the top 3 clearly lead (${top.join(", ")}), shown big on screen with a 4th as a surprise (${name(p.surprise) || "none"}); ask in one short sentence if they're happy with these or want to keep going (buttons "These look good" / "Keep going"). Don't push. If they say keep going, show others or anything like it, call answer with "Keep going"; if they're happy, call answer with "These look good".`;
   }
   if (q.open && q.waiting) return "Say ONE short line now that you're looking at what's left (like \"Let me see what tells these apart…\"). Don't ask a question yet: the app sends the next question in a few seconds.";
   if (q.open && q.about) return `They wanted to keep going past ${q.about.map(name).filter(Boolean).join(", ")}. Ask now, out loud, in one short sentence, what isn't quite right about those (too heavy? not the right story?). Pass what they say to update_brief; those titles move behind the others.`;
@@ -4049,13 +4061,21 @@ $("u-ask").onclick = async () => {   // "Just pick": stop asking
   uSay(picksLine(`they tapped "Just pick"`, r));
 };
 const picksLine = (what, r) => `(App: ${what}. Usher's picks are on screen: ${r.picks.map((p) => `${p.title} [${p.id}]${p.surprise ? " (surprise)" : ""}: ${p.why}`).join("; ")}. Say a few words on each now, out loud, call the last one the surprise, then ask which one. They can tap Keep going to carry on.)`;
-async function keepGoing() {
-  if (!U.fun || !U.final) return;
+// what they said to the top 3, in their own words: carry on ("more"), happy ("good") or neither
+function sayIntent(text) {
+  const t = String(text || "").toLowerCase();
+  if (/keep (going|looking|searching|asking)|go on\b|carry on|show (me )?(some )?(others|other|more|different|something)|other (films|movies|ones|options)|different (ones|films|movies)|something else|more options|not (these|those|them)|none of (these|those|them)|aur dikha|aage badh/.test(t)) return "more";
+  if (/look(s)? good|(these|they|those) (are|look|sound)s? (good|great|fine|perfect)|i'?m happy|we'?re happy|happy with (these|them|those)|that'?s (it|good|great|perfect)|we'?re good|sounds good|good enough|let'?s (go with|stop)|achh?e hain|badhiya|theek hai/.test(t)) return "good";
+  return null;
+}
+async function keepGoing(tap = true) {
+  if (!U.fun || !U.final) return { error: "The picks aren't on screen." };
   U.talk?.active?.();
   const was = snapFront(), saw = [...U.final.picks, U.final.surprise].filter(Boolean);
   U.final = null; U.fun.reopen(); U.fun.passOn(saw);
   const r = await funAfter(was);
-  if (U.talk) uSay(`(App: they tapped Keep going; the wall is back. ${r.next})`);
+  if (tap && U.talk) uSay(`(App: they tapped Keep going; the wall is back. ${r.next})`);
+  return r;
 }
 function renderQ() {
   const off = U.paused && !U.talk;   // paused: the card waits for "Continue with Usher"
@@ -4081,7 +4101,7 @@ const wallEl = (id) => `<div class="wt" data-id="${esc(id)}"><div class="wt-in">
 const agMark = () => U.mode === "night" ? "💞" : "★";   // already agreed: a room match / on your own list
 function buildWall(grid, titles) {
   grid.classList.remove("final", "folded");
-  grid.parentNode?.querySelector(":scope > .u-picks")?.remove();
+  grid.parentNode?.querySelector(":scope > .u-picks")?.remove(); grid.closest(".u-body")?.classList.remove("picks-on");
   grid.innerHTML = titles.map((t) => wallEl(t.id)).join("");
   grid.querySelectorAll(".wt").forEach((el, i) => {
     const t = titles[i];
@@ -4127,32 +4147,39 @@ function offerPicks(q) {
 }
 // (Dec 15 2026, owner: "it doesn't feel like we have reached the conclusion") when Usher settles: its 3 picks and the
 // surprise, big and numbered, above the wall, which folds away; "Keep going" brings the questions back. Guests see the same.
+// (Dec 15 2026, owner: the picks were under the header, two were scrolled off and the buttons showed twice) the picks take
+// the whole middle of the screen: all 4 at once with no scrolling, one row of buttons, and the question card and the
+// wish line step aside. "See all" shrinks it to one bar above the wall; the bar brings it back.
 function renderPicks(grid, count, final, keep, good = null) {
   const parent = grid.parentNode; if (!parent) return;
+  const body = grid.closest(".u-body");
   let box = parent.querySelector(":scope > .u-picks");
-  if (!final) { box?.remove(); grid.classList.remove("folded"); if (count) delete count.dataset.picks; return; }
+  if (!final) { box?.remove(); grid.classList.remove("folded"); body?.classList.remove("picks-on"); if (count) delete count.dataset.picks; return; }
   if (count) count.dataset.picks = "1";
   const ids = [...(final.picks || []), final.surprise].filter(Boolean), key = (final.offer ? "o:" : "f:") + ids.join(",");
-  if (!box) { box = document.createElement("div"); box.className = "u-picks"; grid.before(box); }
+  if (!box) { box = document.createElement("div"); box.className = "u-picks"; parent.prepend(box); }
   const n = grid.querySelectorAll(".wt:not(.hide)").length || grid.children.length;
   if (count) count.innerHTML = `<b>${final.offer ? "Usher's top 3 so far" : "Usher's picks"}</b> <span class="muted">from ${n}</span>`;
-  if (box.dataset.key === key) return;
-  box.dataset.key = key; grid.classList.add("folded");
+  if (box.dataset.key === key) { body?.classList.toggle("picks-on", !box.classList.contains("mini")); return; }
+  box.dataset.key = key; box.classList.remove("mini"); grid.classList.add("folded"); body?.classList.add("picks-on");
   const card = (id, i) => {
     const t = S.titles.get(id) || U.fun?.titles.get(id) || {}, sur = id === final.surprise, why = U.why?.get(id) || "";
     return `<button class="up-card${sur ? " sur" : ""}" data-id="${esc(id)}"><span class="up-img"><img src="${t.poster_path ? poster(t.poster_path, "w342") : ""}" alt=""><span class="up-n">${sur ? "✨ Surprise" : i + 1}</span></span>
       <span class="up-t">${esc(t.title || "")}${t.year ? ` <span class="muted">${t.year}</span>` : ""}</span>${why ? `<span class="up-w">${esc(why)}</span>` : ""}</button>`;
   };
-  box.innerHTML = `<div class="up-head"><b>🎬 ${final.offer ? "Usher's top 3 so far" : "Usher's picks"}</b><span class="muted small">3 picks + a surprise</span></div>
+  const title = final.offer ? "Usher's top 3 so far" : "Usher's picks";
+  box.innerHTML = `<div class="up-head"><b>🎬 ${title}</b><span class="muted small">${final.offer ? "say or tap what you think" : "3 picks + a surprise"}</span></div>
     <div class="up-grid">${ids.map(card).join("")}</div>
-    <div class="up-actions">${good ? `<button class="btn sm up-good">These look good</button>` : ""}${keep ? `<button class="btn btn-dark sm up-keep">Keep going</button>` : ""}<button class="btn btn-dark sm up-fold">See all ${n}</button></div>`;
+    <div class="up-actions">${good ? `<button class="btn sm up-good">These look good</button>` : ""}${keep ? `<button class="btn btn-dark sm up-keep">Keep going</button>` : ""}<button class="btn btn-dark sm up-fold">See all ${n}</button></div>
+    <button class="up-back">🎬 Back to ${esc(title.replace("Usher's ", "the "))}</button>`;
   box.querySelectorAll(".up-card").forEach((b) => b.onclick = () => openTitle(b.dataset.id));
-  const fold = box.querySelector(".up-fold");
-  fold.onclick = () => { const f = grid.classList.toggle("folded"); fold.textContent = f ? `See all ${n}` : "Hide the rest"; };
+  const show = (on) => { box.classList.toggle("mini", !on); grid.classList.toggle("folded", on); body?.classList.toggle("picks-on", on); parent.scrollTop = 0; };
+  box.querySelector(".up-fold").onclick = () => show(false);
+  box.querySelector(".up-back").onclick = () => show(true);
   if (keep) box.querySelector(".up-keep").onclick = () => keep();
   if (good) box.querySelector(".up-good").onclick = () => good();
-  if (!RM.matches) box.animate?.([{ opacity: 0, transform: "translateY(12px)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
-  box.scrollIntoView?.({ behavior: RM.matches ? "auto" : "smooth", block: "start" });
+  parent.scrollTop = 0;
+  if (!RM.matches) box.animate?.([{ opacity: 0, transform: "scale(.97)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
 }
 // (Dec 15 2026, owner: nothing gets cut) the wall in order: the titles up front first, the rest after them, dimmed; tiles
 // glide to their new places. At the end only the picks show. New titles carry "New"; when the top 3 are offered, #1–#3.

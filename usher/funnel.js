@@ -25,6 +25,7 @@ export const CAP = 40;        // the wall never grows past this
 export const FLOOR = 4;       // fewer than this up front: offer instead of asking
 export const DONE_AT = 4;     // the end shows 4: the best 3 + a surprise
 const HIT = 0.35, MISS = 0.6, CLASH = 0.6;
+const AFTER_PASS = 3;   // (Dec 15 2026, owner: the top 3 came back one answer after Keep going) answers before the next offer
 const PASS = 0.5;             // "Keep going" on the offered 3: they move down this much, so the next offer isn't the same 3
 const LEAD_GAP = 0.45;        // the top 3 "clearly lead" when the 4th is this far behind (or only 3 are up front)
 
@@ -126,7 +127,7 @@ export class Funnel {
     if (this.done) return null;
     const pending = this.open(); if (pending) return pending;
     const n = this.signals(), { front } = this.rank();
-    if (n >= 2 && n >= this.offeredAt + 2 && (front.length < FLOOR || this.leading())) {
+    if (n >= 2 && n >= this.offeredAt + 2 && this.sincePass() >= AFTER_PASS && (front.length < FLOOR || this.leading())) {
       this.offeredAt = n;
       const step = { kind: "q", id: ++this.qid, facet: "offer", offer: true, source: "offer", top: front.slice(0, 3), question: "These 3 look closest. Happy with them, or keep going?",
         answers: ["These look good", "Keep going"], options: [{ label: "These look good" }, { label: "Keep going" }] };
@@ -185,6 +186,12 @@ export class Funnel {
     return { step: s, label: hit };
   }
   /** Close the open question without an answer (they said something else instead). */
+  /** Answers given since the last "Keep going" (a card answer, "doesn't matter" or their own words); Infinity if none. */
+  sincePass() {
+    const at = this.steps.map((s) => s.kind).lastIndexOf("pass");
+    if (at < 0) return Infinity;
+    return this.steps.slice(at + 1).filter((s) => s.kind === "q" && !s.offer && (s.chosen?.size || s.said)).length;
+  }
   skipOpen(said = "") { const s = this.open(); if (s) { s.closed = true; if (said) s.said = String(said).slice(0, 140); } }
 
   /** Their own words: the picker's fits move up (best first), the ones that clearly clash move back. Nothing is removed. */

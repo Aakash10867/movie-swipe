@@ -76,6 +76,13 @@ const top = off.top.join(); hh.answer("Keep going");
 const kq = hh.nextQuestion(); assert.ok(kq.open && !kq.waiting && /not quite right/.test(kq.question), "after Keep going: what isn't right about the 3");
 assert.notEqual(hh.alive().slice(0, 3).join(), top, "a different top 3 after Keep going");
 assert.ok(hh.asked().some((x) => x.includes("keep going")));
+// (Dec 15 2026) after Keep going, no new top 3 until 3 more answers, even when they clearly lead
+assert.equal(hh.sincePass(), 0);
+hh.skipOpen("too gloomy"); hh.keep(rest.slice(0, 3), rest.slice(0, 3), three); hh.keep(rest.slice(0, 3), rest.slice(0, 3), three);
+let n2 = 0, q2;
+while ((q2 = hh.nextQuestion()) && !q2.offer && n2 < 8) { n2++; if (q2.open) hh.skipOpen(`more ${n2}`); else hh.answer(q2.options[0].label); hh.keep(rest.slice(0, 3), rest.slice(0, 3), three); }
+assert.ok(q2?.offer, "offers again in time");
+assert.ok(hh.sincePass() >= 3, `waited for 3 answers after Keep going (got ${hh.sincePass()})`);
 
 // the end comes only when they say so: best 3 + the 4th
 const { picks, surprise } = f.finish();
