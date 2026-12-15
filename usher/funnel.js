@@ -185,6 +185,29 @@ export class Funnel {
     if (s.offer && hit === "Keep going" && s.top?.length) this.steps.push({ kind: "pass", ids: s.top });
     return { step: s, label: hit };
   }
+  /** (Dec 15 2026, owner: tap or type, like Claude's questions) several answers to one card at once. */
+  answerAll(labels = []) {
+    const s = this.open(); if (!s || s.open || s.offer) return null;
+    const hits = [...new Set(labels.map((l) => matchOption(s.options, l)).filter(Boolean))];
+    if (!hits.length) return null;
+    s.chosen = new Set(hits); s.closed = true;
+    return { step: s, label: hits.join(" or ") };
+  }
+  /** Back: the last question answered (by tap or in their own words) is open again, and everything after it is undone
+   *  (the question shown since, the reading of their words). Offers aren't stepped back into. */
+  back() {
+    let i = this.steps.length - 1;
+    for (; i >= 0; i--) { const s = this.steps[i]; if (s.kind === "q" && !s.offer && s.closed && (s.chosen?.size || s.said)) break; }
+    if (i < 0) return null;
+    const s = this.steps[i];
+    this.steps.splice(i + 1);
+    delete s.chosen; delete s.said; s.closed = false; s.waiting = false;
+    this.done = false;
+    if (this.offeredAt > this.signals()) this.offeredAt = Math.max(-1, this.signals() - 2);
+    return s;
+  }
+  /** Is there an answer to step back from? */
+  canBack() { return this.steps.some((s) => s.kind === "q" && !s.offer && s.closed && (s.chosen?.size || s.said)); }
   /** Close the open question without an answer (they said something else instead). */
   /** Answers given since the last "Keep going" (a card answer, "doesn't matter" or their own words); Infinity if none. */
   sincePass() {

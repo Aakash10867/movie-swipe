@@ -886,3 +886,37 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .u-picks.mini > :not(.up-back) { display: none; }
 .u-picks.mini .up-back { display: block; width: 100%; padding: 10px 14px; border: 0; border-radius: 999px; font: inherit; font-weight: 700; color: #fff;
   background: linear-gradient(135deg, #ff4f7b, #8b5cf6); cursor: pointer; position: sticky; top: 0; z-index: 2; }
+
+/* build 7 (Dec 15 2026): the quiet question card: options as rows (Claude-style), a type box, Back; poster menu */
+.u-q .q-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.u-q .q-back { background: none; border: 0; color: var(--muted); font-weight: 700; font-size: 13px; padding: 4px 2px; }
+.u-q .q-rows { display: flex; flex-direction: column; gap: 6px; max-height: 38vh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.u-q .q-rows::-webkit-scrollbar { display: none; }
+.u-q .q-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: #2a2a2a; color: var(--text); border: 1px solid transparent;
+  border-radius: 12px; padding: 11px 14px; font: inherit; font-weight: 700; font-size: 15px; min-height: 46px; }
+.u-q .q-row .q-l { flex: 1; min-width: 0; }
+.u-q .q-row .q-n { flex: none; color: var(--muted); font-weight: 600; font-size: 12px; }
+.u-q .q-row:active { background: #333; }
+.u-q .q-row.any { background: transparent; border: 1px dashed #555; color: var(--muted); }
+.u-q .q-row .q-box { flex: none; width: 20px; height: 20px; border-radius: 6px; border: 2px solid #666; display: grid; place-items: center; }
+.u-q .q-row.on { border-color: var(--pink); background: rgba(253, 41, 123, .12); }
+.u-q .q-row.on .q-box { background: var(--pink); border-color: var(--pink); }
+.u-q .q-row.on .q-box::after { content: "✓"; color: #fff; font-size: 13px; font-weight: 900; }
+.u-q .q-tools { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.u-q .q-tools:empty { display: none; }
+.u-q .q-many { background: none; border: 0; color: var(--blue); font-weight: 700; font-size: 13px; padding: 4px 2px; }
+.u-q .q-done { margin-left: auto; }
+.u-q .q-done[disabled] { opacity: .45; }
+.u-q .q-type { display: flex; gap: 8px; align-items: center; margin: 0; }
+.u-q .q-type input { flex: 1; min-width: 0; background: var(--panel2); border: 1px solid #33333b; color: var(--text); border-radius: 999px;
+  padding: 10px 14px; font-size: 16px; font-family: inherit; }
+.u-q .q-type button { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 0; color: #fff; font-size: 16px;
+  background: linear-gradient(135deg, var(--pink), var(--red)); }
+.u-pmenu { position: fixed; z-index: 90; min-width: 190px; background: #232329; border-radius: 14px; padding: 6px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .55); display: flex; flex-direction: column; }
+.u-pmenu .pm-t { color: var(--muted); font-size: 12px; font-weight: 700; padding: 6px 10px 4px; max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.u-pmenu button { background: none; border: 0; color: var(--text); text-align: left; font: inherit; font-weight: 700; font-size: 15px; padding: 11px 10px; border-radius: 10px; }
+.u-pmenu button:active { background: #33333b; }
+/* the picks' buttons stay on one row and fit: each takes an equal share and never cuts its label */
+.up-actions { display: flex; flex-wrap: nowrap; gap: 8px; }
+.up-actions > .btn { flex: 1 1 0; min-width: 0; white-space: nowrap; padding-left: 8px; padding-right: 8px; }

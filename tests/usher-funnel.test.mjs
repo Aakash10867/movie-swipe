@@ -84,6 +84,19 @@ while ((q2 = hh.nextQuestion()) && !q2.offer && n2 < 8) { n2++; if (q2.open) hh.
 assert.ok(q2?.offer, "offers again in time");
 assert.ok(hh.sincePass() >= 3, `waited for 3 answers after Keep going (got ${hh.sincePass()})`);
 
+// (Dec 15 2026) several answers at once, and Back
+{
+  const k = new F.Funnel(ts.slice(0, 20), { score, story: [{ question: "Which mood?", answers: ["Warm", "Dark", "Funny"], tags: Object.fromEntries(ts.slice(0, 20).map((t, i) => [t.id, [i % 3]])) }] });
+  const q1 = k.nextQuestion(); assert.ok(!q1.open);
+  const before = k.alive().length;
+  const r = k.answerAll(["Warm", "Funny"]); assert.equal(r.step.chosen.size, 2);
+  assert.ok(k.alive().length < before && k.alive().length > before / 3, "two answers keep both kinds up front");
+  k.nextQuestion(); assert.ok(k.canBack());
+  const b = k.back(); assert.equal(b, q1); assert.equal(k.open(), q1, "Back reopens the question");
+  assert.equal(k.alive().length, before, "and undoes what it moved");
+  k.skipOpen("something cosy"); assert.ok(k.canBack()); assert.equal(k.back(), q1); assert.ok(!q1.said);
+}
+
 // the end comes only when they say so: best 3 + the 4th
 const { picks, surprise } = f.finish();
 assert.equal(picks.length, 3);

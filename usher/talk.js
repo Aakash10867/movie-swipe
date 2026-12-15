@@ -606,10 +606,10 @@ export function createTalk(opts) {
           if (onSwap) return onSwap(sock, pr);
           ready = true; o.onMetric?.({ socketReadyMs: Date.now() - t0 }); readyWake?.(); maybeOpenMic();
         },
-        audio: (x) => { if (mine()) playPcm(x); },
-        interrupted: () => { if (mine()) { inTurn = false; interrupt(); } },
+        audio: (x) => { if (mine() && !dropOld) playPcm(x); },   // (Dec 15 2026) after a tap, the rest of the old reply isn't played
+        interrupted: () => { if (mine()) { inTurn = false; dropOld = false; interrupt(); } },
         toolReplied: () => { toolReplyAt = Date.now(); },
-        turnComplete: () => { if (!mine()) return; touch(); inTurn = false; turnCompleteSeen = true; if (askEnd) silentAt = Date.now(); introWake?.(); if (state === "thinking" && !playing.size) set("listening"); o.onTurnComplete(); },
+        turnComplete: () => { if (!mine()) return; touch(); inTurn = false; dropOld = false; turnCompleteSeen = true; if (askEnd) silentAt = Date.now(); introWake?.(); if (state === "thinking" && !playing.size) set("listening"); o.onTurnComplete(); },
         // (Dec 15 2026) a tool call isn't speech: it no longer holds the next line back
         tool: () => { lastOutAt = Date.now(); if (askEnd && !firstTool) firstTool = Date.now(); toolCount++; },
         highlight: (id) => { touch(); o.onHighlight(id); },
@@ -698,15 +698,26 @@ export function createTalk(opts) {
   // a line the app needs said out loud (the next question, the picks): the quiet clock is held while it waits its turn
   // and until the guide is heard. A newer line replaces one still waiting (it carries the newest state). Not heard
   // within SAY_CHECK_MS (the guide said nothing at all and the person didn't speak): sent again, once.
-  function say(text) {
+  // (Dec 15 2026, owner: he tapped Keep going and Usher went on about the old picks) a tap stops the guide at once: what
+  // is playing stops, the rest of that reply isn't played, and a line still waiting to be said is dropped
+  let dropOld = false, dropTimer = null;
+  function hush() {
+    sayId++;
+    if (inTurn) { dropOld = true; clearTimeout(dropTimer); dropTimer = setTimeout(() => { dropOld = false; }, 5000); }
+    interrupt(); inTurn = false;
+  }
+  // now: the screen just changed, so the line goes at once (whatever the guide was saying is stopped first); otherwise it
+  // waits until the guide has finished, at most 12 s, and is dropped if a newer line came meanwhile
+  function say(text, { now = false } = {}) {
     if (ending || !text) return;
+    if (now) hush();
     const id = ++sayId;
     busy++;
     let released = false;
     const release = () => { if (!released) { released = true; busy = Math.max(0, busy - 1); touch(); } };
     (async () => {
       try {
-        await whenFree(30000);
+        if (!now) await whenFree(12000);
         if (ending || id !== sayId) return;   // a newer line took its place
         const at = Date.now();
         sendText(text); inTurn = true; lastOutAt = at;
@@ -827,6 +838,8 @@ export function createTalk(opts) {
     // Movie Swipe: a line that must be said out loud (checked and sent again if it isn't), the app at work (the quiet
     // clock waits), and a tap on the screen (counts as the person being there)
     say,
+    sayNow: (text) => say(text, { now: true }),
+    hush: () => { if (!ending) hush(); },
     hold: (on) => { busy = Math.max(0, busy + (on ? 1 : -1)); touch(); },
     active: () => { lastUserAt = Date.now(); stillAsked = false; touch(); },
     skipIntro: () => { try { introWake?.(); introStop?.(); interrupt(); } catch { /* done */ } },
