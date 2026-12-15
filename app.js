@@ -787,6 +787,10 @@ function prefAdjust(uid, t) {
 }
 
 // ---------- taste, group scoring & variety ----------
+// the built-in chips, in row order (the last two are limits, not moods)
+const MOOD_LIST = [["light", "Light & fun"], ["comedy", "Comedy"], ["romance", "Romance"], ["thrill", "Thriller"], ["action", "Action"], ["emotional", "Emotional"],
+  ["mind", "Mind-bending"], ["horror", "Horror"], ["animated", "Animated"], ["family", "Family"], ["short", "Under 2h"], ["clean", "Nothing awkward"]];
+const MOOD_NAMES = Object.fromEntries(MOOD_LIST);
 const MOODS = {
   light: ["Comedy", "Romance", "Family", "Animation", "Music"],
   comedy: ["Comedy"],
@@ -809,10 +813,23 @@ const MOOD_KW = {
 };
 // "Nothing awkward": no adult rating and no explicit-scene keywords; titles we know nothing about stay out
 const isClean = (t) => !t.mature && t.cert !== "A" && t.cert !== "S" && (!!t.cert || (t.keywords || []).length > 0);
-const fitsMood = (t, mood) => mood.startsWith("c:") ? !!S.labels?.get(t.id)?.has(mood.slice(2))
+const fitsOne = (t, mood) => mood.startsWith("c:") ? !!S.labels?.get(t.id)?.has(mood.slice(2))
   : mood === "short" ? (t.media_type === "tv" || (t.runtime && t.runtime <= 115))
   : mood === "clean" ? isClean(t)
   : !MOODS[mood] || (t.genres || []).some((g) => MOODS[mood].includes(g)) || (MOOD_KW[mood] || []).some((k) => (t.keywords || []).includes(k));
+// Several chips can be on at once, kept as one string ("comedy+action+short"). Like a shop's filters:
+// moods in the same row mean "any of these" (Comedy or Action), while limits (Under 2h, Nothing awkward) must all hold.
+const LIMIT_MOODS = new Set(["short", "clean"]);
+const moodParts = (m) => !m || m === "any" ? [] : m.split("+").filter(Boolean);
+const moodKinds = (m) => moodParts(m).filter((x) => !LIMIT_MOODS.has(x));
+const customParts = (m) => moodParts(m).filter((x) => x.startsWith("c:")).map((x) => x.slice(2));
+const moodHits = (t, m) => moodKinds(m).filter((k) => fitsOne(t, k));
+function fitsMood(t, mood) {
+  const p = moodParts(mood); if (!p.length) return true;
+  if (p.length === 1) return fitsOne(t, p[0]);
+  const kinds = p.filter((x) => !LIMIT_MOODS.has(x));
+  return (!kinds.length || kinds.some((k) => fitsOne(t, k))) && p.filter((x) => LIMIT_MOODS.has(x)).every((k) => fitsOne(t, k));
+}
 S.mood = store.get("mood") || "any";
 // A chip is a filter, not a nudge: with one on, the deck holds only that category's cards (taste still sets their order).
 // ✨ Any is untouched. "Swipe other cards meanwhile" on the loading screen (moodBypass) lifts it until the category has cards.
@@ -951,7 +968,7 @@ function deckScore(t, shown, recent) {
   }
   if (others.length) social /= others.length;
   const mine = predict(S.user.id, t);
-  const mood = S.mood === "any" ? 0 : fitsMood(t, S.mood) ? 0.8 : -0.4;
+  const mood = S.mood === "any" ? 0 : fitsMood(t, S.mood) ? 0.8 + 0.1 * Math.max(0, moodHits(t, S.mood).length - 1) : -0.4;
   const variety = -0.15 * Math.min(3, (t.genres || []).reduce((a, g) => a + (recent[g] || 0), 0));
   const explore = ["different", "new", "throwback", "explore", "theme", "theatres", "mustsee"].includes(t.source) ? 0.3 : t.season ? 0.8 : t.source === "sequel" ? 0.4 : 0;
   const balance = S.mixTarget ? Mix.balanceBonus(t, S.mixTarget, S.recentMix || {}) : 0; // fill gaps in what you've recently seen, ±0.3
@@ -1065,11 +1082,11 @@ async function loadDeck(opt = {}) {
   // titles you swiped that are due to come back but aren't in this room's deck (e.g. added via search)
   const inDeck = new Set(rows.map((d) => d.titles.id));
   for (const s of S.swipes.values()) if (due(s.title_id) && !inDeck.has(s.title_id) && s.titles?.media_type === S.media) { rows.push({ titles: s.titles, reason: null, source: null }); inDeck.add(s.title_id); }
-  if (catMode() && S.mood.startsWith("c:")) {
-    const cat = S.mood.slice(2);
+  const cats = customParts(S.mood);
+  if (catMode() && cats.length) {
     // a category spans the whole catalogue, not just this room's deck: bring in its titles from outside the deck too
     for (const s of S.swipes.values()) if (!inDeck.has(s.title_id) && s.titles?.media_type === S.media && fitsMood(s.titles, S.mood) && comesBackInCategory(s.title_id)) { rows.push({ titles: s.titles, reason: null, source: "category" }); inDeck.add(s.title_id); }
-    const missing = [...S.labels].filter(([id, c]) => c.has(cat) && !inDeck.has(id) && !S.swipes.has(id)).map(([id]) => id);
+    const missing = [...S.labels].filter(([id, c]) => cats.some((x) => c.has(x)) && !inDeck.has(id) && !S.swipes.has(id)).map(([id]) => id);
     for (let i = 0; i < missing.length; i += 150) {
       const { data: ex } = await sb.from("titles").select(TCOLS).in("id", missing.slice(i, i + 150)).eq("media_type", S.media);
       for (const t of ex || []) { rows.push({ titles: t, reason: null, source: "category" }); inDeck.add(t.id); }
@@ -1087,10 +1104,11 @@ async function loadDeck(opt = {}) {
   // inside a category: only its cards; calibration cards there are just ordinary cards (no pinning, no badge)
   if (catMode()) S.deck = S.deck.filter((t) => fitsMood(t, S.mood)).map((t) => t.source === "calibration" ? { ...t, source: "category", reason: null } : t);
   computeMix(shown);
-  S.barSkip = S.mood.startsWith("c:") ? Mix.barSkipFor(S.customMoods.find((m) => "c:" + m.id === S.mood)?.label) : {};
+  S.barSkip = cats.length === 1 && moodKinds(S.mood).length === 1 ? Mix.barSkipFor(S.customMoods.find((m) => m.id === cats[0])?.label) : {};
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
   const pin = S.pinFront || []; S.pinFront = null;
   sampleOrder(S.deck, sc);
+  if (catMode()) interleaveMoods(S.deck);
   spaceVoted(S.deck);
   spreadOut(S.deck);
   franchiseOrder(S.deck);
@@ -1118,9 +1136,35 @@ async function loadDeck(opt = {}) {
   if (S.deck.length < 6) refill();
 }
 
-function moodLabel(mood) {
+function moodName(mood) {
   if (mood.startsWith("c:")) return S.customMoods.find((m) => "c:" + m.id === mood)?.label || "this category";
-  return $("mood-chips").querySelector(`[data-mood="${CSS.escape(mood)}"]`)?.textContent.replace(/^\S+\s/, "") || mood;
+  return MOOD_NAMES[mood] || mood;
+}
+function moodLabel(mood) {
+  const p = moodParts(mood); if (!p.length) return "Any";
+  const kinds = p.filter((x) => !LIMIT_MOODS.has(x)).map(moodName), lims = p.filter((x) => LIMIT_MOODS.has(x)).map(moodName);
+  return [kinds.join(" or "), ...lims].filter(Boolean).join(" · ");
+}
+// cards from each picked mood take turns (a card that fits several counts for the mood that has fewest so far)
+function interleaveMoods(deck) {
+  const kinds = moodKinds(S.mood); if (kinds.length < 2) return;
+  const q = kinds.map(() => []), n = kinds.map(() => 0);
+  for (const t of deck) {
+    const hits = kinds.map((k, i) => fitsOne(t, k) ? i : -1).filter((i) => i >= 0);
+    const i = hits.length ? hits.reduce((a, b) => n[b] < n[a] ? b : a) : 0;
+    n[i]++; q[i].push(t);
+  }
+  deck.length = 0;
+  while (q.some((a) => a.length)) for (const a of q) if (a.length) deck.push(a.shift());
+}
+// which picked mood the next refill asks the server for: the one with fewest cards in the deck right now
+function refillMood() {
+  const p = moodParts(S.mood); if (!p.length) return "any";
+  const kinds = p.filter((x) => !LIMIT_MOODS.has(x)), pool = kinds.length ? kinds : p;
+  if (pool.length === 1) return pool[0];
+  const have = pool.map((k) => S.deck.filter((t) => fitsOne(t, k)).length), low = Math.min(...have);
+  const tied = pool.filter((k, i) => have[i] === low);
+  return tied[Math.floor(Math.random() * tied.length)];
 }
 async function refill(force, urgent) {
   let failed = null;
@@ -1128,9 +1172,10 @@ async function refill(force, urgent) {
   S.refilling = true; if (!S.deck.length || S.moodLoading) renderDeck();
   const media = S.media;
   try {
-    const r = await fn({ action: "refill", room_id: S.room.id, media_type: media, count: 12, mood: S.mood, custom_mood: S.mood.startsWith("c:") ? { id: S.mood.slice(2) } : undefined });
+    const part = refillMood();
+    const r = await fn({ action: "refill", room_id: S.room.id, media_type: media, count: 12, mood: part, custom_mood: part.startsWith("c:") ? { id: part.slice(2) } : undefined });
     // label the new cards: a category refill waits for it (its cards only show once labelled); otherwise it runs in the background
-    if (S.mood.startsWith("c:")) await labelNew(S.mood.slice(2)); else if (S.customMoods.length) labelNew(null);
+    if (part.startsWith("c:")) await labelNew(part.slice(2)); else if (S.customMoods.length) labelNew(null);
     if (media === S.media) {
       const before = S.deck.length; S.refilling = false; await loadDeck({ keepFront: true }); embedMissing();
       if (force && S.deck.length === before) toast("No new picks right now");
@@ -1194,7 +1239,8 @@ function cardHTML(t) {
   const tag = t._prev ? ["prev", `↺ You said ${t._prev}`] : t.season ? ["gold", `📺 ${t.season}`] : t.back?.both ? ["gold", "🤔 You both said maybe"] : t.today ? ["wait", `✨ Today's 5 · ${t.today}`] : waiting ? ["wait", "⏳ Waiting on you"]
     : t.source === "sequel" ? ["", "➡️ Next in the series"] : cinema ? ["", /soon/.test(t.reason || "") ? "🗓️ In cinemas soon" : "🎟️ In cinemas"]
     : t.back ? ["", "↺ Back again"] : t.source === "calibration" ? ["", "🎯 Calibration"] : t.source === "new" ? ["", "🆕 New"] : t.source === "nearby" ? ["", "🧭 Near your likes"]
-    : t.source === "throwback" ? ["", "🎞️ Throwback"] : t.wildcard || t.source === "explore" || t.source === "different" ? ["", "🃏 Wildcard"] : null;
+    : t.source === "throwback" ? ["", "🎞️ Throwback"] : t.wildcard || t.source === "explore" || t.source === "different" ? ["", "🃏 Wildcard"]
+    : catMode() && moodKinds(S.mood).length > 1 && moodHits(t, S.mood).length ? ["", moodHits(t, S.mood).map(moodName).join(" · ")] : null;
   return `<div class="shade"></div>
     <div class="stamp want">WANT</div><div class="stamp no">NOPE</div><div class="stamp seen"><small>SEEN</small><span>MEH</span></div><div class="stamp maybe">MAYBE</div>
     <div class="info">
@@ -1483,17 +1529,9 @@ function dealIn(d, dir) {
       { duration: RM.matches ? 150 : 270, delay: RM.matches ? 0 : i * 55, easing: "cubic-bezier(.2,.8,.2,1)", fill: "backwards" });
   });
 }
-function moveChipPill(animate) {
+function moveChipPill() { // the sliding pill only made sense with one chip on; several can be on now
   const row = $("mood-chips"); if (!row) return;
-  let pill = row.querySelector(".chip-pill");
-  if (!pill) { pill = document.createElement("span"); pill.className = "chip-pill"; row.prepend(pill); animate = false; }
-  const on = row.querySelector("button.on");
-  if (!on || !on.offsetWidth) { row.classList.remove("has-pill"); return; } // tab hidden: chip keeps its own fill
-  pill.style.transition = animate && !RM.matches ? "" : "none";
-  pill.style.width = on.offsetWidth + "px"; pill.style.height = on.offsetHeight + "px";
-  pill.style.transform = `translate(${on.offsetLeft}px, ${on.offsetTop}px)`;
-  row.classList.add("has-pill");
-  if (pill.style.transition) { void pill.offsetWidth; pill.style.transition = ""; }
+  row.classList.remove("has-pill"); row.querySelector(".chip-pill")?.remove();
 }
 addEventListener("resize", () => moveChipPill(false));
 function renderDeck() {
@@ -1509,7 +1547,7 @@ function renderDeck() {
 function renderDeckNow() {
   const d = $("deck"); d.innerHTML = "";
   if (S.moodLoading) {
-    d.innerHTML = `<div class="empty"><div class="spinner"></div><div>Finding <b>${esc(S.moodLoading)}</b> ${S.media === "movie" ? "films" : "series"} for you…</div><div class="muted small">${S.moodTries ? "Still looking…" : S.mood.startsWith("c:") ? "Usually takes 10–20 seconds" : "A few seconds"}</div>
+    d.innerHTML = `<div class="empty"><div class="spinner"></div><div>Finding <b>${esc(S.moodLoading)}</b> ${S.media === "movie" ? "films" : "series"} for you…</div><div class="muted small">${S.moodTries ? "Still looking…" : customParts(S.mood).length ? "Usually takes 10–20 seconds" : "A few seconds"}</div>
       <button class="btn btn-dark sm" id="btn-mood-any">Swipe other cards meanwhile</button></div>`;
     $("btn-mood-any").onclick = () => { S.moodLoading = null; S.moodBypass = true; loadDeck(); };
     return;
@@ -1909,22 +1947,101 @@ const MARK = { perfect: "💞", good: "👍", maybe: "🤔", rewatch: "🔁" };
 function tile(t, tag, opt = {}) {
   return `<div class="tile" data-id="${esc(t.id)}">${t.poster_path ? `<img loading="lazy" src="${poster(t.poster_path, "w342")}">` : ""}${opt.mark ? `<div class="mark">${opt.mark}</div>` : ""}${opt.isNew ? `<div class="newtag">NEW</div>` : ""}${tag ? `<div class="tag">${tag}</div>` : ""}<div class="cap">${esc(t.title)}</div></div>`;
 }
+// ---------- Matches page ----------
+// Built for one job: agree on something to watch now. Header → Pick for tonight / Just decide → mood chips (several at once)
+// → first watches for everyone, in three sections (4 posters each, See all) → "More in this room": seen by some, rewatch, waiting.
+// Phones can hold an older saved index.html, so this builds every piece it needs and hides the old ones.
+const ICON_LIST = `<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M2 5h1.5M7 5h11M2 10h1.5M7 10h11M2 15h1.5M7 15h11" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>`;
+const ICON_SHUFFLE = `<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M2 5h3.5l7 10H18M2 15h3.5l7-10H18M15.5 2.5 18 5l-2.5 2.5M15.5 12.5 18 15l-2.5 2.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
+function matchesShell() {
+  const tab = $("tab-matches");
+  if ($("m-head")) return;
+  tab.classList.add("mpage");
+  tab.querySelector(":scope > h2")?.classList.add("hidden");
+  $("new-strip")?.classList.add("hidden");
+  const head = document.createElement("div"); head.id = "m-head"; head.className = "m-head";
+  head.innerHTML = `<div class="m-title">Matches</div><div class="m-sub" id="m-sub"></div>`;
+  tab.prepend(head);
+  let row = tab.querySelector(".tonight-row");
+  if (!row) { row = document.createElement("div"); row.className = "tonight-row"; row.innerHTML = `<button id="btn-tonight"></button><button id="btn-decide"></button>`; $("review-box").after(row); }
+  row.classList.add("m-actions");
+  $("btn-tonight").className = "mbtn"; $("btn-tonight").innerHTML = `${ICON_LIST}<span>Pick for tonight</span>`;
+  $("btn-decide").className = "mbtn"; $("btn-decide").innerHTML = `${ICON_SHUFFLE}<span>Just decide</span>`;
+  const chips = document.createElement("div"); chips.id = "m-chips"; chips.className = "chips mchips m-chips";
+  const sum = document.createElement("div"); sum.id = "m-sum"; sum.className = "mood-sum hidden";
+  row.after(chips); chips.after(sum);
+  $("matches").className = "m-body";
+}
+// first watch for everyone vs. someone has already seen it
+const seenBy = (t) => S.members.filter((m) => swipeOf(m.id, t.id)?.status === "watched");
+const fmtLen = (t) => t.media_type === "tv" ? (t.seasons ? `${t.seasons} season${t.seasons > 1 ? "s" : ""}` : t.year ? String(t.year) : "")
+  : t.runtime ? (t.runtime >= 60 ? `${Math.floor(t.runtime / 60)}h ${t.runtime % 60}m` : `${t.runtime}m`) : t.year ? String(t.year) : "";
+function mtile(t, opt = {}) {
+  return `<div class="mtile" data-id="${esc(t.id)}"><div class="mpost">${t.poster_path ? `<img loading="lazy" src="${poster(t.poster_path, "w342")}" alt="">` : ""}${opt.isNew ? `<span class="newtag">NEW</span>` : ""}</div>
+    <div class="mt">${esc(t.title)}</div><div class="mi">${esc(opt.info ?? fmtLen(t))}</div></div>`;
+}
+S.tonightMood = validMoodLoose(store.get("mmood") || "any");
+function validMoodLoose(m) { return moodParts(m).filter((k) => MOOD_NAMES[k] || k.startsWith("c:")).join("+") || "any"; }
+S.mOpen = new Set(); // sections / rows opened with See all
 function renderMatches() {
+  matchesShell();
+  const two = S.members.length === 2, other = two ? S.members.find((m) => m.id !== S.user.id) : null, oname = other ? nameOf(other.id) : "";
   const x = tiers(), only = (a) => a.filter((m) => m.t.media_type === S.media);
   const all = [...x.perfect, ...x.good, ...x.maybe];
   const isNew = new Set(all.filter((m) => !S.seenMatches.has(m.t.id)).map((m) => m.t.id));
   all.forEach((m) => S.seenMatches.add(m.t.id)); store.set("seenMatches", JSON.stringify([...S.seenMatches]));
-  const T = (m) => tile(m.t, "", { mark: MARK[m.tier], isNew: isNew.has(m.t.id) });
-  const sec = (title, sub, arr, fn) => arr.length ? `<div class="sec"><b>${title}</b> <span class="muted small">${sub}</span></div>${arr.map(fn).join("")}` : "";
-  const fresh = only(all).filter((m) => isNew.has(m.t.id));
-  $("new-strip").innerHTML = fresh.length ? `<div class="muted small" style="margin:12px 0 6px">✨ New since last time</div><div class="morelike">${fresh.map((m) => tile(m.t, "", { mark: MARK[m.tier] })).join("")}</div>` : "";
-  const html = sec("💞 Perfect", "everyone wants it", only(x.perfect), T)
-    + sec("👍 Good", "everyone's in, nobody against", only(x.good), T)
-    + sec("🤔 Both maybe", "nobody's against — nobody's sure", only(x.maybe), T)
-    + sec("⏳ Waiting on others", "you voted, they haven't yet", only(x.vote), (m) => tile(m.t, "waiting: " + m.waiting.map((u) => esc(nameOf(u))).join(", ")))
-    + sec("🔁 Rewatch together", "you've all seen it and liked it", only(x.rewatch), (m) => tile(m.t, "", { mark: "🔁" }));
+  const firstWatch = (a) => only(a).filter((m) => !seenBy(m.t).length);
+  const SECS = [
+    { key: "perfect", name: two ? "Both want it" : "Everyone wants it", sub: two ? "You both said yes" : "Everyone said yes", list: firstWatch(x.perfect) },
+    { key: "good", name: two ? "One of you is keen" : "Some of you are keen", sub: two ? "One yes, one maybe" : "Yes from some, maybe from the rest", list: firstWatch(x.good) },
+    { key: "maybe", name: two ? "Both maybe" : "Everyone's a maybe", sub: "Nobody against, nobody sure", list: firstWatch(x.maybe) },
+  ];
+  const seen = only(all).filter((m) => seenBy(m.t).length);
+  const ROWS = [
+    { key: "seen", name: two ? "One of you has seen it" : "Some of you have seen it", sub: two ? "A first watch for the other" : "A first watch for the rest", list: seen,
+      info: (t) => "Seen by " + seenBy(t).map((m) => m.id === S.user.id ? "you" : nameOf(m.id)).join(", ") },
+    { key: "rewatch", name: "Rewatch together", sub: two ? "You both saw it and liked it" : "You've all seen it and liked it", list: only(x.rewatch) },
+    { key: "vote", name: two ? `Waiting on ${oname}` : "Waiting on others", sub: two ? `Your votes ${oname} hasn't seen yet` : "You've voted, others haven't yet", list: only(x.vote),
+      info: two ? null : (t) => "Waiting on " + (x.vote.find((m) => m.t.id === t.id)?.waiting || []).map(nameOf).join(", ") },
+  ];
+  const pool = SECS.flatMap((c) => c.list);
+  const mood = S.tonightMood = validMood(S.tonightMood);
+  const lims = moodParts(mood).filter((k) => LIMIT_MOODS.has(k)), kinds = moodKinds(mood);
+  const count = (k) => pool.filter((m) => LIMIT_MOODS.has(k) ? fitsMood(m.t, [...kinds, ...lims, k].join("+")) : fitsMood(m.t, [k, ...lims].join("+"))).length;
+  const pick = (list) => list.filter((m) => fitsMood(m.t, mood)).map((m, i) => ({ m, i, h: moodHits(m.t, mood).length })).sort((a, b) => b.h - a.h || a.i - b.i).map((o) => o.m);
+  const shown = pool.filter((m) => fitsMood(m.t, mood)).length;
+  const fresh = pool.filter((m) => isNew.has(m.t.id)).length, noun = S.media === "movie" ? "film" : "series";
+  $("m-sub").innerHTML = pool.length ? `${pool.length} to pick from${fresh ? `<span class="dot-sep">·</span><i class="rdot"></i><b>${fresh} new</b>` : ""}` : "";
+  const chips = $("m-chips");
+  chips.innerHTML = pool.length ? moodChipsHTML(mood, { count, hideEmpty: true }) : "";
+  chips.querySelectorAll("[data-mood]").forEach((b) => b.onclick = () => {
+    S.tonightMood = togglePart(S.tonightMood, b.dataset.mood); store.set("mmood", S.tonightMood);
+    if (navigator.vibrate) navigator.vibrate(8);
+    renderMatches(); $("m-chips").scrollTo({ left: 0 });
+  });
+  const sum = $("m-sum"); sum.classList.toggle("hidden", mood === "any" || !pool.length);
+  sum.innerHTML = `<b>${esc(moodLabel(mood))}</b><span> · ${shown} ${noun}${shown === 1 || S.media === "tv" ? "" : "s"}</span>`;
+  const seeAll = (key, n, lim) => n > lim ? `<button class="see" data-open="${key}">${S.mOpen.has(key) ? "Show less" : "See all"}<svg viewBox="0 0 8 12" width="7" height="11" aria-hidden="true"><path d="M1.5 1.5 6 6l-4.5 4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg></button>` : "";
+  let html = "";
+  for (const c of SECS) {
+    const list = pick(c.list); if (!list.length) continue;
+    const vis = S.mOpen.has(c.key) ? list : list.slice(0, 4);
+    html += `<section class="msec"><div class="msec-h"><b>${c.name}</b><span class="n">${list.length}</span>${seeAll(c.key, list.length, 4)}</div><div class="msec-s">${c.sub}</div>
+      <div class="mgrid">${vis.map((m) => mtile(m.t, { isNew: isNew.has(m.t.id) })).join("")}</div></section>`;
+  }
+  if (!html && pool.length) html = `<div class="m-empty">Nothing you agree on fits <b>${esc(moodLabel(mood))}</b> yet.<button class="mbtn sm" id="m-swipe-mood">Swipe ${moodKinds(mood).length > 1 ? "these moods" : "this mood"}</button></div>`;
+  const rows = ROWS.map((r) => ({ ...r, list: pick(r.list) })).filter((r) => r.list.length);
+  if (rows.length) {
+    html += `<div class="mmore-h">${pool.length ? "More in this room" : `Nothing new to pick from yet`}</div><div class="mgroup">` + rows.map((r) => {
+      const open = S.mOpen.has(r.key), vis = S.mOpen.has(r.key + "+") ? r.list : r.list.slice(0, 12);
+      return `<button class="mrow${open ? " open" : ""}" data-open="${r.key}"><span class="mrow-t"><b>${esc(r.name)}</b><small>${esc(r.sub)}</small></span><span class="n">${r.list.length}</span><svg class="chev" viewBox="0 0 8 12" width="8" height="12" aria-hidden="true"><path d="M1.5 1.5 6 6l-4.5 4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg></button>`
+        + (open ? `<div class="mrow-body"><div class="mgrid">${vis.map((m) => mtile(m.t, { info: r.info ? r.info(m.t) : undefined })).join("")}</div>${r.list.length > vis.length ? `<button class="mbtn sm" data-open="${r.key}+">Show all ${r.list.length}</button>` : ""}</div>` : "");
+    }).join("") + `</div>`;
+  }
   $("matches").innerHTML = html || `<div class="none">No matches yet.<br>When the room agrees on a ${S.media === "movie" ? "film" : "series"}, it shows up here.</div>`;
-  bindTiles($("matches")); bindTiles($("new-strip"));
+  $("matches").querySelectorAll(".mtile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id)));
+  $("matches").querySelectorAll("[data-open]").forEach((b) => b.onclick = () => { const k = b.dataset.open; S.mOpen.has(k) ? S.mOpen.delete(k) : S.mOpen.add(k); renderMatches(); });
+  const sm = $("m-swipe-mood"); if (sm) sm.onclick = () => { showTab("swipe"); selectMood(mood); };
   renderReviews(); updateBadge();
 }
 function renderLibrary() {
@@ -2057,44 +2174,65 @@ function showTab(name) {
 }
 document.querySelectorAll(".bottom button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
 // ---------- mood row: ＋ (add your own) · Any · the room's own categories · built-in moods ----------
-const FIXED_CHIPS = [...$("mood-chips").querySelectorAll("button")].filter((b) => b.dataset.mood !== "any").map((b) => b.outerHTML).join("");
 S.customMoods = [];
-function chipsHTML(withAdd) {
-  return (withAdd ? `<button class="addchip" data-add="1" title="Add your own category">＋</button>` : "")
-    + `<button data-mood="any">✨ Any</button>`
-    + S.customMoods.map((m) => `<button class="custom" data-mood="c:${m.id}">🏷 ${esc(m.label)}</button>`).join("")
-    + FIXED_CHIPS;
+// One row for the swipe page, the Matches page and Pick for tonight. Tap a chip to add it, tap again to take it off;
+// picked chips move to the front (white, with a tick) and ✕ clears them. Limits sit after a small divider.
+function moodChipsHTML(sel, opt = {}) {
+  const on = new Set(moodParts(sel)), count = opt.count || (() => null);
+  const btn = (k, cls = "") => {
+    const c = count(k);
+    if (opt.hideEmpty && c === 0 && !on.has(k)) return "";
+    return `<button class="${cls}${on.has(k) ? " on" : ""}" data-mood="${esc(k)}">${esc(moodName(k))}${c != null ? ` <span class="n">${c}</span>` : ""}</button>`;
+  };
+  const kinds = [...S.customMoods.map((m) => ["c:" + m.id, "custom"]), ...MOOD_LIST.filter(([k]) => !LIMIT_MOODS.has(k)).map(([k]) => [k, ""])];
+  return (opt.add ? `<button class="addchip" data-add="1" title="Add your own category">＋</button>` : "")
+    + (on.size ? `<button class="clr" data-mood="any" aria-label="Clear picks">✕</button>` : `<button class="on" data-mood="any">Any</button>`)
+    + [...kinds.filter(([k]) => on.has(k)), ...kinds.filter(([k]) => !on.has(k))].map(([k, c]) => btn(k, c)).join("")
+    + `<span class="cdiv" aria-hidden="true"></span>`
+    + [...LIMIT_MOODS].map((k) => btn(k)).join("");
 }
-function selectMood(mood) {
-  const chips = [...$("mood-chips").querySelectorAll("[data-mood]")];
-  const from = chips.findIndex((x) => x.dataset.mood === S.mood), to = chips.findIndex((x) => x.dataset.mood === mood);
+// add or take off one chip from a picked set ("any" clears)
+const togglePartOff = (sel, k) => moodParts(sel).filter((x) => x !== k).join("+") || "any";
+function togglePart(sel, k) {
+  if (k === "any") return "any";
+  const p = moodParts(sel), i = p.indexOf(k);
+  if (i >= 0) p.splice(i, 1); else p.push(k);
+  return p.length ? p.join("+") : "any";
+}
+const validMood = (m) => moodParts(m).filter((k) => MOOD_NAMES[k] || S.customMoods.some((x) => "c:" + x.id === k)).join("+") || "any";
+function selectMood(mood, dir = 1) {
   const changed = mood !== S.mood;
   S.mood = mood; store.set("mood", mood); S.moodBypass = false; S.moodEmpty = false; S.moodTries = 0;
-  chips.forEach((x) => x.classList.toggle("on", x.dataset.mood === mood));
+  renderMoodChips();
   if (changed) {
     if (navigator.vibrate) navigator.vibrate(8);
-    moveChipPill(true);
-    chips[to]?.scrollIntoView({ behavior: RM.matches ? "auto" : "smooth", inline: "center", block: "nearest" });
-    startDeckSwitch(from < 0 || to < 0 ? 0 : Math.sign(to - from), chips[to]?.textContent.trim() || moodLabel(mood));
+    $("mood-chips").scrollTo({ left: 0, behavior: RM.matches ? "auto" : "smooth" });
+    startDeckSwitch(dir, moodLabel(mood));
   }
-  if (mood.startsWith("c:")) sb.from("room_moods").update({ last_used_at: new Date().toISOString() }).eq("id", mood.slice(2)).then(() => {});
+  for (const id of customParts(mood)) sb.from("room_moods").update({ last_used_at: new Date().toISOString() }).eq("id", id).then(() => {});
   loadDeck();
 }
 function renderMoodChips() {
-  const row = $("mood-chips"); row.innerHTML = chipsHTML(true);
-  if (!row.querySelector(`[data-mood="${CSS.escape(S.mood)}"]`)) { S.mood = "any"; store.set("mood", "any"); }
+  const row = $("mood-chips");
+  row.classList.add("mchips");
+  const valid = validMood(S.mood); if (valid !== S.mood) { S.mood = valid; store.set("mood", valid); }
+  row.innerHTML = moodChipsHTML(S.mood, { add: true });
+  // a plain line saying what the deck holds, once two or more chips are on
+  let sum = $("mood-sum");
+  if (!sum) { sum = document.createElement("div"); sum.id = "mood-sum"; sum.className = "mood-sum"; row.after(sum); }
+  const n = moodParts(S.mood).length, kinds = moodKinds(S.mood).length;
+  sum.innerHTML = n >= 2 ? `<b>${esc(moodLabel(S.mood))}</b>${kinds >= 2 ? `<span> · cards from each, taken in turns</span>` : ""}` : "";
+  sum.classList.toggle("hidden", n < 2);
   row.querySelectorAll("[data-mood]").forEach((b) => {
-    b.classList.toggle("on", b.dataset.mood === S.mood);
     let timer, long = false;
     if (b.classList.contains("custom")) {
       b.addEventListener("pointerdown", () => { long = false; timer = setTimeout(() => { long = true; removeCustomMood(b.dataset.mood.slice(2)); }, 600); });
       for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, () => clearTimeout(timer));
       b.addEventListener("contextmenu", (e) => e.preventDefault());
     }
-    b.onclick = () => { if (!long) selectMood(b.dataset.mood); };
+    b.onclick = () => { if (long) return; const k = b.dataset.mood; selectMood(togglePart(S.mood, k), k === "any" || b.classList.contains("on") ? -1 : 1); };
   });
   row.querySelector("[data-add]").onclick = addCustomMood;
-  requestAnimationFrame(() => moveChipPill(false));
 }
 async function loadCustomMoods() {
   const { data } = await sb.from("room_moods").select(MOOD_COLS).eq("room_id", S.room.id).order("last_used_at", { ascending: false });
@@ -2116,7 +2254,7 @@ async function labelCategory(id) {
   try {
     await fn({ action: "label_category", room_id: S.room.id, mood_id: id }, "labels");
     const m = S.customMoods.find((x) => x.id === id); if (m) m.labelled_at = new Date().toISOString();
-    if (S.mood === "c:" + id) loadDeck({ keepFront: true });
+    if (moodParts(S.mood).includes("c:" + id)) loadDeck({ keepFront: true });
   } catch (e) { console.warn("label", e.message); labelling.delete(id); }
 }
 // 🏷 chips in a card's details jump straight into that category
@@ -2154,7 +2292,7 @@ async function createCategory(label, select = true) {
 async function deleteCategory(id) {
   await sb.from("room_moods").delete().eq("id", id);
   S.customMoods = S.customMoods.filter((x) => x.id !== id);
-  if (S.mood === "c:" + id) S.mood = "any";
+  S.mood = togglePartOff(S.mood, "c:" + id); S.tonightMood = togglePartOff(S.tonightMood, "c:" + id);
   renderMoodChips(); loadDeck();
 }
 function removeCustomMood(id) {
@@ -2166,7 +2304,7 @@ function removeCustomMood(id) {
   $("cm-del").onclick = async () => {
     await sb.from("room_moods").delete().eq("id", id);
     S.customMoods = S.customMoods.filter((x) => x.id !== id);
-    closeSheet(); if (S.mood === "c:" + id) S.mood = "any"; renderMoodChips(); loadDeck();
+    closeSheet(); S.mood = togglePartOff(S.mood, "c:" + id); S.tonightMood = togglePartOff(S.tonightMood, "c:" + id); renderMoodChips(); loadDeck();
   };
 }
 $("media-seg").querySelectorAll("button").forEach((b) => b.onclick = () => {
@@ -2217,35 +2355,30 @@ function openSheet(html) { $("sheet-body").innerHTML = html; $("sheet").classLis
 const closeSheet = () => $("sheet").classList.add("hidden");
 
 
-S.tonightMood = "any";
+// both buttons use the moods picked on the Matches page
 $("btn-decide").onclick = () => {
-  const pool = tonightPool();
-  if (!pool.length) return toast("No matches yet — keep swiping!");
+  const all = tonightPool();
+  if (!all.length) return toast("No matches yet — keep swiping!");
+  const pool = all.filter((m) => fitsMood(m.t, S.tonightMood));
+  if (!pool.length) return toast(`Nothing you agree on fits ${moodLabel(S.tonightMood)} yet`);
   decideForUs(pool);
 };
 $("btn-tonight").onclick = () => {
   const all = tonightPool();
   if (!all.length) return toast("No matches yet — keep swiping!");
   const pool = all.filter((m) => fitsMood(m.t, S.tonightMood));
-  const counts = (mood) => all.filter((m) => fitsMood(m.t, mood)).length;
+  const plural = S.media === "movie" && pool.length !== 1 ? "s" : "";
   openSheet(`<h3>Pick for tonight</h3>
-    <div class="chips mood" id="tonight-chips">${chipsHTML(false)}</div>
-    <div class="muted small">${pool.length} ${S.media === "movie" ? "film" : "series"}${pool.length === 1 ? "" : "s"} you agree on${S.tonightMood !== "any" ? " in this mood" : ""}</div>
-    ${pool.length ? "" : `<div class="muted small">Nothing agreed here yet. <button class="btn btn-dark sm" id="pk-swipe-mood">Swipe this mood</button></div>`}
+    <div class="muted small">${pool.length} ${S.media === "movie" ? "film" : "series"}${plural} you agree on${S.tonightMood !== "any" ? ` · <b>${esc(moodLabel(S.tonightMood))}</b>` : ""}</div>
+    ${pool.length ? "" : `<div class="muted small">Nothing agreed here yet. <button class="btn btn-dark sm" id="pk-swipe-mood">Swipe ${moodKinds(S.tonightMood).length > 1 ? "these moods" : "this mood"}</button></div>`}
     <div class="pick-modes">
       <button class="btn btn-red" data-m="decide">🤖 Just decide for us<small>AI weighs everyone's votes, the mood and your notes, and picks one</small></button>
       <button class="btn btn-dark" data-m="best">⭐ Best fit<small>Top of your shared list — tap Next if you're not feeling it</small></button>
       <button class="btn btn-dark" data-m="random">🎲 Random spin<small>Let fate decide</small></button>
       <button class="btn btn-dark" data-m="duel" ${pool.length < 2 ? "disabled" : ""}>⚔️ Showdown<small>Two at a time — tap the one you'd rather watch, till one is left</small></button>
     </div>`);
-  $("tonight-chips").querySelectorAll("button").forEach((c) => {
-    const n = counts(c.dataset.mood);
-    c.classList.toggle("on", c.dataset.mood === S.tonightMood);
-    if (!n && c.dataset.mood !== "any") c.style.opacity = 0.4;
-    c.onclick = () => { S.tonightMood = c.dataset.mood; $("btn-tonight").onclick(); };
-  });
   const sm = $("pk-swipe-mood");
-  if (sm) sm.onclick = () => { closeSheet(); S.mood = S.tonightMood; store.set("mood", S.mood); closeSheet(); showTab("swipe"); selectMood(S.tonightMood); };
+  if (sm) sm.onclick = () => { closeSheet(); showTab("swipe"); selectMood(S.tonightMood); };
   if (!pool.length) $("sheet-body").querySelectorAll("[data-m]").forEach((b) => (b.disabled = true));
   $("sheet-body").querySelectorAll("[data-m]").forEach((b) => b.onclick = () => {
     const m = b.dataset.m;
