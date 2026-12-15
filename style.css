@@ -653,3 +653,122 @@ emoji-picker { width: 100%; height: 320px; --background: var(--panel); --border-
 .btn:active, .card .pill:active, .see:active { scale: .95; transition-duration: .08s; }
 .mrow:active { background: rgba(255,255,255,.04); }
 @media (prefers-reduced-motion: reduce) { .btn, .card .pill, .see { transition: none; } .btn:active, .card .pill:active, .see:active { scale: none; } }
+
+/* ===================== big-app polish (see README "How things move") ===================== */
+/* press feel: what you touch gives a little under your finger (Material's pressed state, iOS's dimming), after a
+   short pause so a scroll that starts on a poster doesn't flash it, and springs back when you let go */
+.tile, .mtile .mpost, .chips button, .sr, .face, .person-pill, .qm-row { -webkit-tap-highlight-color: transparent; transition: transform .28s cubic-bezier(.3,1.5,.5,1), filter .2s, background-color .2s; }
+#mood-chips button { transition: color .2s, transform .28s cubic-bezier(.3,1.5,.5,1); }
+.tile:active, .mtile:active .mpost, .tile.holding, .mtile.holding .mpost { transform: scale(.96); filter: brightness(.82); transition-duration: .12s; transition-delay: .06s; }
+.chips button:active, #mood-chips button:active { transform: scale(.94); transition-duration: .1s; transition-delay: .04s; }
+.face:active, .person-pill:active { transform: scale(.94); transition-duration: .1s; transition-delay: .05s; }
+.sr:active { background-color: rgba(255,255,255,.04); transition-duration: .1s; }
+.tile.sk:active { transform: none; filter: none; }
+#tab-matches .mtile, #tab-library .tile { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.mtile img, .tile img { -webkit-user-drag: none; }
+
+/* posters fade in as they arrive (only once app.js runs; a stuck one still shows after 2 s) */
+.imgfade :is(.tile, .mpost, .sh-head, .sr, .face, .person-pill, .ps-head) img:not(.in) { opacity: 0; animation: img-safe 0s 2s forwards; }
+.imgfade :is(.tile, .mpost, .sh-head, .sr, .face, .person-pill, .ps-head) img.in:not(.now) { animation: img-in .32s ease-out; }
+@keyframes img-safe { to { opacity: 1; } }
+@keyframes img-in { from { opacity: 0; } }
+/* the details poster keeps its place while it loads, so nothing under it jumps */
+.sheet-body .sh-head img { flex: none; aspect-ratio: 2/3; object-fit: cover; background: var(--panel2); align-self: flex-start; }
+/* the copy of a poster that flies between a tile and the details panel */
+.fly-ghost { position: fixed; z-index: 29; object-fit: cover; transform-origin: 0 0; pointer-events: none; box-shadow: 0 12px 30px rgba(0,0,0,.45); will-change: transform; }
+
+/* short notes: a card just above the tab bar (Material's snackbar), not a pill in the middle of the screen */
+.toast { left: 12px; right: 12px; margin: 0 auto; width: fit-content; max-width: min(496px, calc(100% - 24px)); transform: none;
+  bottom: calc(env(safe-area-inset-bottom) + 78px); border-radius: 14px; padding: 12px 16px; text-align: left; line-height: 1.35;
+  box-shadow: 0 10px 28px rgba(0,0,0,.45); touch-action: pan-y; }
+
+/* tap areas: at least 44–48 px to the finger (Apple, Google), without making the buttons look bigger */
+.card .info-btn, .sim-x, .u-x { position: relative; }
+.card .info-btn::after, .sim-x::after, .u-x::after { content: ""; position: absolute; inset: -7px; }
+.chips button { position: relative; }
+.chips button::after { content: ""; position: absolute; left: 0; right: 0; top: -6px; bottom: -6px; }
+.see { padding: 12px 0; margin: -8px 0; }
+textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page when you type */
+
+/* skeletons: the shape of what's coming, with a soft shimmer (instead of "Loading…") */
+.sk, .skl { background: linear-gradient(100deg, #24242b 30%, #31313a 50%, #24242b 70%) 0 0 / 300% 100%; animation: sk 1.3s ease-in-out infinite; }
+@keyframes sk { from { background-position: 100% 0; } to { background-position: 0 0; } }
+.tile.sk { cursor: default; pointer-events: none; }
+.skl { display: block; height: 10px; border-radius: 5px; }
+.face i.sk { color: transparent; }
+.sk-face b.skl, .sk-face span.skl { display: block; height: 9px; margin-top: 4px; }
+.sk-row { pointer-events: none; }
+.sk-row i.sk { flex: none; width: 40px; height: 60px; border-radius: 6px; }
+.sk-row .n { display: flex; flex-direction: column; gap: 8px; }
+.sr-err { display: flex; align-items: center; gap: 12px; padding: 12px 0; font-size: 14px; color: var(--muted); line-height: 1.4; }
+.sr-err span { flex: 1; }
+.sr-err .btn { flex: none; width: auto; margin: 0; }
+
+/* a wait of several seconds gets a bar that fills over the usual time */
+.mload { width: min(220px, 70%); height: 4px; border-radius: 2px; background: rgba(255,255,255,.1); overflow: hidden; margin: 2px auto; }
+.mload i { display: block; height: 100%; transform-origin: left center; background: linear-gradient(90deg, var(--pink), var(--red)); border-radius: 2px;
+  animation: mload 6s cubic-bezier(.15,.6,.35,1) both; }
+@keyframes mload { from { transform: scaleX(.04); } to { transform: scaleX(.92); } }
+
+/* the match moment's hearts */
+.mp-heart { position: absolute; left: 0; top: 0; color: var(--pink); font-style: normal; line-height: 1; pointer-events: none; text-shadow: 0 2px 10px rgba(253,41,123,.55); }
+
+/* empty lists: what goes there, how, and a way to get going */
+.none.empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 56px 24px; }
+.none.empty .em-ic { width: 56px; height: 56px; border-radius: 50%; background: var(--panel); display: grid; place-items: center; font-size: 24px; color: var(--text); margin-bottom: 4px; }
+.none.empty b { color: var(--text); font-size: 16px; }
+.none.empty span { font-size: 14px; line-height: 1.4; max-width: 270px; }
+.none.empty .mbtn { flex: none; margin-top: 10px; height: 42px; padding: 0 20px; }
+
+/* pull to refresh */
+.ptr { position: fixed; left: 50%; top: 0; z-index: 20; width: 40px; height: 40px; border-radius: 50%; background: var(--panel2); color: var(--muted);
+  display: none; place-items: center; box-shadow: 0 4px 14px rgba(0,0,0,.45); pointer-events: none; opacity: 0; transition: background-color .15s, color .15s; }
+.ptr.on, .ptr.spin { display: grid; }
+.ptr.armed, .ptr.spin { color: #fff; background: var(--pink); }
+.ptr.spin svg { animation: ptr-spin .75s linear infinite; }
+@keyframes ptr-spin { to { transform: rotate(360deg); } }
+
+/* offline strip */
+.net { position: fixed; top: calc(env(safe-area-inset-top) + 8px); left: 50%; transform: translateX(-50%); z-index: 46; width: max-content; max-width: calc(100% - 24px);
+  background: #34270f; color: #ffd28a; border: 1px solid rgba(255,210,138,.25); border-radius: 14px; padding: 7px 14px; font-size: 13px; font-weight: 600;
+  text-align: center; line-height: 1.35; pointer-events: none; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+.net.ok { background: #12301f; color: #8ff0b4; border-color: rgba(143,240,180,.25); }
+
+/* press-and-hold menu */
+.qm-head { display: flex; gap: 12px; align-items: center; padding-right: 8px; }
+.qm-head img { flex: none; width: 54px; aspect-ratio: 2/3; object-fit: cover; border-radius: 6px; background: var(--panel2); }
+.qm-head b { font-size: 16px; }
+.qm { display: flex; flex-direction: column; background: var(--panel2); border-radius: 14px; overflow: hidden; }
+.qm-row { background: none; border: 0; border-top: 1px solid rgba(255,255,255,.06); color: var(--text); text-align: left; padding: 13px 16px; min-height: 48px; font-size: 15px; font-family: inherit; cursor: pointer; }
+.qm-row:first-child { border-top: 0; }
+.qm-row:active { background-color: rgba(255,255,255,.07); }
+
+/* settings: on/off switches built from the same checkboxes */
+.toggle { flex-direction: row-reverse; justify-content: space-between; gap: 14px; min-height: 44px; cursor: pointer; }
+.toggle input[type=checkbox] { -webkit-appearance: none; appearance: none; flex: none; width: 46px; height: 28px; margin: 0; border-radius: 14px; background: #3a3a44; position: relative; cursor: pointer; transition: background-color .2s; }
+.toggle input[type=checkbox]::before { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4); transition: transform .28s cubic-bezier(.3,1.4,.5,1); }
+.toggle input[type=checkbox]:checked { background: var(--pink); }
+.toggle input[type=checkbox]:checked::before { transform: translateX(18px); }
+.toggle input[type=checkbox]:disabled { opacity: .45; }
+.toggle input[type=checkbox]:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+/* bottom bar: drawn icons, outline when off, filled on a soft pill when on (Material 3) */
+.bottom button { padding: 6px 0 8px; -webkit-tap-highlight-color: transparent; }
+.bottom button .ic { width: 56px; height: 30px; border-radius: 15px; display: grid; place-items: center; filter: none; opacity: 1; font-size: 0;
+  transition: background-color .25s, transform .28s cubic-bezier(.3,1.5,.5,1); }
+.bottom button .ic svg { grid-area: 1 / 1; transition: opacity .2s; }
+.bottom button .ic .f, .bottom button.on .ic .o { opacity: 0; }
+.bottom button.on .ic .f { opacity: 1; }
+.bottom button.on .ic { background-color: rgba(255,255,255,.13); }
+.bottom button:active .ic { transform: scale(.9); transition-duration: .1s; }
+
+/* keyboard on iPhone: panels lift by however much of the screen it covers (--kb, measured in app.js) */
+.sheet-body { padding-bottom: calc(20px + env(safe-area-inset-bottom) + var(--kb, 0px)); }
+.usher { padding-bottom: calc(env(safe-area-inset-bottom) + 14px + var(--kb, 0px)); }
+
+@media (prefers-reduced-motion: reduce) {
+  .tile, .mtile .mpost, .chips button, #mood-chips button, .face, .person-pill, .bottom button .ic, .toggle input[type=checkbox]::before { transition: none; }
+  .tile:active, .mtile:active .mpost, .tile.holding, .mtile.holding .mpost, .chips button:active, .face:active, .person-pill:active, .bottom button:active .ic { transform: none; }
+  .sk, .skl, .ptr.spin svg { animation: none; }
+  .imgfade :is(.tile, .mpost, .sh-head, .sr, .face, .person-pill, .ps-head) img.in { animation: none; }
+}

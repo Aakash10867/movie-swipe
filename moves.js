@@ -83,3 +83,8 @@ export function makeMoves(getMotion) {
 
 // the sheet's current slide (px down), from its live transform
 export const slideOf = (el) => { try { return new DOMMatrix(getComputedStyle(el).transform).m42 || 0; } catch { return 0; } };
+
+// ---------- pull to refresh (pure, tested) ----------
+export const PULL_AT = 72;   // px the indicator has to travel before letting go refreshes
+// finger travel → indicator travel: follows 1:1 at first, then resists (like Instagram's and Gmail's pull)
+export const pullOf = (dy) => (dy <= 0 ? 0 : dy < 60 ? dy * 0.6 : 36 + Math.sqrt(dy - 60) * 4.2);

@@ -19,6 +19,18 @@ Secrets on the edge function: `TMDB_TOKEN`, `GEMINI_API_KEY` plus optional `GEMI
 - `moves.js` is the app's one set of moves, named by kind: **open/close** (ⓘ details, things appearing in place), **sheet** (every bottom panel slides up; drag the grab bar or title down, or flick, to close; closing always stops a trailer), **grow** (See all and the rows at the bottom of Matches slide open and shut) and **press** (buttons dip under the finger, in `style.css`). Use these instead of new one-off timings.
 - The springs come from Motion (motion.dev, MIT), kept in the repo as `vendor/motion.js` (only `animate` + `stagger`, about 31 KB gzipped) so it is on the phone with the app; the public CDN copy is the fallback, then the browser's own animations.
 - Load ahead: about a second after a card reaches the top, its More like this list, trailer link and picture, cast, backdrop and first faces are fetched, so ▶ Trailer and ⓘ open ready. The YouTube player only loads on the tap.
+- Big-app touches (borrowed from Tinder, Material 3, iOS and NN/g; all calmer or off when the phone asks for reduced motion):
+  - **Swipe deck:** a quick flick counts as a swipe even when short; the card leaves at the speed it was thrown; the next card grows as you drag; a tick of feel when you cross the line; a springy snap back.
+  - **Feel:** `buzz(kind)` gives the same short tick for the same kind of touch (tick, select, light, confirm, match); never long buzzes.
+  - **Press:** posters, chips, faces, search rows and tab icons give a little under the finger, after a short pause so a scroll doesn't flash them.
+  - **Posters:** fade in as they arrive (ones already seen show at once); tapping one on Matches, Library or See all flies it into the details panel and back on close (`flyPoster`/`flyBack`).
+  - **Lists:** Matches and Library glide into their new order when a mood chip or Move to changes them (`flip`); Library chips fade the new list in; tapping the open tab again scrolls to the top; tabs fade through.
+  - **Waiting:** shimmering shapes instead of "Loading…" (cast, More like this, a person's titles, search); a mood that takes a while gets a bar that fills over the usual time.
+  - **Notes:** a card above the tab bar that can be swiped away; errors in plain words (`friendly(e)`), with Try again in search; an offline strip at the top.
+  - **Match moment:** the title pops, the poster springs up and hearts burst out.
+  - **Gestures:** pull down at the top of Matches or Library to refresh; press and hold a poster there for a quick menu (move it, trailer, details).
+  - **Settings and tab bar:** on/off switches; drawn tab icons, filled on a soft pill when on (built by `app.js` too, for an older saved `index.html`).
+  - **Keyboard:** Android resizes the page (`interactive-widget`); on iPhone panels lift by the keyboard's height (`--kb`).
 
 ## Opening fast
 - `index.html` paints the last screen from the phone's storage (the saved cards, `snap`) before any code loads; `app.js` redraws it a moment later and never waits for the sign-in refresh to show it.

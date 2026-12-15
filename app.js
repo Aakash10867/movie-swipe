@@ -28,13 +28,132 @@ const S = {
 };
 
 // ---------- helpers ----------
-function show(id) { for (const s of ["login", "setup", "main"]) $(s).classList.toggle("hidden", s !== id); }
-let toastT; function toast(msg, ms = 2200) { const t = $("toast"); t.textContent = msg; t.classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add("hidden"), ms); }
+// haptics (Android; iPhone's browser has none): short crisp ticks for touches, never long buzzes (Google's haptics
+// guide: pick nothing over buzzy). The same kind of touch always gets the same feel.
+const HAPTIC = { tick: 5, select: 8, light: 12, confirm: [10, 60, 16], match: [14, 70, 26] };
+function buzz(kind) { try { if (navigator.vibrate && document.visibilityState === "visible") navigator.vibrate(HAPTIC[kind] ?? 8); } catch {} }
+const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const TABS = ["swipe", "matches", "library", "room"];
+// screens (sign-in, room setup, the app) fade into each other instead of swapping in one frame
+function show(id) {
+  const was = ["login", "setup", "main"].find((s) => !$(s).classList.contains("hidden"));
+  for (const s of ["login", "setup", "main"]) $(s).classList.toggle("hidden", s !== id);
+  if (was && was !== id && !calm()) $(id).animate([{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "none" }], { duration: 260, easing: "cubic-bezier(.2,.8,.2,1)" });
+}
+// short notes (Google's "snackbar"): slide up above the tab bar, slide away after a moment, can be swiped off sideways,
+// and screen readers read them out
+let toastT, toastTok = 0;
+function toastShow(ms) {
+  const t = $("toast"); t.setAttribute("role", "status"); t.setAttribute("aria-live", "polite");
+  const tok = ++toastTok, fresh = t.classList.contains("hidden") || t.dataset.leaving;
+  delete t.dataset.leaving; t.getAnimations().forEach((a) => a.cancel()); t.style.transform = ""; t.style.opacity = "";
+  t.classList.remove("hidden"); clearTimeout(toastT);
+  if (fresh && !calm()) t.animate([{ opacity: 0, transform: "translateY(18px) scale(.96)" }, { opacity: 1, transform: "none" }], { duration: 260, easing: "cubic-bezier(.2,.8,.2,1)" });
+  toastT = setTimeout(() => toastHide(tok), ms);
+}
+function toastHide(tok = toastTok, dx = 0) {
+  const t = $("toast"); if (tok !== toastTok || t.classList.contains("hidden")) return;
+  clearTimeout(toastT);
+  if (calm()) return t.classList.add("hidden");
+  t.dataset.leaving = 1;
+  const a = t.animate([{ opacity: +getComputedStyle(t).opacity || 1, transform: dx ? `translateX(${dx}px)` : "none" },
+    { opacity: 0, transform: dx ? `translateX(${Math.sign(dx) * 340}px)` : "translateY(14px)" }], { duration: dx ? 200 : 180, easing: "ease-in", fill: "forwards" });
+  a.onfinish = () => { if (tok === toastTok) { t.classList.add("hidden"); delete t.dataset.leaving; } a.cancel(); t.style.transform = ""; t.style.opacity = ""; };
+}
+function toast(msg, ms = 2200) { const t = $("toast"); t.textContent = msg; toastShow(ms); }
 function toastUndo(msg, undo, ms = 6000) {
   const t = $("toast"); t.textContent = msg + " ";
   const b = document.createElement("button"); b.className = "undo"; b.textContent = "Undo";
-  b.onclick = () => { t.classList.add("hidden"); undo(); };
-  t.appendChild(b); t.classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add("hidden"), ms);
+  b.onclick = () => { toastHide(); undo(); };
+  t.appendChild(b); toastShow(ms);
+}
+(function toastSwipe() { // drag a note sideways to send it off early
+  const t = $("toast"); let x0 = null, dx = 0;
+  t.addEventListener("pointerdown", (e) => { if (e.target.closest("button")) return; x0 = e.clientX; dx = 0; clearTimeout(toastT); });
+  t.addEventListener("pointermove", (e) => { if (x0 == null) return; dx = e.clientX - x0; if (Math.abs(dx) > 6) { t.style.transform = `translateX(${dx}px)`; t.style.opacity = String(1 - Math.min(0.8, Math.abs(dx) / 220)); } });
+  const up = () => { if (x0 == null) return; x0 = null;
+    if (Math.abs(dx) > 70) return toastHide(toastTok, dx);
+    t.style.transition = "transform .3s cubic-bezier(.3,1.4,.5,1), opacity .2s"; t.style.transform = ""; t.style.opacity = "";
+    setTimeout(() => { t.style.transition = ""; }, 320); const tok = toastTok; toastT = setTimeout(() => toastHide(tok), 1800); };
+  t.addEventListener("pointerup", up); t.addEventListener("pointercancel", up);
+})();
+// plain-words errors: a short readable server message passes through, anything technical becomes a sentence
+// (no full stop at the end, so it can sit inside another sentence)
+function friendly(e) {
+  const m = String(e?.message ?? e ?? "").trim();
+  if (!navigator.onLine || /failed to fetch|networkerror|load failed|network request|fetch failed/i.test(m)) return "You seem to be offline, so check your connection and try again";
+  if (/timeout|timed out|aborted/i.test(m)) return "That took too long, so try again in a moment";
+  if (/jwt|refresh token|not authenticated|unauthori[sz]ed|\b401\b/i.test(m)) return "Your sign-in needs a refresh, so close and reopen the app";
+  if (/\b429\b|rate limit|too many/i.test(m)) return "Too many tries at once, so wait a few seconds and try again";
+  if (m && m.length <= 90 && !/[{}<>]|error|exception|undefined|null|status|edge function|\b[45]\d\d\b|code/i.test(m)) return m.replace(/[.\s]+$/, "");
+  return "Something went wrong on our side, so try again";
+}
+// skeletons (NN/g: for a 1–10 s wait show the shape of what's coming, softly shimmering, instead of "Loading…")
+const SK_FACES = Array.from({ length: 5 }, () => `<div class="face sk-face" aria-hidden="true"><i class="sk"></i><b class="skl" style="width:54px"></b><span class="skl" style="width:38px"></span></div>`).join("");
+const SK_TILES = (n) => Array.from({ length: n }, () => `<div class="tile sk" aria-hidden="true"></div>`).join("");
+const SK_ROWS = (n) => Array.from({ length: n }, () => `<div class="sr sk-row" aria-hidden="true"><i class="sk"></i><div class="n"><b class="skl" style="width:62%"></b><b class="skl" style="width:30%"></b></div></div>`).join("");
+
+// lists rearrange instead of jumping (the "FLIP" trick): note where each poster was, redraw, then glide every poster
+// from its old place to its new one; newcomers fade in a few at a time. Only what's on screen moves.
+function flip(root, render) {
+  if (!root || root.closest(".hidden") || calm()) return render();
+  const sel = ".tile[data-id], .mtile[data-id]", near = (r) => r.bottom > -40 && r.top < innerHeight + 40 && r.width > 0;
+  const before = new Map();
+  root.querySelectorAll(sel).forEach((el) => { const r = el.getBoundingClientRect(); if (near(r) && !before.has(el.dataset.id)) before.set(el.dataset.id, r); });
+  render();
+  let n = 0;
+  root.querySelectorAll(sel).forEach((el) => {
+    const r = el.getBoundingClientRect(); if (!near(r)) return;
+    const b = before.get(el.dataset.id); before.delete(el.dataset.id);
+    if (b) {
+      const dx = b.left - r.left, dy = b.top - r.top;
+      if (Math.abs(dx) + Math.abs(dy) > 1) el.animate([{ transform: `translate(${dx}px,${dy}px)` }, { transform: "none" }], { duration: 340, easing: "cubic-bezier(.2,.8,.2,1)" });
+    } else el.animate([{ opacity: 0, transform: "scale(.94)" }, { opacity: 1, transform: "none" }], { duration: 240, delay: Math.min(n++, 10) * 28, easing: "ease-out", fill: "backwards" });
+  });
+}
+
+// a poster grows out of the tile you tapped into the details panel (Material's "container transform", the App Store's
+// card opening), and flies back into its tile when the panel closes. A copy of the poster does the flying, following
+// the panel as it slides, so nothing jumps; the real image shows once the copy has landed on it and it has loaded.
+let FLY = null;
+function ghost(img, r, radius) {
+  const g = document.createElement("img"); g.className = "fly-ghost"; g.alt = ""; g.src = img.currentSrc || img.src;
+  Object.assign(g.style, { left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px", borderRadius: radius });
+  document.body.appendChild(g); return g;
+}
+function flyBetween(g, a, liveTo, ms, done) {
+  const t0 = performance.now(), ease = (p) => 1 - Math.pow(1 - p, 3);
+  (function step(now) {
+    if (!g.isConnected) return;
+    const p = Math.min(1, (now - t0) / ms), e = ease(p), b = liveTo();
+    if (!b) { g.remove(); return done?.(false); }
+    const x = a.left + (b.left - a.left) * e, y = a.top + (b.top - a.top) * e, sx = (a.width + (b.width - a.width) * e) / a.width, sy = (a.height + (b.height - a.height) * e) / a.height;
+    g.style.transform = `translate(${x - a.left}px,${y - a.top}px) scale(${sx},${sy})`;
+    if (p < 1) requestAnimationFrame(step); else done?.(true);
+  })(performance.now());
+}
+function flyPoster(fromEl) {
+  const src = fromEl?.querySelector("img"), to = $("sheet-body").querySelector(".sh-head img");
+  if (calm() || !src || !to || !src.complete || !src.naturalWidth) return;
+  const a = src.getBoundingClientRect(); if (!a.width) return;
+  const g = ghost(src, a, "10px"), fly = FLY = { from: fromEl, to, g };
+  to.classList.add("in", "now"); to.style.visibility = "hidden"; src.style.visibility = "hidden";
+  flyBetween(g, a, () => to.isConnected ? to.getBoundingClientRect() : null, 380, () => {
+    src.style.visibility = "";
+    const land = () => { if (FLY === fly) fly.g = null; to.style.visibility = ""; g.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 140 }).onfinish = () => g.remove(); };
+    // the panel's own poster may still be downloading: keep the copy on it until it has
+    if (to.complete && to.naturalWidth) land(); else { const t = setTimeout(land, 1500); to.addEventListener("load", () => { clearTimeout(t); land(); }, { once: true }); to.addEventListener("error", () => { clearTimeout(t); land(); }, { once: true }); }
+  });
+}
+function flyBack() { // on close: from the panel's poster back into the tile, if both are still there and the tile is on screen
+  const f = FLY; FLY = null; if (!f) return;
+  if (f.g) { f.g.remove(); f.to.style.visibility = ""; }
+  const img = f.from?.querySelector("img");
+  if (calm() || !img || !f.from.isConnected || f.from.closest(".hidden") || !f.to.isConnected || !f.to.complete) return;
+  const b = img.getBoundingClientRect(), a = f.to.getBoundingClientRect();
+  if (!b.width || b.bottom < 0 || b.top > innerHeight) return;
+  const g = ghost(f.to, a, "8px"); f.to.style.visibility = "hidden"; img.style.visibility = "hidden";
+  flyBetween(g, a, () => f.from.isConnected ? img.getBoundingClientRect() : null, 320, () => { img.style.visibility = ""; g.remove(); });
 }
 const poster = (p, size = "w500") => (p ? IMG + size + p : "");
 const backdrop = (p, size = "w780") => (p ? IMG + size + p : "");
@@ -62,7 +181,7 @@ async function usernameLogin() {
     if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
     await sb.auth.setSession({ access_token: data.session.access_token, refresh_token: data.session.refresh_token });
     toast(data.created ? `Welcome, ${u}! Account created.` : `Welcome back, ${u}`);
-  } catch (e) { toast(e.message, 4000); }
+  } catch (e) { toast(friendly(e), 4000); }
   $("btn-username").disabled = false; $("btn-username").textContent = "Continue";
 }
 $("btn-username").onclick = usernameLogin;
@@ -77,7 +196,7 @@ $("btn-delete").onclick = () => {
   $("del-yes").onclick = async () => {
     $("del-yes").disabled = true; $("del-yes").textContent = "Deleting…";
     const { error } = await sb.functions.invoke("account", { body: { action: "delete" } });
-    if (error) { $("del-yes").disabled = false; $("del-yes").textContent = "Yes, delete everything"; return toast("Couldn't delete: " + error.message, 4000); }
+    if (error) { $("del-yes").disabled = false; $("del-yes").textContent = "Yes, delete everything"; return toast("Couldn't delete. " + friendly(error), 4000); }
     try { localStorage.clear(); } catch {}
     await sb.auth.signOut(); location.reload();
   };
@@ -98,7 +217,7 @@ async function boot() {
   if (pending) {
     store.set("pendingJoin", null);
     const { data, error } = await sb.rpc("join_room", { room_code: pending });
-    if (error) toast("Couldn't join: " + error.message); else store.set("room", data.id);
+    if (error) toast("Couldn't join. " + friendly(error)); else store.set("room", data.id);
   }
   const want = params.get("room") || store.get("room");
   if (S.snapRoom && (!params.get("room") || params.get("room") === S.snapRoom.id)) {
@@ -140,7 +259,7 @@ async function loadRooms() {
 // ---------- rooms ----------
 $("btn-create").onclick = async () => {
   const { data, error } = await sb.rpc("create_room", { room_name: $("new-room-name").value.trim() || "Movie night" });
-  if (error) return toast(error.message);
+  if (error) return toast(friendly(error));
   await loadRooms(); await openRoom(data);
   S.refilling = true; renderDeck();
   try { await fn({ action: "calibrate", room_id: data.id }); } catch (e) { console.warn(e); }
@@ -148,7 +267,7 @@ $("btn-create").onclick = async () => {
 };
 $("btn-join").onclick = async () => {
   const { data, error } = await sb.rpc("join_room", { room_code: $("join-code").value.trim() });
-  if (error) return toast(error.message);
+  if (error) return toast(friendly(error));
   await loadRooms(); openRoom(data);
 };
 $("btn-new-room").onclick = () => show("setup");
@@ -234,7 +353,7 @@ $("btn-leave").onclick = () => {
   $("leave-yes").onclick = async () => {
     $("leave-yes").disabled = true;
     const { data, error } = await sb.rpc("leave_room", { room: r.id });
-    if (error) { $("leave-yes").disabled = false; return toast("Couldn't leave: " + error.message, 4000); }
+    if (error) { $("leave-yes").disabled = false; return toast("Couldn't leave. " + friendly(error), 4000); }
     nightChan?.send({ type: "broadcast", event: "room-left", payload: { from: S.user.id } });
     closeSheet();
     roomGone(r.id, data?.deleted ? `Left and deleted “${r.name}”` : `You left “${r.name}”`);
@@ -255,7 +374,7 @@ $("btn-delroom").onclick = () => {
   $("delroom-yes").onclick = async () => {
     $("delroom-yes").disabled = true; $("delroom-yes").textContent = "Deleting…";
     const { error } = await sb.rpc("delete_room", { room: r.id });
-    if (error) { $("delroom-yes").disabled = false; $("delroom-yes").textContent = "Delete room"; return toast("Couldn't delete: " + error.message, 4000); }
+    if (error) { $("delroom-yes").disabled = false; $("delroom-yes").textContent = "Delete room"; return toast("Couldn't delete. " + friendly(error), 4000); }
     nightChan?.send({ type: "broadcast", event: "room-deleted", payload: { from: S.user.id, name: nameOf(S.user.id) } });
     closeSheet();
     roomGone(r.id, `Deleted “${r.name}”`);
@@ -289,7 +408,7 @@ function kickMember(uid) {
   $("kick-no").onclick = closeSheet;
   $("kick-yes").onclick = async () => {
     const { error } = await sb.rpc("kick_member", { room: S.room.id, member: uid });
-    if (error) return toast(error.message);
+    if (error) return toast(friendly(error));
     nightChan?.send({ type: "broadcast", event: "kicked", payload: { from: S.user.id, uid } });
     closeSheet(); toast(`${m.name} was removed`);
     openRoom(S.room);
@@ -362,7 +481,7 @@ function countRoomHint() {
 }
 $("room-btn").onclick = () => {
   if (S.user?.id) store.set("roomTaps-" + S.user.id, String(+(store.get("roomTaps-" + S.user.id) || 0) + 1));
-  if (navigator.vibrate) navigator.vibrate(8);
+  buzz("select");
   clearTimeout($("room-btn")._peek); $("room-btn").classList.remove("peek");
   openRoomSheet(); countRoomHint();
 };
@@ -440,7 +559,7 @@ function ipSurprise() {
   const code = RI.NOTO[Math.floor(Math.random() * RI.NOTO.length)];
   IP.draft = { type: "sticker", v: RI.notoUrl(code), still: RI.notoUrl(code).replace("512.webp", "512.png"), char: RI.notoChar(code) };
   ipPreview(true);
-  if (navigator.vibrate) navigator.vibrate(8);
+  buzz("select");
 }
 async function ipTab(t) {
   IP.tab = t;
@@ -533,7 +652,7 @@ function oursTile(row) {
   b.querySelector("img").onerror = () => b.remove(); // file gone: drop the tile
   let hold;
   // long-press (Slack/WhatsApp): reveal ✕ on that tile instead of picking it
-  b.onpointerdown = () => { hold = setTimeout(() => { hold = "fired"; $("ip-pane").querySelectorAll(".del").forEach((x) => x.classList.remove("del")); b.classList.add("del"); if (navigator.vibrate) navigator.vibrate(15); }, 480); };
+  b.onpointerdown = () => { hold = setTimeout(() => { hold = "fired"; $("ip-pane").querySelectorAll(".del").forEach((x) => x.classList.remove("del")); b.classList.add("del"); buzz("light"); }, 480); };
   b.onpointerup = b.onpointerleave = b.onpointercancel = () => { if (hold !== "fired") clearTimeout(hold); };
   b.oncontextmenu = (e) => e.preventDefault();
   b.onclick = async (e) => {
@@ -547,7 +666,7 @@ function oursTile(row) {
 }
 async function removeOurs(row, tile) {
   const { error } = await sb.from("room_stickers").delete().eq("id", row.id);
-  if (error) return toast("Couldn't remove it: " + error.message);
+  if (error) return toast("Couldn't remove it. " + friendly(error));
   const m = String(row.url).match(/\/room-icons\/(.+)$/);
   // keep the file if it's the room's current icon, so the header doesn't break
   if (m && S.room.icon?.v !== row.url) sb.storage.from("room-icons").remove([decodeURIComponent(m[1])]).catch(() => {});
@@ -584,7 +703,7 @@ async function ipUpload(blob, kind) {
     URL.revokeObjectURL(prev);
     IP.draft = { type: oursType(kind), v: row.url, ours_id: row.id };
     await ipTab("ours"); ipPreview(true);
-  } catch (e) { toast("Couldn't add it: " + (e.message || e), 4000); ipTab("ours"); }
+  } catch (e) { toast("Couldn't add it. " + friendly(e), 4000); ipTab("ours"); }
 }
 // ✂️: remove the background, trim to the visible subject, centre it on a transparent square with a little air around it
 async function ipCutout(file) {
@@ -625,7 +744,7 @@ async function ipCutout(file) {
 async function ipCrop(file) {
   const pane = $("ip-pane");
   pane.innerHTML = `<div class="ip-grid">${"<i></i>".repeat(4)}</div>`;
-  let Cropper; try { Cropper = await loadCropper(); } catch (e) { pane.innerHTML = `<div class="muted small">Sorry — ${esc(e.message)}.</div>`; return; }
+  let Cropper; try { Cropper = await loadCropper(); } catch (e) { pane.innerHTML = `<div class="muted small">Sorry, ${esc(friendly(e))}.</div>`; return; }
   if (IP.tab !== "ours") return;
   try { IP.cropper?.destroy(); } catch {} IP.cropper = null;
   if (IP.srcUrl) URL.revokeObjectURL(IP.srcUrl);
@@ -672,10 +791,10 @@ async function ipSave() {
     const i = S.rooms.findIndex((x) => x.id === r.id); if (i >= 0) S.rooms[i].icon = ic;
     nightChan?.send({ type: "broadcast", event: "room-icon", payload: { from: S.user.id, icon: ic } });
     ipCleanup(); closeSheet();
-    if (navigator.vibrate) navigator.vibrate([12, 40, 18]);
+    buzz("confirm");
     renderRoomIcons(true); renderRoomList(); saveSnap();
   } catch (e) {
-    toast("Couldn't save the icon: " + (e.message || e), 4000);
+    toast("Couldn't save the icon. " + friendly(e), 4000);
     btn.disabled = false; btn.textContent = "Save"; $("ip-big")?.classList.remove("busy");
   }
 }
@@ -687,7 +806,7 @@ $("btn-invite").onclick = async () => {
 };
 $("btn-taste").onclick = async () => {
   const { error } = await sb.from("rooms").update({ taste_notes: $("taste").value }).eq("id", S.room.id);
-  if (error) return toast(error.message);
+  if (error) return toast(friendly(error));
   S.room.taste_notes = $("taste").value; toast("Saved");
 };
 $("btn-refill").onclick = () => { refill(true); toast("Asking for fresh picks…"); showTab("swipe"); };
@@ -696,7 +815,7 @@ $("btn-refill").onclick = () => { refill(true); toast("Asking for fresh picks…
 async function loadSwipes() {
   const ids = S.members.map((m) => m.id);
   const { data, error } = await sb.from("swipes").select(`*, titles(${TCOLS})`).in("user_id", ids);
-  if (error) toast("Couldn't load your swipes: " + error.message, 4000);
+  if (error) toast("Couldn't load your swipes. " + friendly(error), 4000);
   S.swipes.clear(); S.others.clear(); S.titles = S.titles || new Map();
   for (const s of data || []) {
     if (s.titles) S.titles.set(s.title_id, s.titles);
@@ -1278,7 +1397,7 @@ function fillDetails(card, t) {
   more.innerHTML = `${t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="why">✨ ${esc(t.reason)}</div>` : ""}
     ${extraHTML(t, { credits: false })}
     ${prov ? `<div class="prov">📺 ${esc(prov)}</div>` : ""}
-    <div class="people"><div class="muted small sec-l">🎭 Cast &amp; crew</div><div class="faces"><div class="muted small">Loading…</div></div></div>`;
+    <div class="people"><div class="muted small sec-l">🎭 Cast &amp; crew</div><div class="faces">${SK_FACES}</div></div>`;
   loadCredits(t).then((c) => {
     const box = more.querySelector(".people"); if (!box) return;
     box.innerHTML = peopleHTML(t, c) || "";
@@ -1307,7 +1426,7 @@ function peopleHTML(t, c) {
 async function personSheet(d) {
   const media = d.media === "tv" ? "tv" : "movie";
   sheet(`<div class="ps-head">${d.photo ? `<img src="${poster(d.photo, "w185")}" alt="">` : `<i>${esc(initials(d.name))}</i>`}<div><h3 style="margin:0">${esc(d.name)}</h3><div class="muted small">${media === "tv" ? "Series" : "Films"}, best known first</div></div></div>
-    <div class="ps-grid"><div class="muted small">Loading…</div></div>`, () => {});
+    <div class="ps-grid">${SK_TILES(6)}</div>`, () => {});
   const grid = $("sheet-body").querySelector(".ps-grid");
   try {
     const { results = [] } = await fn({ action: "person", person_id: d.person, media_type: media });
@@ -1316,7 +1435,7 @@ async function personSheet(d) {
     grid.innerHTML = results.length ? results.map((r) => { const id = `${media}:${r.tmdb_id}`, me = S.swipes.get(id);
       return tile({ id, title: r.title, poster_path: r.poster_path }, me ? said[me.status] || "" : r.year || ""); }).join("") : `<div class="muted small">Nothing found.</div>`;
     grid.querySelectorAll(".tile").forEach((el) => el.onclick = async () => { el.style.opacity = ".5"; const t = await ensureTitle(el.dataset.id); el.style.opacity = ""; if (t) titleSheet(t); else toast("Couldn't open that one"); });
-  } catch (e) { if (grid.isConnected) grid.innerHTML = `<div class="muted small">${esc(e.message)}</div>`; }
+  } catch (e) { if (grid.isConnected) grid.innerHTML = `<div class="muted small">Couldn't load their titles. ${esc(friendly(e))}.</div>`; }
 }
 function openDetails(card, t) {
   const info = card.querySelector(".info"), more = card.querySelector(".more");
@@ -1324,7 +1443,7 @@ function openDetails(card, t) {
   const first = titleTop(card);
   card.classList.add("expanded"); fillDetails(card, t); info.scrollTop = 0;
   spinIcon(card.querySelector(".info-btn"), "✕");
-  if (navigator.vibrate) navigator.vibrate(8);
+  buzz("select");
   if (RM.matches) return anim(info, { opacity: [0.4, 1] }, { duration: 0.15 });
   const dy = first - titleTop(card);
   anim(info, { y: [dy, 0] }, SPRING_OPEN);
@@ -1371,7 +1490,7 @@ async function openSimilar(t) {
   $("tab-swipe").classList.add("sim-on"); $("sim").classList.remove("hidden");
   $("sim-title").textContent = t.title; $("sim-count").textContent = ""; $("sim-prog").style.width = "0%";
   $("simdeck").innerHTML = `<div class="empty"><div class="spinner"></div><div>Finding titles like <b>${esc(t.title)}</b>…</div></div>`;
-  if (navigator.vibrate) navigator.vibrate(8);
+  buzz("select");
   if (!RM.matches) anim($("sim"), { opacity: [0, 1], y: [24, 0] }, SPRING_OPEN);
   try {
     // a list loaded ahead while the card sat on top opens at once; the "open" call then stores its light cards.
@@ -1389,7 +1508,7 @@ async function openSimilar(t) {
     if (results.some(isLite)) fillLite(tok);
   } catch (e) {
     if (SIM?.tok !== tok) return;
-    console.error(e); SIM.list = []; SIM.err = e.message;
+    console.error(e); SIM.list = []; SIM.err = friendly(e);
   }
   renderSim(true);
 }
@@ -1462,7 +1581,7 @@ function renderSim(deal) {
   const c = document.createElement("div"); c.className = "card"; c.dataset.id = top.id;
   c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(prep(top));
   d.appendChild(c); drag(c, top, simDecide);
-  if (deal) dealIn(d, 0);
+  if (deal) dealIn(d, 0); else riseBehind(d);
   for (const t of L.slice(i + 2, i + 4)) { const im = new Image(); im.src = poster(t.poster_path); }
 }
 function simDecide(t, status, liked = null) {
@@ -1551,8 +1670,12 @@ function renderDeck() {
 }
 function renderDeckNow() {
   const d = $("deck"); d.innerHTML = "";
+  if (S.moodLoading !== S.moodLoadKey) { S.moodLoadKey = S.moodLoading; S.moodT0 = Date.now(); }
   if (S.moodLoading) {
+    // a wait over a few seconds gets a bar that fills over the usual time (NN/g), carrying on where it was if redrawn
+    const secs = customParts(S.mood).length ? 20 : 6, gone = (Date.now() - S.moodT0) / 1000;
     d.innerHTML = `<div class="empty"><div class="spinner"></div><div>Finding <b>${esc(S.moodLoading)}</b> ${S.media === "movie" ? "films" : "series"} for you…</div><div class="muted small">${S.moodTries ? "Still looking…" : customParts(S.mood).length ? "Usually takes 10–20 seconds" : "A few seconds"}</div>
+      <div class="mload" role="progressbar" aria-label="Finding picks"><i style="animation-duration:${secs}s;animation-delay:-${gone.toFixed(2)}s"></i></div>
       <button class="btn btn-dark sm" id="btn-mood-any">Swipe other cards meanwhile</button></div>`;
     $("btn-mood-any").onclick = () => { S.moodLoading = null; S.moodBypass = true; loadDeck(); };
     return;
@@ -1579,6 +1702,7 @@ function renderDeckCards() {
   }
   const [top, next] = S.deck;
   if (next && !next.qcard) d.appendChild(backCard(next));
+  if (!S.sw) riseBehind(d);
   if (top.qcard) { const c = document.createElement("div"); c.className = "card qcard"; c.dataset.id = top.id; c.innerHTML = qcardHTML(top); d.appendChild(c); bindQcard(c, top); drag(c, top); return; }
   const c = document.createElement("div"); c.className = "card"; c.dataset.id = top.id; c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(top);
   const shown = JSON.parse(store.get("shown-" + S.user.id) || "{}"); shown[top.id] = Date.now(); store.set("shown-" + S.user.id, JSON.stringify(shown));
@@ -1591,6 +1715,12 @@ function renderDeckCards() {
   loadAhead(top);
 }
 
+// after a throw, the new card behind the top one rises into its place instead of appearing in one frame
+function riseBehind(d) {
+  if (!S.afterThrow) return; S.afterThrow = false;
+  const b = d.querySelector(":scope > .card.back"); if (!b || calm()) return;
+  b.animate([{ opacity: 0, transform: "scale(.9) translateY(22px)" }, { opacity: 1, transform: "scale(.95) translateY(10px)" }], { duration: 300, easing: "cubic-bezier(.2,.8,.2,1)" });
+}
 function backCard(t) {
   const c = document.createElement("div"); c.className = "card back"; c.dataset.id = t.id;
   c.style.backgroundImage = `url(${poster(t.poster_path)})`; c.innerHTML = cardHTML(t); return c;
@@ -1604,26 +1734,49 @@ function renderBackCard(d, cur) {
   for (const t of S.deck.slice(2, 5)) { const i = new Image(); i.src = poster(t.poster_path); }
 }
 
+// the card waiting behind a dragged one grows towards full size as the top card goes (Tinder), so it's ready when it lands
+const behindOf = (el) => { const b = el?.parentElement?.querySelector(":scope > .card.back"); return b && b !== el ? b : null; };
+function growBehind(el, p, dur = 0) {
+  const b = behindOf(el); if (!b) return;
+  b.style.transition = dur ? `transform ${dur}s cubic-bezier(.2,.8,.2,1), filter ${dur}s` : "none";
+  if (p == null) { b.style.transform = ""; b.style.filter = ""; return; } // back to its resting place (style.css .card.back)
+  b.style.transform = `scale(${0.95 + 0.05 * p}) translateY(${10 - 10 * p}px)`; b.style.filter = `brightness(${0.7 + 0.3 * p})`;
+}
+// One finger drag on a card. Let go past the line, or flick it (a quick short throw counts), and it flies off at the
+// finger's speed; let go early and it springs back with a little overshoot. A light tick when the drag crosses the line
+// where letting go would count, both ways, so you can feel it without looking (Android).
 function drag(el, t, onDecide = decide) {
-  let sx = 0, sy = 0, dx = 0, dy = 0, down = false, moved = false;
+  let sx = 0, sy = 0, dx = 0, dy = 0, down = false, moved = false, armed = null, pts = [];
   const stamps = { right: el.querySelector(".stamp.want"), left: el.querySelector(".stamp.no"), up: el.querySelector(".stamp.seen"), down: el.querySelector(".stamp.maybe") };
-  el.addEventListener("pointerdown", (e) => { if (e.target.closest("button") || el.classList.contains("expanded")) return; el.getAnimations().forEach((a) => a.finish()); down = true; moved = false; sx = e.clientX; sy = e.clientY; el.setPointerCapture(e.pointerId); el.style.transition = "none"; });
+  el.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button") || el.classList.contains("expanded")) return;
+    el.getAnimations().forEach((a) => a.finish()); down = true; moved = false; armed = null; dx = dy = 0;
+    sx = e.clientX; sy = e.clientY; pts = [{ x: sx, y: sy, t: performance.now() }];
+    el.setPointerCapture(e.pointerId); el.style.transition = "none";
+  });
   el.addEventListener("pointermove", (e) => {
     if (!down) return; dx = e.clientX - sx; dy = e.clientY - sy;
+    pts.push({ x: e.clientX, y: e.clientY, t: performance.now() }); if (pts.length > 14) pts.shift();
     if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
+    if (!moved) return;
     el.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx / 18}deg)`;
     const dir = dirOf(dx, dy, 0), v = G.seenVerdict(dx, dy);
     for (const [k, s] of Object.entries(stamps)) if (s) s.style.opacity = k === dir ? Math.min(1, Math.max(Math.abs(dx), Math.abs(dy)) / 110) : 0;
     if (v) setSeenStamp(stamps.up, v);
     legendDir(dirOf(dx, dy, 25), G.seenVerdict(dx, dy, 25));
+    growBehind(el, G.progress(dx, dy));
+    const now = dirOf(dx, dy, G.COMMIT); if (now !== armed) { if (now) buzz("tick"); armed = now; }
   });
   const end = () => {
     if (!down) return; down = false;
     if (!moved) { el.classList.toggle("open"); return; }
-    const dir = dirOf(dx, dy, 100), v = G.seenVerdict(dx, dy, 100);
+    const { vx, vy } = G.speed2(pts), dir = G.throwDir(dx, dy, vx, vy);
     legendDir(null);
-    if (dir) return fling(el, dir, t, v, onDecide);
-    el.style.transition = "transform .25s"; el.style.transform = ""; Object.values(stamps).forEach((s) => s && (s.style.opacity = 0));
+    if (dir) return fling(el, dir, t, dir === "up" ? G.seenVerdict(dx, Math.min(dy, -1)) || "meh" : null, onDecide, { vx, vy });
+    el.style.transition = calm() ? "transform .15s" : "transform .45s cubic-bezier(.3,1.45,.55,1)"; el.style.transform = "";
+    growBehind(el, null, 0.3);
+    Object.values(stamps).forEach((s) => s && (s.style.transition = "opacity .2s", s.style.opacity = 0));
+    setTimeout(() => Object.values(stamps).forEach((s) => s && (s.style.transition = "")), 220);
   };
   el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
 }
@@ -1633,18 +1786,23 @@ const SEEN_TXT = { liked: "LIKED IT", meh: "MEH", nope: "NOT FOR ME" };
 function setSeenStamp(st, v) {
   if (!st || st.dataset.v === v) return;
   st.dataset.v = v; st.querySelector("span").textContent = SEEN_TXT[v];
-  if (navigator.vibrate) navigator.vibrate(8); // a tick each time the verdict changes (Android only; iPhone has the colours)
+  buzz("select"); // a tick each time the verdict changes (Android only; iPhone has the colours)
 }
 const DIR_ACT = { right: "want", left: "no", up: "watched", down: "maybe" };
 const ACT_DIR = { want: "right", no: "left", watched: "up", maybe: "down" };
 
-function fling(el, dir, t, verdict = "meh", onDecide = decide) {
+// throw a card off in `dir`. v = the finger's speed when it let go ({ vx, vy } px/s): a hard flick leaves quicker.
+function fling(el, dir, t, verdict = "meh", onDecide = decide, v = {}) {
+  verdict = verdict || "meh";
   if (el) el.dataset.flung = 1;
   const x = { right: 600, left: -600, up: { liked: 260, nope: -260, meh: 0 }[verdict] ?? 0, down: 0 }[dir], y = { up: -900, down: 900, right: 60, left: 60 }[dir];
   if (dir === "up") setSeenStamp(el.querySelector(".stamp.seen"), verdict);
-  el.style.transition = "transform .3s ease-out"; el.style.transform = `translate(${x}px, ${y}px) rotate(${x / 20}deg)`;
+  const dur = G.throwTime(dir === "left" || dir === "right" ? v.vx || 0 : v.vy || 0, dir === "up" || dir === "down" ? 900 : 600);
+  el.style.transition = `transform ${dur}s cubic-bezier(.25,.6,.4,1)`; el.style.transform = `translate(${x}px, ${y}px) rotate(${x / 20}deg)`;
   const st = el.querySelector(`.stamp.${{ right: "want", left: "no", up: "seen", down: "maybe" }[dir]}`); if (st) st.style.opacity = 1;
-  setTimeout(() => onDecide(t, DIR_ACT[dir], dir === "up" ? G.VERDICT_LIKED[verdict] ?? null : null), 220);
+  growBehind(el, 1, dur);
+  S.afterThrow = true; // the next deck draw lets the new card behind rise in, instead of appearing in one frame
+  setTimeout(() => onDecide(t, DIR_ACT[dir], dir === "up" ? G.VERDICT_LIKED[verdict] ?? null : null), Math.max(130, dur * 1000 - 70));
 }
 
 // while dragging up, the "seen it" bar at the top lights the verdict the drag is heading for
@@ -1798,7 +1956,7 @@ async function saveSwipe(t, status, liked, opts = {}) {
   S.swipes.set(t.id, { ...row, titles: t }); S.titles.set(t.id, t); S.localSwipes.set(t.id, { ...row, titles: t });
   const box = outbox(); box[t.id] = { ...row, titles: t }; saveOutbox(box); // on the phone first, so a closed app or no signal can't lose it
   const error = await sendSwipe({ ...row, titles: t });
-  if (error) toast(navigator.onLine === false ? "Offline: your swipe is saved and will be sent later" : "Save failed, will retry: " + error.message);
+  if (error) toast(navigator.onLine === false ? "Offline: your swipe is saved and will be sent later" : "Your swipe isn't saved yet, and the app will keep trying");
   tasteCache.clear();
   // marking a match as watched = "we watched it": no pop-up, everyone else gets asked (politely) to review
   if (status === "watched" && !opts.review && (opts.together || MATCHED.has(before)) && prev?.status !== "watched") {
@@ -1831,7 +1989,7 @@ function queueMatchPush(t) {
 }
 function flyToMatches(t) {
   const btn = document.querySelector('.bottom button[data-tab="matches"]');
-  const bump = () => { btn.classList.remove("bump"); void btn.offsetWidth; btn.classList.add("bump"); if (navigator.vibrate) navigator.vibrate(25); matchHint(btn); };
+  const bump = () => { btn.classList.remove("bump"); void btn.offsetWidth; btn.classList.add("bump"); buzz("light"); matchHint(btn); };
   const deck = $("deck").getBoundingClientRect(), to = btn.getBoundingClientRect();
   if (RM.matches || !deck.width || $("tab-swipe").classList.contains("hidden")) return bump();
   const f = document.createElement("div"); f.className = "fly";
@@ -1932,6 +2090,7 @@ const sheetIsOpen = () => !$("sheet").classList.contains("hidden") && SH.state !
 function sheetStop() { SH.mv?.stop(); SH.dimMv?.stop(); SH.mv = SH.dimMv = null; }
 function openSheet(html) {
   const wrap = $("sheet"), body = $("sheet-body"), dim = sheetDim();
+  if (html != null && FLY) { FLY.g?.remove(); const i = FLY.from?.querySelector("img"); if (i) i.style.visibility = ""; FLY = null; }
   if (html != null) { body.innerHTML = html; body.scrollTop = 0; }
   if (sheetIsOpen()) return Promise.resolve(); // already up: just new content
   const tok = ++SH.tok, from = wrap.classList.contains("hidden") ? null : Mv.slideOf(body);
@@ -1950,6 +2109,7 @@ function closeSheet(o = {}) {
   if (wrap.classList.contains("hidden")) return Promise.resolve();
   if (SH.state === "closing") return SH.closing;
   body.querySelector("iframe")?.remove(); // stop the trailer at once
+  flyBack();
   const tok = ++SH.tok, from = o.from ?? Mv.slideOf(body), dimFrom = +getComputedStyle(dim).opacity;
   sheetStop(); SH.state = "closing";
   const h = body.offsetHeight + 24;
@@ -2011,13 +2171,40 @@ $("sheet").onclick = (e) => { if (e.target.id === "sheet" || e.target.id === "sh
   });
 })();
 
+// the match moment: the page dims, the title pops, the poster springs up with a little overshoot and hearts burst
+// out of it (the Tinder/Hinge "It's a match" beat), then the rest fades in
 function matchPop(t, kind = "perfect") {
-  document.querySelector(".mp-title").textContent = kind === "perfect" ? "It's a match! 💞" : "You're all up for this 👍";
-  $("mp-img").src = poster(t.poster_path, "w342"); $("mp-name").textContent = t.title; $("match-pop").classList.remove("hidden");
-  if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
+  const pop = $("match-pop"), img = $("mp-img"), title = pop.querySelector(".mp-title"), yay = pop.querySelector("button");
+  title.textContent = kind === "perfect" ? "It's a match! 💞" : "You're all up for this 👍";
+  img.src = poster(t.poster_path, "w342"); $("mp-name").textContent = t.title; pop.classList.remove("hidden");
+  if (yay) yay.onclick = closeMatchPop;
+  delete pop.dataset.closing;
+  pop.querySelectorAll(".mp-heart").forEach((h) => h.remove());
+  if (!calm()) {
+    const E = "cubic-bezier(.2,.8,.2,1)";
+    pop.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
+    title.animate([{ opacity: 0, transform: "scale(.6)" }, { opacity: 1, transform: "scale(1.08)", offset: 0.7 }, { opacity: 1, transform: "none" }], { duration: 420, delay: 60, easing: E, fill: "backwards" });
+    img.animate([{ opacity: 0, transform: "translateY(40px) scale(.7) rotate(-6deg)" }, { opacity: 1, transform: "translateY(0) scale(1.04) rotate(1deg)", offset: 0.65 }, { opacity: 1, transform: "none" }], { duration: 560, delay: 110, easing: E, fill: "backwards" });
+    [$("mp-name"), yay].forEach((el, i) => el?.animate([{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "none" }], { duration: 260, delay: 380 + i * 70, easing: "ease-out", fill: "backwards" }));
+    const cx = img.offsetLeft + img.offsetWidth / 2, cy = img.offsetTop + (img.offsetHeight || 300) / 2;
+    for (let i = 0; i < 14; i++) {
+      const h = document.createElement("i"); h.className = "mp-heart"; h.textContent = "♥"; h.setAttribute("aria-hidden", "true");
+      h.style.left = cx + "px"; h.style.top = cy + "px"; h.style.fontSize = 14 + Math.random() * 16 + "px"; pop.appendChild(h);
+      const a = (i / 14) * Math.PI * 2 + Math.random() * 0.4, d = 130 + Math.random() * 90, x = Math.cos(a) * d, y = Math.sin(a) * d * 1.2;
+      h.animate([{ opacity: 0, transform: "translate(-50%,-50%) scale(.3)" }, { opacity: 1, transform: `translate(calc(-50% + ${x * 0.6}px), calc(-50% + ${y * 0.6}px)) scale(1)`, offset: 0.45 },
+        { opacity: 0, transform: `translate(calc(-50% + ${x}px), calc(-50% + ${y - 30}px)) scale(.8)` }], { duration: 1000 + Math.random() * 300, delay: 260 + Math.random() * 120, easing: "cubic-bezier(.15,.7,.3,1)", fill: "both" }).onfinish = () => h.remove();
+    }
+  }
+  buzz("match");
   if (store.get("jingle") !== "0") sound().then((m) => m.jingle());
 }
 
+function closeMatchPop() {
+  const pop = $("match-pop"); if (pop.classList.contains("hidden")) return;
+  if (calm()) return pop.classList.add("hidden");
+  pop.dataset.closing = 1;
+  pop.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: "ease-in" }).onfinish = () => { if (!pop.dataset.closing) return; delete pop.dataset.closing; pop.classList.add("hidden"); pop.querySelectorAll(".mp-heart").forEach((h) => h.remove()); };
+}
 async function onRemoteSwipe(p) {
   const s = p.new; if (!s?.user_id || s.user_id === S.user.id || !S.members.some((m) => m.id === s.user_id)) return;
   let t = S.titles.get(s.title_id);
@@ -2125,8 +2312,8 @@ function renderMatches() {
   chips.innerHTML = pool.length ? moodChipsHTML(mood, { count, hideEmpty: true }) : "";
   chips.querySelectorAll("[data-mood]").forEach((b) => b.onclick = () => {
     S.tonightMood = togglePart(S.tonightMood, b.dataset.mood); store.set("mmood", S.tonightMood);
-    if (navigator.vibrate) navigator.vibrate(8);
-    renderMatches(); $("m-chips").scrollTo({ left: 0 });
+    buzz("select");
+    flip($("tab-matches"), renderMatches); $("m-chips").scrollTo({ left: 0, behavior: calm() ? "auto" : "smooth" });
   });
   const sum = $("m-sum"); sum.classList.toggle("hidden", mood === "any" || !pool.length);
   sum.innerHTML = `<b>${esc(moodLabel(mood))}</b><span> · ${shown} ${noun}${shown === 1 || S.media === "tv" ? "" : "s"}</span>`;
@@ -2148,7 +2335,7 @@ function renderMatches() {
     }).join("") + `</div>`;
   }
   $("matches").innerHTML = html || `<div class="none">No matches yet.<br>When the room agrees on a ${S.media === "movie" ? "film" : "series"}, it shows up here.</div>`;
-  $("matches").querySelectorAll(".mtile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id)));
+  $("matches").querySelectorAll(".mtile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id), { from: el }));
   $("matches").querySelectorAll("[data-open]").forEach((b) => b.onclick = () => toggleOpen(b.dataset.open));
   const sm = $("m-swipe-mood"); if (sm) sm.onclick = () => { showTab("swipe"); selectMood(mood); };
   renderReviews(); updateBadge();
@@ -2181,17 +2368,35 @@ function renderLibrary() {
   const f = { want: (s) => s.status === "want", maybe: (s) => s.status === "maybe", liked: (s) => s.status === "watched" && s.liked !== false, disliked: (s) => s.status === "watched" && s.liked === false, no: (s) => s.status === "no" }[S.lib];
   const list = [...S.swipes.values()].filter(f).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map((s) => S.titles.get(s.title_id)).filter((t) => t && t.media_type === S.media);
   const ptag = (id) => { const me = S.swipes.get(id); if (me?.status === "watched" && me.liked == null) return ""; const o = (S.others.get(id) || [])[0]; return o ? { want: "♥", maybe: "?", no: "✕", watched: o.liked === false ? "👎" : "👁" }[o.status] + " " + esc(nameOf(o.user_id)) : ""; };
-  $("library").innerHTML = list.length ? list.map((t) => tile(t, ptag(t.id))).join("") : `<div class="none">Nothing here yet.</div>`;
+  const e = LIB_EMPTY[S.lib], noun = S.media === "movie" ? "films" : "series";
+  $("library").innerHTML = list.length ? list.map((t) => tile(t, ptag(t.id))).join("")
+    : `<div class="none empty"><div class="em-ic">${e[0]}</div><b>${e[1].replace("{n}", noun)}</b><span>${e[2]}</span>${e[3] ? `<button class="mbtn sm" id="lib-go">Go to Swipe</button>` : ""}</div>`;
+  $("lib-go")?.addEventListener("click", () => showTab("swipe"));
   bindTiles($("library"));
 }
+// an empty list says what goes there and how, with a way to get going (instead of "Nothing here yet")
+const LIB_EMPTY = {
+  want: ["♥", "No {n} you want yet", "Swipe right on a card and it lands here.", true],
+  maybe: ["?", "No maybes yet", "Swipe down on a card you're not sure about.", true],
+  liked: ["👍", "Nothing seen and liked yet", "Swipe up on a card you've seen, leaning right if you liked it.", true],
+  disliked: ["👎", "Nothing seen and disliked", "Titles you've seen and didn't like land here.", false],
+  no: ["✕", "Nothing set aside", "Swipe left on a card and it waits here for another night.", false],
+};
+function libFade() {
+  renderLibrary();
+  if (!calm()) $("library").animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "cubic-bezier(.2,.8,.2,1)" });
+}
 $("lib-chips").querySelectorAll("button").forEach((b) => b.onclick = () => {
-  $("lib-chips").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); S.lib = b.dataset.lib; renderLibrary();
+  if (S.lib === b.dataset.lib) return;
+  $("lib-chips").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); S.lib = b.dataset.lib; buzz("select");
+  libFade();
 });
-function bindTiles(root) { root.querySelectorAll(".tile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id))); }
+function bindTiles(root) { root.querySelectorAll(".tile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id), { from: el })); }
 
 async function loadMoreLike(t) {
   const { data } = await sb.rpc("similar_titles", { tid: t.id, n: 12 });
-  if (!data?.length || !$("morelike")) return;
+  if (!$("morelike")) return;
+  if (!data?.length) return $("morelike-wrap")?.classList.add("hidden");
   for (const x of data) S.titles.set(x.id, x);
   $("morelike").innerHTML = data.map((x) => tile(x)).join("");
   $("morelike-wrap").classList.remove("hidden");
@@ -2212,19 +2417,26 @@ function titleSheet(t, opt = {}) {
     <div class="ov">${esc(t.overview)}</div>
     ${extraHTML(t, { genres: false })}
     <button class="btn btn-dark" id="sh-trailer">▶ Watch trailer</button>
-    <div id="morelike-wrap" class="hidden"><div class="muted small" style="margin-bottom:6px">🔗 More like this</div><div class="morelike" id="morelike"></div></div>
+    <div id="morelike-wrap"><div class="muted small" style="margin-bottom:6px">🔗 More like this</div><div class="morelike" id="morelike">${SK_TILES(4)}</div></div>
     <div class="muted small">Move to:</div>
     <div class="opts">
       <button class="btn btn-dark" data-l="want">♥ Want</button><button class="btn btn-dark" data-l="maybe">? Maybe</button>
       <button class="btn btn-dark" data-l="liked">👍 Watched, liked</button><button class="btn btn-dark" data-l="disliked">👎 Watched, didn't</button>
       <button class="btn btn-dark" data-l="no">✕ Not for me</button>${mine ? `<button class="btn btn-dark" data-l="del">↺ Back to deck</button>` : ""}
     </div>`, async (v) => {
-      if (v === "del") { S.swipes.delete(t.id); await sb.from("swipes").delete().eq("user_id", S.user.id).eq("title_id", t.id); await loadDeck(); }
-      else if (v === "liked" || v === "disliked") await saveSwipe(t, "watched", v === "liked");
-      else await saveSwipe(t, v, null);
-      renderLibrary(); renderMatches(); toast("Updated");
+      await moveTitle(t, v);
     });
   $("sh-trailer").onclick = () => playTrailer(t);
+  if (opt.from) flyPoster(opt.from);
+}
+// one place for "Move to" (details panel and the long-press menu): save, then let the lists rearrange smoothly
+const MOVED = { want: "Want", maybe: "Maybe", liked: "Seen, liked", disliked: "Seen, didn't like", no: "Not for me", del: "back to the deck" };
+async function moveTitle(t, v) {
+  if (v === "del") { S.swipes.delete(t.id); await sb.from("swipes").delete().eq("user_id", S.user.id).eq("title_id", t.id); await loadDeck(); }
+  else if (v === "liked" || v === "disliked") await saveSwipe(t, "watched", v === "liked");
+  else await saveSwipe(t, v, null);
+  flip($("library"), renderLibrary); flip($("tab-matches"), renderMatches);
+  buzz("select"); toast(v === "del" ? `${t.title} is back in the deck` : `Moved to ${MOVED[v]}`);
 }
 
 // ---------- search / add ----------
@@ -2242,25 +2454,30 @@ const resultRows = (results) => results.map((r) => `<div class="sr"><img src="${
       <div class="btns"><button class="btn btn-dark sm" data-add="${r.tmdb_id}">+ Deck</button><button class="btn btn-dark sm" data-seen="${r.tmdb_id}">Seen</button></div></div>`).join("");
 async function doSearch() {
   const q = $("search-q").value.trim(); if (!q) return;
-  $("search-results").innerHTML = `<div class="muted small">Searching…</div>`;
+  $("search-results").innerHTML = SK_ROWS(4);
   try {
     const { results, people = [] } = await fn({ action: "search", query: q, media_type: S.media });
     const ppl = people.length ? `<div class="muted small">People</div><div class="people-row">${people.map((p) => `<button class="person-pill" data-person="${p.id}" data-name="${esc(p.name)}">${p.profile_path ? `<img src="${poster(p.profile_path, "w92")}" alt="">` : "<i></i>"}${esc(p.name)}</button>`).join("")}</div>` : "";
     $("search-results").innerHTML = ppl + (results.length ? (ppl ? `<div class="muted small">Titles</div>` : "") + resultRows(results) : !ppl ? `<div class="muted small">No results.</div>` : "");
     bindResults();
     $("search-results").querySelectorAll("[data-person]").forEach((b) => b.onclick = () => personTitles(b.dataset.person, b.dataset.name));
-  } catch (e) { $("search-results").innerHTML = `<div class="muted small">${esc(e.message)}</div>`; }
+  } catch (e) { searchFailed(e, doSearch); }
+}
+// a failed search says what happened in plain words and offers one tap to try again
+function searchFailed(e, again) {
+  $("search-results").innerHTML = `<div class="sr-err"><span>${esc(friendly(e))}.</span><button class="btn btn-dark sm" id="sr-again">Try again</button></div>`;
+  $("sr-again").onclick = again;
 }
 // a person's best-known films (or series, in Series mode), to add to the deck
 async function personTitles(id, name) {
-  $("search-results").innerHTML = `<div class="muted small">Loading ${esc(name)}'s ${S.media === "movie" ? "films" : "series"}…</div>`;
+  $("search-results").innerHTML = `<div class="muted small">${esc(name)}'s ${S.media === "movie" ? "films" : "series"}</div>` + SK_ROWS(4);
   try {
     const { results } = await fn({ action: "person", person_id: id, media_type: S.media });
     $("search-results").innerHTML = `<div class="row" style="align-items:center"><b style="flex:1">${esc(name)}</b><button class="btn btn-ghost sm" id="sr-back">← Back</button></div>`
       + (results.length ? resultRows(results) : `<div class="muted small">Nothing found.</div>`);
     $("sr-back").onclick = doSearch;
     bindResults();
-  } catch (e) { $("search-results").innerHTML = `<div class="muted small">${esc(e.message)}</div>`; }
+  } catch (e) { searchFailed(e, () => personTitles(id, name)); }
 }
 
 // ---------- our year together: plain counts from what the room marked watched + everyone's ratings ----------
@@ -2299,13 +2516,22 @@ $("btn-recap").onclick = async () => {
 
 // ---------- tabs & media ----------
 function showTab(name) {
-  document.querySelectorAll(".bottom button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
-  for (const t of ["swipe", "matches", "library", "room"]) $("tab-" + t).classList.toggle("hidden", t !== name);
+  const was = TABS.find((t) => !$("tab-" + t).classList.contains("hidden"));
+  document.querySelectorAll(".bottom button").forEach((b) => { b.classList.toggle("on", b.dataset.tab === name); if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
+  for (const t of TABS) $("tab-" + t).classList.toggle("hidden", t !== name);
+  // Material's "fade through": the new page rises in softly instead of swapping in one frame
+  // (the Swipe page only fades: its cards measure where they are, and a moving page would throw that off)
+  if (was && was !== name && !calm()) $("tab-" + name).animate(name === "swipe" ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 210, easing: "cubic-bezier(.2,.8,.2,1)" });
   if (name === "swipe") requestAnimationFrame(() => moveChipPill(false));
   if (name === "matches") renderMatches();
   if (name === "library") renderLibrary();
 }
-document.querySelectorAll(".bottom button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+// tapping the tab you're already on takes that page back to the top (as Instagram, YouTube and the App Store do)
+document.querySelectorAll(".bottom button").forEach((b) => b.onclick = () => {
+  const page = $("tab-" + b.dataset.tab);
+  if (b.classList.contains("on") && !page.classList.contains("hidden")) { if (page.scrollTop > 0) page.scrollTo({ top: 0, behavior: calm() ? "auto" : "smooth" }); return; }
+  buzz("tick"); showTab(b.dataset.tab);
+});
 // ---------- mood row: ＋ (add your own) · Any · the room's own categories · built-in moods ----------
 S.customMoods = [];
 // One row for the swipe page, the Matches page and Pick for tonight. Tap a chip to add it, tap again to take it off;
@@ -2338,7 +2564,7 @@ function selectMood(mood, dir = 1) {
   S.mood = mood; store.set("mood", mood); S.moodBypass = false; S.moodEmpty = false; S.moodTries = 0;
   renderMoodChips();
   if (changed) {
-    if (navigator.vibrate) navigator.vibrate(8);
+    buzz("select");
     $("mood-chips").scrollTo({ left: 0, behavior: RM.matches ? "auto" : "smooth" });
     startDeckSwitch(dir, moodLabel(mood));
   }
@@ -2415,7 +2641,7 @@ function addCustomMood() {
 }
 async function createCategory(label, select = true) {
   const { data, error } = await sb.from("room_moods").insert({ room_id: S.room.id, label: label.slice(0, 40) }).select(MOOD_COLS).single();
-  if (error) { toast(error.message); return null; }
+  if (error) { toast(friendly(error)); return null; }
   labelCategory(data.id);
   S.customMoods.unshift(data);
   if (S.customMoods.length > 5) { const old = S.customMoods.pop(); sb.from("room_moods").delete().eq("id", old.id).then(() => {}); }
@@ -2430,7 +2656,7 @@ async function deleteCategory(id) {
 }
 function removeCustomMood(id) {
   const m = S.customMoods.find((x) => x.id === id); if (!m) return;
-  if (navigator.vibrate) navigator.vibrate(30);
+  buzz("light");
   openSheet(`<h3>Remove 🏷 ${esc(m.label)}?</h3><div class="muted small">It's removed for everyone in the room.</div>
     <button class="btn btn-red" id="cm-del">Remove</button><button class="btn btn-ghost" id="cm-keep">Keep</button>`);
   $("cm-keep").onclick = closeSheet;
@@ -2444,7 +2670,7 @@ $("media-seg").querySelectorAll("button").forEach((b) => b.onclick = () => {
   if (S.media === b.dataset.media) return;
   closeSimilar();
   $("media-seg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
-  if (navigator.vibrate) navigator.vibrate(8);
+  buzz("select");
   startDeckSwitch(b.dataset.media === "tv" ? 1 : -1, b.dataset.media === "tv" ? "📺 Series" : "🎬 Films");
   S.media = b.dataset.media; S.refilling = false; loadDeck(); renderMatches(); renderLibrary();
 });
@@ -2567,7 +2793,7 @@ function spin(pool) {
   let n = 0, delay = 60; const total = 18 + Math.floor(Math.random() * pool.length);
   const step = () => {
     const t = pool[n % pool.length].t; $("spin-img").src = poster(t.poster_path, "w342"); $("spin-name").textContent = t.title;
-    if (++n >= total) { setTimeout(() => { openSheet(pickResult(t, `<button class="btn btn-dark" id="pk-again">Spin again</button>`)); bindWatched(t); $("pk-again").onclick = () => spin(pool); if (navigator.vibrate) navigator.vibrate(80); }, 400); return; }
+    if (++n >= total) { setTimeout(() => { openSheet(pickResult(t, `<button class="btn btn-dark" id="pk-again">Spin again</button>`)); bindWatched(t); $("pk-again").onclick = () => spin(pool); buzz("confirm"); }, 400); return; }
     delay *= 1.12; setTimeout(step, delay);
   };
   step();
@@ -2811,7 +3037,7 @@ async function savePref(key, patch) {
   const row = { ...(mine[key] || {}), ...patch, user_id: S.user.id, key };
   mine[key] = row; tasteCache.clear();
   const { error } = await sb.from("user_prefs").upsert({ user_id: S.user.id, key, answer: row.answer ?? null, answered_at: row.answered_at ?? null, skips: row.skips ?? 0, next_ask_at: row.next_ask_at ?? null });
-  if (error) toast("Couldn't save: " + error.message);
+  if (error) toast("Couldn't save. " + friendly(error));
   renderPeople();
 }
 const inDays = (d) => new Date(Date.now() + d * 864e5).toISOString();
@@ -2984,7 +3210,7 @@ async function subscribePush(ask) {
     const { error } = await sb.from("push_subs").upsert({ endpoint: j.endpoint, user_id: S.user.id, keys: j.keys });
     if (error) throw error;
     if (ask) toast("🔔 Notifications on");
-  } catch (e) { console.warn("push", e); if (ask) toast("Couldn't turn on notifications: " + (e.message || e), 5000); }
+  } catch (e) { console.warn("push", e); if (ask) toast("Couldn't turn on notifications. " + friendly(e), 5000); }
   finally {
     pushBusy = false;
     if (btn) { btn.disabled = false; btn.textContent = "Turn on notifications"; }
@@ -3053,7 +3279,7 @@ $("btn-push").onclick = () => subscribePush(true);
 for (const k of ["match", "rate", "roundup"]) $("nt-" + k).onchange = async () => {
   const notify = { match: $("nt-match").checked, rate: $("nt-rate").checked, roundup: $("nt-roundup").checked };
   const { error } = await sb.from("profiles").update({ notify }).eq("id", S.user.id);
-  if (error) toast(error.message);
+  if (error) toast(friendly(error));
   if ($("nt-" + k).checked && Notification.permission !== "granted") subscribePush(true);
 };
 // send a push to the rest of the room (the server checks who wants which kind)
@@ -3146,7 +3372,7 @@ async function startUsher(mode) {
     U.startedAt = Date.now();
     if (mode === "night") startNightHost();
     await U.talk.start({ lang: "en", style: { voice: "Kore", accent: "indian", tone: "warm", pace: "natural" } });
-  } catch (e) { toast("Usher couldn't start: " + e.message, 4000); closeUsher(); }
+  } catch (e) { toast("Usher couldn't start. " + friendly(e), 4000); closeUsher(); }
 }
 
 function usherEnded(reason, resetsAt) {
@@ -3181,7 +3407,7 @@ function heard(said) {
 }
 function offerButton(label, run) { // the AI tried to change something without a clear request: the person can do it with one tap
   toastUndo(label, () => {}, 7000);
-  const b = $("toast").querySelector(".undo"); b.textContent = "Yes"; b.onclick = () => { $("toast").classList.add("hidden"); run(); };
+  const b = $("toast").querySelector(".undo"); b.textContent = "Yes"; b.onclick = () => { toastHide(); run(); };
 }
 const NOT_HEARD = { error: "Their own words asking for this were not heard, so nothing was changed. A button to do it is on their screen; you may ask them." };
 
@@ -3768,12 +3994,12 @@ function onConfirm(p) {
 async function lockTonight(ts) {
   const ids = ts.map((t) => t.id);
   const { error } = await sb.from("room_tonight").insert({ room_id: S.room.id, title_ids: ids, picked_by: S.user.id });
-  if (error) return toast(error.message);
+  if (error) return toast(friendly(error));
   const where = ts[0]?.providers?.stream?.length ? ` · on ${ts[0].providers.stream[0]}` : "";
   notify("tonight", `🍿 Tonight: ${ts.map((t) => t.title).join(" + ")}`, `Picked by ${nameOf(S.user.id)}${where}`, `./?room=${S.room.id}`);
   nightSend("locked", { ids });
   showTonight({ title_ids: ids });
-  if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
+  buzz("match");
 }
 
 // --- joining someone else's Movie Night ---
@@ -3879,6 +4105,153 @@ if ("serviceWorker" in navigator) {
     if (updateReady && swHiddenAt && Date.now() - swHiddenAt > 5 * 60e3 && !busy) location.reload();
   });
 }
+
+// ---------- big-app touches (wave 3): pull to refresh, offline note, long-press menu, switches, tab icons, keyboard ----------
+// posters fade in as they arrive instead of popping in line by line; ones already seen (or already loaded) show at once,
+// so redrawing a list never makes them flash
+(function imgFade() {
+  const SEL = ".tile img, .mpost img, .sh-head img, .sr img, .face img, .person-pill img, .ps-head img";
+  const seen = new Set();
+  const mark = (img, now) => { if (img.classList.contains("in")) return; if (now) img.classList.add("now"); img.classList.add("in"); if (img.src) seen.add(img.src); };
+  const done = (e) => { const t = e.target; if (t.tagName === "IMG" && t.matches(SEL)) mark(t, false); };
+  document.addEventListener("load", done, true); document.addEventListener("error", done, true);
+  const check = (img) => { if (seen.has(img.src) || (img.complete && img.naturalWidth)) mark(img, true); };
+  new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.matches(SEL)) check(n); else n.querySelectorAll(SEL).forEach(check); } })
+    .observe(document.body, { childList: true, subtree: true });
+  document.querySelectorAll(SEL).forEach(check);
+  document.documentElement.classList.add("imgfade"); // the CSS hides posters only once this code is running
+})();
+document.addEventListener("touchstart", () => {}, { passive: true }); // lets :active press states show on iPhone
+
+// pull down at the top of Matches or Library to fetch the room's latest swipes (Gmail, Instagram, X): the circle
+// follows the finger with a soft pull, turns pink with a tick once far enough, and spins while it fetches
+(function pullToRefresh() {
+  const ind = document.createElement("div"); ind.className = "ptr"; ind.setAttribute("aria-hidden", "true");
+  ind.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.6h-4.6" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  document.body.appendChild(ind);
+  let p = null, busy = false;
+  const place = (top, d, spin) => { ind.style.top = top + "px"; ind.style.transform = `translate(-50%, ${d - 46}px) rotate(${spin}deg)`; };
+  const hide = () => {
+    if (calm()) { ind.className = "ptr"; ind.style.opacity = ""; return; }
+    const a = ind.animate([{ opacity: +getComputedStyle(ind).opacity, transform: ind.style.transform }, { opacity: 0, transform: ind.style.transform + " scale(.6)" }], { duration: 180, easing: "ease-in" });
+    a.onfinish = () => { ind.className = "ptr"; ind.style.opacity = ""; };
+  };
+  async function run(tab) {
+    busy = true; ind.classList.add("spin");
+    const t0 = Date.now();
+    try {
+      await refreshRoom(); await loadSwipes();
+      await new Promise((r) => setTimeout(r, Math.max(0, 600 - (Date.now() - t0)))); // a spin too short to see looks like a glitch
+      if (tab.id === "tab-matches") flip(tab, renderMatches); else flip($("library"), renderLibrary);
+    } catch (e) { toast("Couldn't refresh. " + friendly(e), 3500); }
+    busy = false; hide();
+  }
+  for (const id of ["tab-matches", "tab-library"]) {
+    const tab = $(id);
+    tab.addEventListener("touchstart", (e) => {
+      if (busy || e.touches.length !== 1 || tab.scrollTop > 0 || sheetIsOpen() || !S.room) return;
+      p = { tab, x0: e.touches[0].clientX, y0: e.touches[0].clientY, on: false, armed: false };
+    }, { passive: true });
+    tab.addEventListener("touchmove", (e) => {
+      if (!p || p.tab !== tab) return;
+      const dx = e.touches[0].clientX - p.x0, dy = e.touches[0].clientY - p.y0;
+      if (!p.on) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        if (dy < 0 || Math.abs(dx) > dy || tab.scrollTop > 0) { p = null; return; } // a scroll or a sideways swipe
+        p.on = true; p.top = tab.getBoundingClientRect().top; ind.className = "ptr on";
+      }
+      if (e.cancelable) e.preventDefault();
+      const d = Mv.pullOf(dy - 8); p.d = d;
+      place(p.top, d, d * 3.2); ind.style.opacity = String(Math.min(1, d / Mv.PULL_AT));
+      const armed = d >= Mv.PULL_AT;
+      if (armed !== p.armed) { p.armed = armed; ind.classList.toggle("armed", armed); if (armed) buzz("light"); }
+    }, { passive: false });
+    const end = () => {
+      const q = p; p = null; if (!q?.on) return;
+      if (!q.armed) return hide();
+      ind.style.opacity = "1"; ind.style.transition = "transform .3s cubic-bezier(.3,1.3,.5,1)"; place(q.top, Mv.PULL_AT - 6, q.d * 3.2);
+      setTimeout(() => { ind.style.transition = ""; }, 320);
+      run(tab);
+    };
+    tab.addEventListener("touchend", end); tab.addEventListener("touchcancel", end);
+  }
+})();
+
+// offline: a small strip at the top says so (and that swipes wait on the phone), then "Back online" when it returns
+(function offlineStrip() {
+  const el = document.createElement("div"); el.className = "net hidden"; el.setAttribute("role", "status"); document.body.appendChild(el);
+  let t;
+  const set = (on) => {
+    clearTimeout(t); el.classList.remove("hidden"); el.classList.toggle("ok", on);
+    el.textContent = on ? "Back online" : "You're offline. Swipes will be sent when you're back.";
+    if (!calm()) el.animate([{ opacity: 0, transform: "translate(-50%, -12px)" }, { opacity: 1, transform: "translate(-50%, 0)" }], { duration: 220, easing: "cubic-bezier(.2,.8,.2,1)" });
+    if (on) t = setTimeout(() => el.classList.add("hidden"), 1800);
+  };
+  addEventListener("offline", () => set(false)); addEventListener("online", () => set(true));
+  if (navigator.onLine === false) set(false);
+})();
+
+// press and hold a poster on Matches or Library for a quick menu (Netflix, Instagram, iOS): move it, watch the
+// trailer or open the details, without opening the full panel first. A right-click does the same on a computer.
+(function quickMenu() {
+  let hold = null, skipClickUntil = 0;
+  const target = (el) => el?.closest?.("#tab-matches .mtile[data-id], #tab-library .tile[data-id]");
+  function open(el) {
+    const t = S.titles.get(el.dataset.id); if (!t) return;
+    buzz("confirm"); skipClickUntil = Date.now() + 600;
+    const me = S.swipes.get(t.id);
+    const now = !me ? null : me.status === "watched" ? (me.liked === false ? "disliked" : "liked") : me.status;
+    const opt = (k, label) => k === now ? "" : `<button class="qm-row" data-l="${k}">${label}</button>`;
+    sheet(`<div class="qm-head">${t.poster_path ? `<img src="${poster(t.poster_path, "w185")}" alt="">` : ""}<div><b>${esc(t.title)}</b><div class="muted small">${esc([...new Set([t.year, fmtLen(t)].filter(Boolean).map(String))].join(" · "))}</div></div></div>
+      <div class="qm">
+        <button class="qm-row" data-l="trailer">▶ Watch trailer</button><button class="qm-row" data-l="info">ⓘ Details</button>
+        ${opt("want", "♥ Move to Want")}${opt("maybe", "? Move to Maybe")}${opt("liked", "👍 Seen it, liked it")}${opt("disliked", "👎 Seen it, didn't like it")}${opt("no", "✕ Not for me")}
+      </div>`, (v) => v === "trailer" ? playTrailer(t) : v === "info" ? titleSheet(t) : moveTitle(t, v));
+  }
+  const cancel = () => { if (hold) { clearTimeout(hold.t); hold.el.classList.remove("holding"); hold = null; } };
+  document.addEventListener("touchstart", (e) => {
+    cancel(); const el = target(e.target); if (!el || e.touches.length !== 1) return;
+    hold = { el, x: e.touches[0].clientX, y: e.touches[0].clientY, t: setTimeout(() => { const h = hold; cancel(); if (h) { h.fired = true; open(h.el); } }, 450) };
+    el.classList.add("holding");
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => { if (hold && Math.hypot(e.touches[0].clientX - hold.x, e.touches[0].clientY - hold.y) > 8) cancel(); }, { passive: true });
+  document.addEventListener("touchend", (e) => { cancel(); if (Date.now() < skipClickUntil && e.cancelable) e.preventDefault(); });
+  document.addEventListener("touchcancel", cancel);
+  document.addEventListener("scroll", cancel, true);
+  document.addEventListener("click", (e) => { if (Date.now() < skipClickUntil && target(e.target)) { e.stopPropagation(); e.preventDefault(); } }, true);
+  document.addEventListener("contextmenu", (e) => { const el = target(e.target); if (!el) return; e.preventDefault(); if (Date.now() >= skipClickUntil) open(el); });
+})();
+
+// settings turn into on/off switches (iOS, Material 3): built from the same checkboxes, with a tick of feel on change
+document.addEventListener("change", (e) => { if (e.target.matches?.(".toggle input[type=checkbox]")) buzz("select"); });
+
+// bottom bar: drawn icons (outline when off, filled when on, on a soft pill), like Material 3's navigation bar.
+// Built here too, because a phone may still hold an older index.html with emoji in it.
+const NAV_IC = {
+  swipe: [`<rect x="7.5" y="3.5" width="12" height="16" rx="2.5"/><path d="M4.5 7.5v10.5a2.5 2.5 0 0 0 2.5 2.5h8.5"/>`, `<rect x="7.5" y="3.5" width="12" height="16" rx="2.5" fill="currentColor"/><path d="M4.5 7.5v10.5a2.5 2.5 0 0 0 2.5 2.5h8.5"/>`],
+  matches: [`<path d="M12 20s-7.5-4.6-7.5-10.1A4.3 4.3 0 0 1 12 7.3a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z"/>`, `<path d="M12 20s-7.5-4.6-7.5-10.1A4.3 4.3 0 0 1 12 7.3a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z" fill="currentColor"/>`],
+  library: [`<path d="M6.5 3.5h11a1 1 0 0 1 1 1V20.5l-6.5-4.1-6.5 4.1V4.5a1 1 0 0 1 1-1z"/>`, `<path d="M6.5 3.5h11a1 1 0 0 1 1 1V20.5l-6.5-4.1-6.5 4.1V4.5a1 1 0 0 1 1-1z" fill="currentColor"/>`],
+  room: [`<circle cx="9" cy="8.5" r="3.3"/><path d="M3 19.5c.6-3.4 3-5.2 6-5.2s5.4 1.8 6 5.2z"/><circle cx="17" cy="9.3" r="2.5"/><path d="M17.2 14.3c2.3.1 3.8 1.5 4.3 3.8"/>`, `<circle cx="9" cy="8.5" r="3.3" fill="currentColor"/><path d="M3 19.5c.6-3.4 3-5.2 6-5.2s5.4 1.8 6 5.2z" fill="currentColor"/><circle cx="17" cy="9.3" r="2.5" fill="currentColor"/><path d="M17.2 14.3c2.3.1 3.8 1.5 4.3 3.8"/>`],
+};
+document.querySelectorAll(".bottom button").forEach((b) => {
+  const ic = NAV_IC[b.dataset.tab], span = b.querySelector("span"); if (!ic || !span || span.querySelector("svg")) return;
+  const svg = (d, cls) => `<svg class="${cls}" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">${d}</svg>`;
+  span.className = "ic"; span.innerHTML = svg(ic[0], "o") + svg(ic[1], "f");
+});
+
+// keyboard: Android resizes the page for it (viewport setting below); iPhone doesn't, so measure how much of the screen
+// it covers and lift panels by that much, and bring the box being typed in into view
+(function keyboard() {
+  const m = document.querySelector('meta[name="viewport"]');
+  if (m && !/interactive-widget/.test(m.content)) m.content += ", interactive-widget=resizes-content";
+  const vv = window.visualViewport; if (!vv) return;
+  const set = () => { const kb = Math.max(0, Math.round(innerHeight - vv.height - vv.offsetTop)); document.documentElement.style.setProperty("--kb", (kb > 80 ? kb : 0) + "px"); };
+  vv.addEventListener("resize", set); vv.addEventListener("scroll", set); set();
+  document.addEventListener("focusin", (e) => {
+    const el = e.target; if (!el.matches?.("input:not([type=checkbox]):not([type=radio]), textarea") || el.closest(".usher")) return;
+    setTimeout(() => { if (document.activeElement === el) el.scrollIntoView({ block: "nearest", behavior: calm() ? "auto" : "smooth" }); }, 320);
+  });
+})();
 
 (function instantPaint() {
   let snap; try { snap = JSON.parse(store.get("snap") || "null"); } catch { return; }
