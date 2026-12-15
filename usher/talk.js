@@ -348,6 +348,7 @@ export function createTalk(opts) {
   const playing = new Set();
   const clipSrcs = new Set();    // the recordings among what is playing (they are never faded for a step change, only waited for)
   let clipEnd = 0;               // audio-clock time when the recordings queued so far end
+  let clipQuietUntil = 0;        // the microphone stays muted to the guide until then (just after a recording)
   const FADE_MS = 900;           // a stop for a screen change or a tap: long enough to sound like a fade-out, not a cut
   const clipBytes = new Map();   // intro recordings already asked for: name -> Promise of its bytes (or null)
   let openPending = 0, curVoice = null, curLang = "en", lastFiller = 0;   // articles being fetched for the guide, the voice and language of this conversation, the filler played last
@@ -356,7 +357,14 @@ export function createTalk(opts) {
   let inTurn = false, lastOutAt = 0, heardAt = 0;   // (Dec 15 2026) the guide is mid-reply: nothing from the app is sent until it finishes, so it is never cut off
   let onScreen = false, busy = 0, stillAsked = false, stillAt = 0, lastUserAt = 0, lastAudioAt = 0, renews = 0, renewing = false, sayId = 0, liveStyle = null;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const sendText = (t) => { if (ws && ws.readyState === 1 && ready && !ending && t) ws.send(JSON.stringify({ realtimeInput: { text: String(t).slice(0, TEXT_MAX) } })); };
+  // (Dec 16 2026, owner: after the recorded first question it said "Got it" without hearing any answer) a note the guide
+  // must know but not answer goes along with the next message the app sends, instead of as a message of its own
+  let pendingNote = "";
+  const sendText = (t) => {
+    if (!(ws && ws.readyState === 1 && ready && !ending && t)) return;
+    const full = pendingNote ? `${pendingNote}\n${t}` : String(t); pendingNote = "";
+    ws.send(JSON.stringify({ realtimeInput: { text: full.slice(0, TEXT_MAX) } }));
+  };
 
   const set = (s) => {
     if (state === s) return;
@@ -453,6 +461,13 @@ export function createTalk(opts) {
     const gateOn = grant?.noise_gate !== false;      // the function can switch the gate off (secret LIVE_NOISE_GATE=0): the audio then goes to Gemini as it is; the gate still drives the page's own "reader is talking" cues
     const onChunk = (f32) => {
       if (muted || !ws || ws.readyState !== 1) return;
+      // (Dec 16 2026) while a recording in the guide's voice plays (and half a second after), the guide gets silence: it
+      // heard its own recording through the speaker as the reader talking and answered it ("Got it")
+      if (clipSrcs.size || Date.now() - clipQuietUntil < 0) {
+        if (clipSrcs.size) clipQuietUntil = Date.now() + 500;
+        ws.send(JSON.stringify({ realtimeInput: { audio: { data: int16ToBase64(floatTo16kPcm(new Float32Array(f32.length), ctx.sampleRate)), mimeType: `audio/pcm;rate=${IN_RATE}` } } }));
+        return;
+      }
       const level = rms(f32);
       const voice = gate.process(level, (f32.length / ctx.sampleRate) * 1000);      // the reader, not the room
       o.onLevel(voice ? level : 0);
@@ -943,6 +958,7 @@ export function createTalk(opts) {
     stop: () => end("stopped"),
     // ask the guide, in words, to sound different from now on (pace, tone, accent); best effort, nothing happens when not talking
     nudge: (text) => queueText(text),
+    note: (text) => { if (text) pendingNote = String(text).slice(0, 1200); },
     nudgeIfFree: (text) => { if (!ending && text && free()) { sendText(text); inTurn = true; lastOutAt = Date.now(); return true; } return false; },
     isFree: () => !ending && free(),
     // (Dec 16 2026) the load talk-through: when the guide was last heard (now, if it is playing) and a recorded line to fill a gap

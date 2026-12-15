@@ -4336,9 +4336,11 @@ function goQuiet(about, { tell = false } = {}) {
     U.firstQ = null;
     if (U.talk !== t) return;
     if (!played) return live();
-    t.nudge(tell
-      ? `(App: A recording in your voice has just told them the first question is on their screen. Now tell them this in one short sentence, nothing more: ${about} ${QUIET_RULE})`
-      : `(App: ${about} A recording in your voice has just told them the first question is on their screen and they can tap an answer or just say it. Don't repeat it and don't reply to this. ${QUIET_RULE})`);
+    if (tell) return t.nudge(`(App: A recording in your voice has just told them the first question is on their screen. Now tell them this in one short sentence, nothing more: ${about} ${QUIET_RULE})`);
+    // (Dec 16 2026, owner) nothing to reply to here: sent on its own it drew a "Got it" before he had answered anything,
+    // so it goes along with the next message instead
+    const note = `(App, for context only: ${about} A recording in your voice told them the first question is on their screen and they can tap an answer or just say it. ${QUIET_RULE})`;
+    if (t.note) t.note(note); else t.nudge(note.replace("for context only:", "") + " Don't reply to this.");
   })();
 }
 async function tapAnswer(label, many = null, qid = null) {
