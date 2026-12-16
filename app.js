@@ -250,6 +250,189 @@ const clearKind = (s) => s.status === "watched" ? verdictOf(s) : s.status;
     <button id="btn-clear" class="btn btn-dark sm">Choose what to clear</button></div>`);
   $("btn-clear").onclick = openClear;
 })();
+// ---------- Room page (Dec 16 2026, owner: "so overwhelming… a new user can't find a single thing", then "Build it") ----------
+// Laid out like WhatsApp's group info and iOS Settings: the room on top (icon, name, members · code, Invite and Switch room),
+// then three short groups of rows (This room / You / Account) and Leave room in red at the bottom. Each row shows its current
+// value and opens its own page, which slides in from the right; "‹ Room", a swipe from the left edge, the Room tab or the
+// phone's back button bring you back. Built here from the old boxes, not in index.html, because a phone can still hold an
+// older index.html while this app.js is new; the old elements are moved, so every handler on them keeps working.
+const RP = { page: null, scroll: 0, settle: null };
+const rpRow = (go, ico, tint, title) => `<button class="rp-row" data-go="${go}"><span class="rp-i rp-${tint}" aria-hidden="true">${ico}</span><span class="rp-t">${title}</span><span class="rp-v" id="rpv-${go}"></span><span class="rp-chev" aria-hidden="true"></span></button>`;
+const rpPage = (id, title, body) => `<div class="rp-page hidden" id="rp-p-${id}" role="region" aria-label="${title}"><div class="rp-nav"><button class="rp-back" aria-label="Back to Room"><span class="rp-bchev" aria-hidden="true"></span>Room</button><b>${title}</b></div>${body}</div>`;
+(function mountRoomPage() {
+  const tab = $("tab-room"); if (!tab || $("rp-home")) return;
+  const old = document.createElement("div"); old.id = "rp-old"; old.hidden = true;
+  old.append(...tab.children); // the old boxes wait here; anything not moved below stays out of sight
+  tab.insertAdjacentHTML("afterbegin", `<div class="rp-home" id="rp-home">
+      <div class="rp-head">
+        <div class="rp-icowrap" id="rp-icowrap"><span class="rp-pencil" aria-hidden="true">✏️</span></div>
+        <h2 class="rp-name" id="rp-name"></h2>
+        <div class="rp-sub"><span id="rp-count"></span> · code <b id="rp-codeslot"></b></div>
+        <div class="rp-by" id="rp-by"></div>
+        <div class="rp-acts" id="rp-acts"><button class="btn btn-dark" id="rp-switch"><span aria-hidden="true">🔁</span> Switch room</button></div>
+      </div>
+      <div class="rp-label">This room</div>
+      <div class="rp-group">${rpRow("members", "👥", "green", "Members")}${rpRow("notes", "📝", "orange", "Room notes")}${rpRow("learned", "✨", "purple", "What we've learned")}${rpRow("recap", "📊", "pink", "Our year together")}</div>
+      <div class="rp-label">You</div>
+      <div class="rp-group">${rpRow("prefs", "🙋", "teal", "Your preferences")}${rpRow("notify", "🔔", "red", "Notifications & sound")}${rpRow("tips", "👆", "indigo", "Swipe tips")}</div>
+      <div class="rp-label">Account</div>
+      <div class="rp-group">${rpRow("account", "👤", "gray", "Account")}</div>
+      <div class="rp-group rp-danger" id="rp-leave"></div>
+      <div class="rp-foot" id="rp-leavefoot"></div>
+    </div>`
+    + rpPage("members", "Members", `<div class="rp-label" id="rp-mcount">Members</div><div class="rp-group" id="rp-mgroup"></div>
+      <div class="rp-group"><button class="rp-row tall" id="rp-invite2"><span class="rp-i rp-green" aria-hidden="true">📨</span><span class="rp-t2"><span>Invite someone</span><small id="rp-invsub"></small></span><span class="rp-chev" aria-hidden="true"></span></button></div>`)
+    + rpPage("notes", "Room notes", `<div class="rp-group rp-pad" id="rp-notesbox"></div><div class="rp-foot">Firm rules for this room. The AI follows them and never changes them.</div><div class="rp-btns" id="rp-notesbtns"></div>`)
+    + rpPage("learned", "What we've learned", `<div class="rp-group rp-pad" id="rp-learnedbox"></div>`)
+    + rpPage("prefs", "Your preferences", `<div class="rp-foot rp-foot-top">Used in every room you're in.</div><div id="rp-prefs"></div>`)
+    + rpPage("notify", "Notifications & sound", `<div class="rp-group rp-pad" id="rp-pushbox"></div>
+      <div class="rp-label">Also ping me for</div><div class="rp-group" id="rp-pings"></div>
+      <div class="rp-label">Sound</div><div class="rp-group" id="rp-sound"></div>`)
+    + rpPage("account", "Account", `<div class="rp-foot rp-foot-top" id="rp-who"></div><div class="rp-group" id="rp-acct"></div><div class="rp-group rp-danger" id="rp-acctdel"></div>
+      <div class="rp-foot">Clearing your data keeps you signed in and in your rooms.</div>`));
+  tab.append(old);
+  const put = (id, where, cls, text) => { const el = $(id); if (!el) return; if (cls != null) el.className = cls; if (text != null) el.textContent = text; $(where).append(el); return el; };
+  // header: the room icon, big, with a pencil (tap to change it); name; members · code; Invite and Switch room
+  const ico = put("room-ico2", "rp-icowrap", "ri rp-ico"); ico?.after($("rp-icowrap").querySelector(".rp-pencil"));
+  const nm = $("room-name2"); if (nm) { nm.className = "rp-name"; $("rp-name").replaceWith(nm); }
+  put("room-code", "rp-codeslot"); put("icon-by", "rp-by", "");
+  const inv = $("btn-invite"); if (inv) { inv.className = "btn btn-red"; inv.innerHTML = `<span aria-hidden="true">📨</span> Invite`; $("rp-acts").prepend(inv); }
+  $("rp-switch").onclick = () => openRoomSheet();
+  // members page
+  put("members", "rp-mgroup", "rp-members");
+  $("rp-invite2").onclick = () => shareInvite();
+  // room notes page
+  const ta = put("taste", "rp-notesbox", "input rp-ta"); if (ta) ta.rows = 5;
+  put("btn-taste", "rp-notesbtns", "btn btn-red", "Save notes");
+  put("btn-refill", "rp-notesbtns", "btn btn-dark", "Get fresh picks now");
+  // what we've learned page
+  put("learned", "rp-learnedbox"); put("learned-when", "rp-learnedbox", "muted small");
+  // notifications & sound page
+  put("push-state", "rp-pushbox", "rp-pushstate"); put("btn-push", "rp-pushbox", "btn btn-red", "Turn on notifications");
+  for (const k of ["nt-match", "nt-rate", "nt-roundup"]) { const l = $(k)?.closest("label"); if (l) { l.className = "toggle rp-tog"; $("rp-pings").append(l); } }
+  const tm = $("nt-match")?.closest("label"); if (tm?.lastChild?.nodeType === 3) tm.lastChild.textContent = " New matches";
+  const tr = $("nt-roundup")?.closest("label"); if (tr?.lastChild?.nodeType === 3) tr.lastChild.textContent = " Evening round-up, 8:30 pm";
+  const js = $("snd-jingle")?.closest("label"); if (js) { js.className = "toggle rp-tog"; if (js.lastChild?.nodeType === 3) js.lastChild.textContent = " Jingle on a match"; $("rp-sound").append(js); }
+  // account page
+  put("acct-who", "rp-who", "");
+  for (const [id, t, sub] of [["btn-clear", "Clear my data", "Swipes, answers or Usher history"], ["btn-logout", "Log out", ""]]) {
+    const b = $(id); if (!b) continue;
+    b.className = "rp-row" + (sub ? " tall" : ""); b.innerHTML = `<span class="rp-t2"><span>${t}</span>${sub ? `<small>${sub}</small>` : ""}</span>${id === "btn-clear" ? `<span class="rp-chev" aria-hidden="true"></span>` : ""}`;
+    $("rp-acct").append(b);
+  }
+  const del = $("btn-delete"); if (del) { del.className = "rp-row rp-red"; del.removeAttribute("style"); del.textContent = "Delete my account"; $("rp-acctdel").append(del); }
+  // leave / delete the room: red rows at the bottom, as WhatsApp's Exit group
+  const lv = $("btn-leave"); if (lv) { lv.className = "rp-row rp-red"; lv.textContent = "Leave room"; $("rp-leave").append(lv); }
+  const dr = $("btn-delroom"); if (dr) { dr.className = "rp-row rp-red" + (dr.classList.contains("hidden") ? " hidden" : ""); dr.textContent = "Delete room for everyone"; $("rp-leave").append(dr); }
+  put("leave-note", "rp-leavefoot", "");
+  // rows
+  $("rp-home").querySelectorAll("[data-go]").forEach((b) => b.onclick = () => {
+    const go = b.dataset.go; buzz("select");
+    if (go === "recap") return $("btn-recap")?.click();
+    if (go === "tips") return $("btn-replay-tips")?.click();
+    rpGo(go);
+  });
+  tab.querySelectorAll(".rp-back").forEach((b) => b.onclick = () => rpBack());
+  rpEdgeSwipe();
+})();
+// the row values (what each row holds right now, in grey on the right)
+function renderRoomPage() {
+  if (!$("rp-home") || !S.room || !S.user) return;
+  const set = (k, v) => { const el = $("rpv-" + k); if (el) el.textContent = v || ""; };
+  const names = S.members.map((m) => m.id === S.user.id ? (S.members.length > 1 ? "You" : m.name) : m.name);
+  set("members", names.length > 3 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(", "));
+  const notes = (S.room.taste_notes || "").trim().split("\n")[0];
+  set("notes", notes || "None yet");
+  const mine = [];
+  for (const q of QUESTIONS) for (const v of ans(S.user.id, q.key) || []) mine.push(q.opts.find((o) => o[0] === v)?.[1] || v);
+  set("prefs", mine.length ? mine.join(", ") : "Not set");
+  const on = pushSupported() && typeof Notification !== "undefined" && Notification.permission === "granted";
+  set("notify", on ? "On" : "Off");
+  set("tips", "Replay");
+  set("account", S.members.find((m) => m.id === S.user.id)?.name || "");
+  $("rp-count").textContent = `${S.members.length} ${S.members.length === 1 ? "member" : "members"}`;
+  $("rp-mcount").textContent = `${S.members.length} ${S.members.length === 1 ? "member" : "members"}`;
+  $("rp-invsub").textContent = `Send the link, or share code ${S.room.code}`;
+}
+// open a row's page: it slides in over the room page from the right (iOS push)
+function rpGo(id) {
+  const tab = $("tab-room"), p = $("rp-p-" + id), home = $("rp-home"); if (!p) return;
+  if (RP.page) rpBack({ instant: true });
+  if (id === "prefs") editPrefs($("rp-prefs"));
+  if (id === "notify") renderPushState();
+  if (id === "members") renderMembers();
+  if (id === "learned") renderLearned();
+  RP.page = id; RP.scroll = tab.scrollTop;
+  p.classList.remove("hidden");
+  const settle = () => { RP.settle = null; if (RP.page !== id) return; home.classList.add("hidden"); rpDrop(p); tab.scrollTop = 0; };
+  if (calm()) return settle();
+  Object.assign(p.style, { top: tab.scrollTop + "px", minHeight: tab.clientHeight + "px" }); p.classList.add("lifted");
+  const w = tab.clientWidth, ease = "cubic-bezier(.2,.9,.25,1)";
+  const a = p.animate([{ transform: `translateX(${w}px)` }, { transform: "none" }], { duration: 340, easing: ease });
+  const h = home.animate([{ transform: "none", opacity: 1 }, { transform: `translateX(${-0.25 * w}px)`, opacity: 0.6 }], { duration: 340, easing: ease, fill: "forwards" });
+  RP.settle = () => { a.cancel(); h.cancel(); settle(); };
+  a.onfinish = () => { if (RP.settle) RP.settle(); };
+}
+// put the open page over the room page, so the room shows beneath it while the page slides away
+function rpLift() {
+  const tab = $("tab-room"), p = $("rp-p-" + RP.page), s0 = tab.scrollTop;
+  $("rp-home").classList.remove("hidden"); tab.scrollTop = RP.scroll || 0;
+  const s1 = tab.scrollTop;
+  Object.assign(p.style, { top: (s1 - s0) + "px", minHeight: (tab.clientHeight + s0) + "px" }); p.classList.add("lifted");
+  return { p, s0 };
+}
+function rpDrop(p) { p.classList.remove("lifted"); p.style.top = p.style.minHeight = p.style.transform = ""; }
+function rpBack(o = {}) {
+  if (!RP.page) return;
+  RP.settle?.();
+  const tab = $("tab-room"), home = $("rp-home"), p = $("rp-p-" + RP.page);
+  if (o.instant || calm() || tab.classList.contains("hidden")) {
+    RP.page = null; p.classList.add("hidden"); rpDrop(p); home.classList.remove("hidden");
+    if (!o.instant) tab.scrollTop = RP.scroll || 0;
+    return renderRoomPage();
+  }
+  const lift = o.lift || rpLift(); RP.page = null; renderRoomPage();
+  const w = tab.clientWidth, from = o.from || 0, ease = "cubic-bezier(.25,.8,.3,1)";
+  const a = lift.p.animate([{ transform: `translateX(${from}px)` }, { transform: `translateX(${w}px)` }], { duration: 260, easing: ease, fill: "forwards" });
+  home.animate([{ transform: `translateX(${-0.25 * (w - from)}px)`, opacity: 0.6 + 0.4 * from / w }, { transform: "none", opacity: 1 }], { duration: 260, easing: ease });
+  a.onfinish = () => { if (RP.page === lift.p.id.slice(5)) { a.cancel(); return; } lift.p.classList.add("hidden"); rpDrop(lift.p); a.cancel(); };
+}
+// a swipe from the left edge of a page drags it away, as on iPhone
+function rpEdgeSwipe() {
+  const tab = $("tab-room"), home = $("rp-home"); let d = null;
+  tab.addEventListener("touchstart", (e) => {
+    d = null;
+    if (!RP.page || e.touches.length !== 1 || calm()) return;
+    const t = e.touches[0]; if (t.clientX - tab.getBoundingClientRect().left > 28) return;
+    d = { x0: t.clientX, y0: t.clientY, on: false, t: performance.now(), x: 0, v: 0 };
+  }, { passive: true });
+  tab.addEventListener("touchmove", (e) => {
+    if (!d) return;
+    const t = e.touches[0], dx = t.clientX - d.x0, dy = t.clientY - d.y0;
+    if (!d.on) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { d = null; return; }
+      if (dx < 8) return;
+      RP.settle?.(); d.on = true; d.lift = rpLift(); d.w = tab.clientWidth;
+    }
+    const x = Math.max(0, dx), now = performance.now();
+    d.v = (x - d.x) / Math.max(1, now - d.t); d.x = x; d.t = now;
+    d.lift.p.style.transform = `translateX(${x}px)`;
+    home.style.transform = `translateX(${-0.25 * (d.w - x)}px)`; home.style.opacity = String(0.6 + 0.4 * x / d.w);
+    if (e.cancelable) e.preventDefault();
+  }, { passive: false });
+  const end = () => {
+    if (!d?.on) { d = null; return; }
+    const { lift, w, x, v } = d; d = null;
+    home.style.transform = home.style.opacity = "";
+    if (x > w * 0.35 || v > 0.45) return rpBack({ lift, from: x });
+    const ease = "cubic-bezier(.25,.8,.3,1)";
+    const a = lift.p.animate([{ transform: `translateX(${x}px)` }, { transform: "none" }], { duration: 220, easing: ease });
+    home.animate([{ transform: `translateX(${-0.25 * (w - x)}px)`, opacity: 0.6 + 0.4 * x / w }, { transform: `translateX(${-0.25 * w}px)`, opacity: 0.6 }], { duration: 220, easing: ease, fill: "forwards" }).onfinish = function () { this.cancel(); };
+    lift.p.style.transform = "";
+    a.onfinish = () => { if (!RP.page) return; home.classList.add("hidden"); rpDrop(lift.p); tab.scrollTop = lift.s0; };
+  };
+  tab.addEventListener("touchend", end); tab.addEventListener("touchcancel", end);
+}
 async function openClear() {
   if (!S.user || S.previewUser) return;
   if (swipesPending()) return toast("Your swipes are still loading. Try again in a moment.");
@@ -405,7 +588,7 @@ $("btn-new-room").onclick = () => show("setup");
 
 let channel;
 async function openRoom(room) {
-  closeSimilar();
+  closeSimilar(); rpBack({ instant: true });
   const switched = !!S.room?.id && S.room.id !== room.id;
   if (S.room?.id !== room.id) { S.deck = []; S.swipeGuess = 0; }
   S.room = room; store.set("room", room.id);
@@ -458,9 +641,11 @@ async function refreshRoom() {
 
 function renderMembers() {
   const iAmCreator = S.room?.created_by === S.user.id;
-  $("members").innerHTML = S.members.map((m) =>
-    `<div class="member">${m.avatar ? `<img src="${esc(m.avatar)}" referrerpolicy="no-referrer">` : `<div class="av">${esc(m.name[0])}</div>`}${esc(m.name)}${m.id === S.user.id ? " (you)" : ""}${m.id === S.room?.created_by ? ` <span class="muted small">· creator</span>` : ""}${iAmCreator && m.id !== S.user.id ? `<button class="kick" data-kick="${m.id}" title="Remove from room">✕</button>` : ""}</div>`
-  ).join("") + (S.members.length < 2 ? `<div class="muted small">Waiting for your partner — tap Invite.</div>` : "");
+  // (Dec 16 2026) one row per person, WhatsApp group-info style: face, name, and their answers from the question cards under it
+  $("members").innerHTML = S.members.map((m) => {
+    const lines = [m.id === S.room?.created_by ? "Created the room" : "", ...prefSummary(m.id), m.note ? `📝 ${m.note}` : ""].filter(Boolean);
+    return `<div class="member">${m.avatar ? `<img src="${esc(m.avatar)}" referrerpolicy="no-referrer" alt="">` : `<div class="av">${esc(m.name[0])}</div>`}<div class="mm"><b>${esc(m.name)}${m.id === S.user.id ? " (you)" : ""}</b>${lines.length ? lines.map((l) => `<small>${esc(l)}</small>`).join("") : `<small>No answers yet</small>`}</div>${iAmCreator && m.id !== S.user.id ? `<button class="kick" data-kick="${m.id}" title="Remove from room" aria-label="Remove ${esc(m.name)} from the room">Remove</button>` : ""}</div>`;
+  }).join("") + (S.members.length < 2 ? `<div class="muted small mwait">Waiting for your partner. Tap Invite to send the link.</div>` : "");
   $("members").querySelectorAll("[data-kick]").forEach((b) => b.onclick = () => kickMember(b.dataset.kick));
   $("btn-delroom").classList.toggle("hidden", !iAmCreator);
   const others = S.members.filter((m) => m.id !== S.user.id);
@@ -469,6 +654,7 @@ function renderMembers() {
     : iAmCreator
       ? `If you leave, ${heirName()} takes over as the room's creator. Your own swipes and ratings stay on your account.`
       : "Your own swipes and ratings stay on your account. You can rejoin with the room code.";
+  renderRoomPage();
 }
 // who takes over if the creator leaves: the longest-standing other member (the server decides; this is just for the message)
 function heirName() { return (S.members.find((m) => m.id !== S.user.id)?.name || "someone else").split(" ")[0]; }
@@ -949,7 +1135,7 @@ $("btn-invite").onclick = () => shareInvite();
 $("btn-taste").onclick = async () => {
   const { error } = await sb.from("rooms").update({ taste_notes: $("taste").value }).eq("id", S.room.id);
   if (error) return toast(friendly(error));
-  S.room.taste_notes = $("taste").value; toast("Saved");
+  S.room.taste_notes = $("taste").value; toast("Saved", 2200, true); renderRoomPage();
 };
 $("btn-refill").onclick = () => { refill(true); toast("Asking for fresh picks…"); showTab("swipe"); };
 
@@ -2957,6 +3143,9 @@ $("btn-recap").onclick = async () => {
 // ---------- tabs & media ----------
 function showTab(name) {
   const was = TABS.find((t) => !$("tab-" + t).classList.contains("hidden"));
+  // the Room tab's pages: tapping Room again goes back to the room page; leaving the tab closes them quietly
+  if (RP.page) { if (name === "room" && was === "room") rpBack(); else if (name !== "room") rpBack({ instant: true }); }
+  if (name === "room") renderRoomPage();
   document.querySelectorAll(".bottom button").forEach((b) => { b.classList.toggle("on", b.dataset.tab === name); if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
   for (const t of TABS) $("tab-" + t).classList.toggle("hidden", t !== name);
   S.showTop?.(); // the top bar may have slid away on a long list
@@ -3332,6 +3521,7 @@ function renderReviews() {
     if (vis("usher")) return closeUsher();
     if (vis("setup") && S.room) return show("main");
     if (vis("main") && vis("tab-swipe") && vis("sim")) return closeSimilar();
+    if (vis("main") && vis("tab-room") && RP.page) return rpBack();
     if (vis("main") && !vis("tab-swipe")) return showTab("swipe");
   }
   function sync() {
@@ -3514,19 +3704,23 @@ function renderPeople() {
   }).join("");
   const b = $("btn-edit-prefs"); if (b) b.onclick = editPrefs;
 }
-function editPrefs() {
+// (Dec 16 2026) shown on the Room tab's "Your preferences" page when box is given, else in a sheet as before
+function editPrefs(box) {
+  const inPage = box instanceof Element;
   const me = S.members.find((m) => m.id === S.user.id);
-  openSheet(`<h3>Your preferences</h3><div class="muted small">Used in every room you're in.</div>
+  const html = `${inPage ? "" : `<h3>Your preferences</h3><div class="muted small">Used in every room you're in.</div>`}
     ${QUESTIONS.map((q) => { const a = ans(S.user.id, q.key) || []; return `<div class="pref-group" data-k="${q.key}" data-multi="${q.multi ? 1 : 0}"><b>${q.icon} ${esc(q.q)}</b><div class="qopts">${q.opts.map(([v, l]) => `<button data-v="${esc(v)}" class="${a.includes(v) ? "on" : ""}">${esc(l)}</button>`).join("")}</div></div>`; }).join("")}
     <b>📝 Anything else, in your words</b>
     <textarea id="my-note" class="input" rows="2" placeholder="e.g. nothing too scary, love a good twist">${esc(me?.note || "")}</textarea>
-    <button class="btn btn-red" id="prefs-save">Save</button>`);
-  $("sheet-body").querySelectorAll(".pref-group").forEach((g) => {
+    <button class="btn btn-red" id="prefs-save">Save</button>`;
+  if (inPage) box.innerHTML = `<div class="rp-group rp-pad rp-prefs">${html}</div>`; else openSheet(html);
+  const root = inPage ? box : $("sheet-body");
+  root.querySelectorAll(".pref-group").forEach((g) => {
     const btns = [...g.querySelectorAll("button")];
     btns.forEach((b) => b.onclick = () => { if (g.dataset.multi === "0") btns.forEach((x) => x !== b && x.classList.remove("on")); b.classList.toggle("on"); });
   });
   $("prefs-save").onclick = async () => {
-    for (const g of $("sheet-body").querySelectorAll(".pref-group")) {
+    for (const g of root.querySelectorAll(".pref-group")) {
       const vals = [...g.querySelectorAll("button.on")].map((b) => b.dataset.v), key = g.dataset.k;
       const had = ans(S.user.id, key);
       if (vals.length) { if (JSON.stringify(vals) !== JSON.stringify(had)) await answerQuestion(key, vals); }
@@ -3535,7 +3729,8 @@ function editPrefs() {
     const note = $("my-note").value.trim() || null;
     await sb.from("profiles").update({ note }).eq("id", S.user.id);
     if (me) me.note = note;
-    closeSheet(); renderPeople(); toast("Saved"); loadDeck();
+    if (inPage) rpBack(); else closeSheet();
+    renderPeople(); renderRoomPage(); toast("Saved", 2200, true); loadDeck();
   };
 }
 // ---------- What we've learned: topics per person (Instagram "Your Algorithm" pattern: a one-line summary, then chips you can tune) ----------
@@ -3717,6 +3912,7 @@ async function renderPushState() {
   const { data } = await sb.from("profiles").select("notify").eq("id", S.user.id).maybeSingle();
   const n = data?.notify || {};
   $("nt-match").checked = !!n.match; $("nt-rate").checked = !!n.rate; $("nt-roundup").checked = !!n.roundup;
+  renderRoomPage();
 }
 $("btn-push").onclick = () => subscribePush(true);
 for (const k of ["match", "rate", "roundup"]) $("nt-" + k).onchange = async () => {
