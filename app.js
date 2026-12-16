@@ -256,27 +256,33 @@ function openClear() {
   const mine = [...S.swipes.values()];
   const unanswered = (s) => !(S.others.get(s.title_id) || []).length;
   const count = (k, only) => mine.filter((s) => clearKind(s) === k && (!only || unanswered(s))).length;
-  const others = S.members.length > 1;
-  const row = (id, label, n) => `<label class="toggle clr-row"><input type="checkbox" data-clr="${id}"><span>${esc(label)}${n == null ? "" : ` <span class="clr-n" data-n="${id}">${n}</span>`}</span></label>`;
+  const others = S.members.length > 1, two = S.members.length === 2;
+  // (Dec 16 2026, owner expected the switch to clear his "Waiting on Preety" list) the same films as that Matches row, one tap
+  const waitIds = others ? tiers().vote.map((m) => m.t.id).filter((id) => S.swipes.has(id)) : [];
+  const waitName = two ? `⏳ Waiting on ${nameOf(S.members.find((m) => m.id !== S.user.id)?.id)}` : "⏳ Waiting on others";
+  const row = (id, label, n, sub) => `<label class="toggle clr-row"><input type="checkbox" data-clr="${id}"><span>${esc(label)}${n == null ? "" : ` <span class="clr-n" data-n="${id}">${n}</span>`}${sub ? `<span class="clr-sub">${esc(sub)}</span>` : ""}</span></label>`;
   openSheet(`<h3>Clear my data</h3>
     <div class="ov">Pick what to delete. Swipes belong to your account, so a deleted swipe is gone from every room.</div>
     <div class="clr-sec">Swipes</div>
+    ${others ? row("wait", waitName, waitIds.length, "The same films as that list on Matches") : ""}
     ${CLEAR_KINDS.map(([k, l]) => row(k, l, count(k))).join("")}
-    ${others ? `<label class="toggle clr-row clr-only"><input type="checkbox" id="clr-only"><span>Only ones nobody else in this room has swiped yet</span></label>` : ""}
+    ${others ? `<label class="toggle clr-row clr-only"><input type="checkbox" id="clr-only"><span>Of the kinds ticked above, only ones nobody else in this room has swiped yet</span></label>` : ""}
     <div class="clr-sec">Other</div>
     ${row("prefs", "Question-card and taste answers")}
     ${row("usher", "Usher history")}
     <div class="clr-sec"></div>
     ${row("all", "Everything")}
     <div class="muted small clr-keep">Always kept: your sign-in, name and rooms, settings, room notes, and things shared with the room.</div>
+    <div class="clr-hint" id="clr-hint"></div>
     <button class="btn btn-red" id="clr-go" disabled>Clear</button>
     <button class="btn btn-ghost" id="clr-no">Cancel</button>`);
   const body = $("sheet-body"), box = (id) => body.querySelector(`[data-clr="${id}"]`);
   const pick = () => {
     const all = box("all").checked, only = !all && !!$("clr-only")?.checked;
     const kinds = CLEAR_KINDS.map(([k]) => k).filter((k) => all || box(k).checked);
-    const n = kinds.reduce((a, k) => a + count(k, only), 0);
-    return { all, only, kinds, n, prefs: all || box("prefs").checked, usher: all || box("usher").checked };
+    const ids = new Set(all ? [] : mine.filter((s) => kinds.includes(clearKind(s)) && (!only || unanswered(s))).map((s) => s.title_id));
+    if (!all && box("wait")?.checked) for (const id of waitIds) ids.add(id);
+    return { all, only, kinds, ids: [...ids], n: all ? mine.length : ids.size, prefs: all || box("prefs").checked, usher: all || box("usher").checked };
   };
   const sync = () => {
     const p = pick();
@@ -284,6 +290,8 @@ function openClear() {
     const parts = [p.n ? `${p.n} swipe${p.n === 1 ? "" : "s"}` : "", p.prefs ? "answers" : "", p.usher ? "Usher history" : ""].filter(Boolean);
     $("clr-go").disabled = !parts.length;
     $("clr-go").textContent = p.all ? "Clear everything" : parts.length ? "Clear " + parts.join(", ").replace(/, ([^,]*)$/, " and $1") : "Clear";
+    const picked = p.kinds.length || box("wait")?.checked || p.prefs || p.usher;
+    $("clr-hint").textContent = parts.length ? "" : p.only && !picked ? "Now tick which kinds of swipes above, or tick the Waiting row." : picked ? "Nothing matches what you ticked." : "Tick something above to clear it.";
   };
   body.querySelectorAll("[data-clr], #clr-only").forEach((el) => el.onchange = () => {
     if (el.dataset.clr === "all") {
@@ -295,12 +303,10 @@ function openClear() {
     sync();
   });
   $("clr-no").onclick = closeSheet;
-  $("clr-go").onclick = () => confirmClear(pick(), mine.filter((s) => {
-    const p = pick(); return p.kinds.includes(clearKind(s)) && (!p.only || unanswered(s));
-  }).map((s) => s.title_id));
+  $("clr-go").onclick = () => { const p = pick(); if (p.n || p.prefs || p.usher) confirmClear(p); };
   sync();
 }
-function confirmClear(p, localIds) {
+function confirmClear(p) {
   const what = [p.n ? `${p.n} swipe${p.n === 1 ? "" : "s"}` : "", p.prefs ? "your question-card and taste answers" : "", p.usher ? "your Usher history" : ""].filter(Boolean);
   const list = what.join(", ").replace(/, ([^,]*)$/, " and $1");
   openSheet(`<h3>${p.all ? "Clear everything?" : `Delete ${esc(list)}?`}</h3>
@@ -313,10 +319,11 @@ function confirmClear(p, localIds) {
   $("clr-back").onclick = openClear;
   $("clr-yes").onclick = async () => {
     const label = $("clr-yes").textContent; $("clr-yes").disabled = true; $("clr-yes").textContent = "Deleting…";
-    const { data, error } = await sb.rpc("clear_my_data", { kinds: p.kinds, only_room: p.only ? S.room.id : null, clear_prefs: p.prefs, clear_usher: p.usher, everything: p.all });
+    const args = p.all ? { everything: true } : { ids: p.ids, clear_prefs: p.prefs, clear_usher: p.usher };
+    const { data, error } = await sb.rpc("clear_my_data", args);
     if (error) { $("clr-yes").disabled = false; $("clr-yes").textContent = label; return toast("Couldn't clear. " + friendly(error), 4000); }
     // the phone's own copies: unsent swipes for these films must not be sent again, and the saved screens are redrawn fresh
-    const gone = new Set([...(data?.ids || []), ...localIds]), box = outbox();
+    const gone = new Set([...(data?.ids || []), ...p.ids]), box = outbox();
     for (const id of Object.keys(box)) if (p.all || gone.has(id)) delete box[id];
     saveOutbox(box);
     const uid = S.user.id;
@@ -324,8 +331,9 @@ function confirmClear(p, localIds) {
     if (p.all) for (const k of ["popped", "seenMatches", "matchHint", "tonightSeen"]) store.set(k, null);
     if (p.prefs) store.set("tasteQ-" + uid, null);
     store.set("snap", null); await idb.clear();
-    toast(p.all ? "Cleared everything" : "Cleared", 1500, true);
-    setTimeout(() => location.reload(), 1100);
+    const n = data?.swipes || 0;
+    toast(p.all ? "Cleared everything" : [n ? `Deleted ${n} swipe${n === 1 ? "" : "s"}` : p.n ? "Those swipes were already gone" : "", p.prefs ? "answers cleared" : "", p.usher ? "Usher history cleared" : ""].filter(Boolean).join(", "), 1800, true);
+    setTimeout(() => location.reload(), 1400);
   };
 }
 
