@@ -232,8 +232,8 @@ $("btn-delete").onclick = () => {
 
 // ---------- Clear my data (Dec 16 2026, owner: "deletes all your saved data like swipes and other, except log in info and
 // rooms you are part of", then "can we be granular in swipes") ----------
-// One tick per kind of swipe (the same words as everywhere else), a switch to keep only the ones nobody else in this room has
-// swiped yet, ticks for question-card answers and Usher history, and Everything. The server (clear_my_data) deletes only the
+// A Waiting row, one tick per kind of swipe (the same words as everywhere else), ticks for question-card answers and Usher
+// history, and Everything. The server (clear_my_data) deletes only the
 // caller's own rows; shared room things stay. The card is built here, not in index.html, because a phone can still hold an
 // older index.html while this app.js is new.
 const CLEAR_KINDS = [
@@ -250,25 +250,23 @@ const clearKind = (s) => s.status === "watched" ? verdictOf(s) : s.status;
     <button id="btn-clear" class="btn btn-dark sm">Choose what to clear</button></div>`);
   $("btn-clear").onclick = openClear;
 })();
-function openClear() {
+async function openClear() {
   if (!S.user || S.previewUser) return;
   if (swipesPending()) return toast("Your swipes are still loading. Try again in a moment.");
+  // (Dec 16 2026, owner: "so much text", and "Waiting on Preety" should be the same in every room) the Waiting row is your Want
+  // and "Seen, liked it" films that nobody you share any room with has swiped yet, named after those people; no note under it
+  const { data: w, error: werr } = await sb.rpc("my_waiting");
+  if (werr) return toast("Couldn't open Clear my data. " + friendly(werr), 4000);
   const mine = [...S.swipes.values()];
-  const unanswered = (s) => !(S.others.get(s.title_id) || []).length;
-  const count = (k, only) => mine.filter((s) => clearKind(s) === k && (!only || unanswered(s))).length;
-  const others = S.members.length > 1, two = S.members.length === 2;
-  // (Dec 16 2026, owner expected the switch to clear his "Waiting on Preety" list) the same films as that Matches row, one tap
-  const waitIds = others ? tiers().vote.map((m) => m.t.id).filter((id) => S.swipes.has(id)) : [];
-  // adaptive: whichever room is open, named after its other members (two or three names, then "others in this room")
-  const rest = S.members.filter((m) => m.id !== S.user.id).map((m) => nameOf(m.id));
-  const waitName = "⏳ Waiting on " + (rest.length <= 3 ? rest.join(", ").replace(/, ([^,]*)$/, " and $1") : "others in this room");
-  const row = (id, label, n, sub) => `<label class="toggle clr-row"><input type="checkbox" data-clr="${id}"><span>${esc(label)}${n == null ? "" : ` <span class="clr-n" data-n="${id}">${n}</span>`}${sub ? `<span class="clr-sub">${esc(sub)}</span>` : ""}</span></label>`;
+  const count = (k) => mine.filter((s) => clearKind(s) === k).length;
+  const waitIds = w?.ids || [], people = w?.people || [];
+  const waitName = "⏳ Waiting on " + (people.length <= 3 ? people.join(", ").replace(/, ([^,]*)$/, " and $1") : "others");
+  const row = (id, label, n) => `<label class="toggle clr-row"><input type="checkbox" data-clr="${id}"><span>${esc(label)}${n == null ? "" : ` <span class="clr-n" data-n="${id}">${n}</span>`}</span></label>`;
   openSheet(`<h3>Clear my data</h3>
-    <div class="ov">Pick what to delete. Swipes belong to your account, so a deleted swipe is gone from every room.</div>
+    <div class="ov">Deleted swipes are gone from every room.</div>
     <div class="clr-sec">Swipes</div>
-    ${others ? row("wait", waitName, waitIds.length, `The same films as that list on Matches in this room. Any that someone in your other rooms has answered are kept.`) : ""}
+    ${people.length ? row("wait", waitName, waitIds.length) : ""}
     ${CLEAR_KINDS.map(([k, l]) => row(k, l, count(k))).join("")}
-    ${others ? `<label class="toggle clr-row clr-only"><input type="checkbox" id="clr-only"><span>Of the kinds ticked above, only ones nobody else in this room has swiped yet</span></label>` : ""}
     <div class="clr-sec">Other</div>
     ${row("prefs", "Question-card and taste answers")}
     ${row("usher", "Usher history")}
@@ -280,28 +278,23 @@ function openClear() {
     <button class="btn btn-ghost" id="clr-no">Cancel</button>`);
   const body = $("sheet-body"), box = (id) => body.querySelector(`[data-clr="${id}"]`);
   const pick = () => {
-    const all = box("all").checked, only = !all && !!$("clr-only")?.checked;
+    const all = box("all").checked;
     const kinds = CLEAR_KINDS.map(([k]) => k).filter((k) => all || box(k).checked);
-    const ids = new Set(all ? [] : mine.filter((s) => kinds.includes(clearKind(s)) && (!only || unanswered(s))).map((s) => s.title_id));
+    const ids = new Set(all ? [] : mine.filter((s) => kinds.includes(clearKind(s))).map((s) => s.title_id));
     const wait = !all && box("wait")?.checked ? waitIds.filter((id) => !ids.has(id)) : [];
-    return { all, only, kinds, ids: [...ids], wait, n: all ? mine.length : ids.size + wait.length, prefs: all || box("prefs").checked, usher: all || box("usher").checked };
+    return { all, kinds, ids: [...ids], wait, n: all ? mine.length : ids.size + wait.length, prefs: all || box("prefs").checked, usher: all || box("usher").checked };
   };
   const sync = () => {
     const p = pick();
-    for (const [k] of CLEAR_KINDS) body.querySelector(`[data-n="${k}"]`).textContent = count(k, p.only);
     const parts = [p.n ? `${p.n} swipe${p.n === 1 ? "" : "s"}` : "", p.prefs ? "answers" : "", p.usher ? "Usher history" : ""].filter(Boolean);
     $("clr-go").disabled = !parts.length;
     $("clr-go").textContent = p.all ? "Clear everything" : parts.length ? "Clear " + parts.join(", ").replace(/, ([^,]*)$/, " and $1") : "Clear";
     const picked = p.kinds.length || box("wait")?.checked || p.prefs || p.usher;
-    $("clr-hint").textContent = parts.length ? "" : p.only && !picked ? "Now tick which kinds of swipes above, or tick the Waiting row." : picked ? "Nothing matches what you ticked." : "Tick something above to clear it.";
+    $("clr-hint").textContent = parts.length ? "" : picked ? "Nothing matches what you ticked." : "Tick something above to clear it.";
   };
-  body.querySelectorAll("[data-clr], #clr-only").forEach((el) => el.onchange = () => {
-    if (el.dataset.clr === "all") {
-      body.querySelectorAll("[data-clr]").forEach((x) => { if (x !== el) x.checked = el.checked; });
-      if ($("clr-only")) { if (el.checked) $("clr-only").checked = false; $("clr-only").disabled = el.checked; }
-    } else if (el.dataset.clr && !el.checked && box("all").checked) {
-      box("all").checked = false; if ($("clr-only")) $("clr-only").disabled = false;
-    }
+  body.querySelectorAll("[data-clr]").forEach((el) => el.onchange = () => {
+    if (el.dataset.clr === "all") body.querySelectorAll("[data-clr]").forEach((x) => { if (x !== el) x.checked = el.checked; });
+    else if (!el.checked && box("all").checked) box("all").checked = false;
     sync();
   });
   $("clr-no").onclick = closeSheet;
@@ -335,7 +328,7 @@ function confirmClear(p) {
     store.set("snap", null); await idb.clear();
     const n = data?.swipes || 0, kept = data?.kept || 0;
     toast(p.all ? "Cleared everything" : [n ? `Deleted ${n} swipe${n === 1 ? "" : "s"}` : p.n && !kept ? "Those swipes were already gone" : "",
-      kept ? `kept ${kept} someone in your other rooms answered` : "", p.prefs ? "answers cleared" : "", p.usher ? "Usher history cleared" : ""].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase()), 2200, true);
+      kept ? `kept ${kept} someone answered just now` : "", p.prefs ? "answers cleared" : "", p.usher ? "Usher history cleared" : ""].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase()), 2200, true);
     setTimeout(() => location.reload(), 1400);
   };
 }

@@ -493,3 +493,22 @@ begin
 end $function$;
 revoke all on function public.clear_my_data(text[], uuid, boolean, boolean, boolean, text[], text[]) from public, anon;
 grant execute on function public.clear_my_data(text[], uuid, boolean, boolean, boolean, text[], text[]) to authenticated;
+
+-- Clear my data's Waiting row (Dec 16 2026, owner: "so much text", and it should read the same in every room): your Want and
+-- "Seen, liked it" films that nobody you share any room with has swiped yet, and those people's first names (capitalised).
+create or replace function public.my_waiting() returns jsonb
+language sql stable security definer set search_path = public as $$
+  with peers as (
+    select distinct m.user_id from room_members m
+    where m.room_id in (select room_id from room_members where user_id = auth.uid()) and m.user_id <> auth.uid()
+  )
+  select jsonb_build_object(
+    'ids', coalesce((select jsonb_agg(s.title_id) from swipes s
+      where s.user_id = auth.uid() and (s.status = 'want' or (s.status = 'watched' and s.liked is true))
+        and not exists (select 1 from swipes o where o.title_id = s.title_id and o.user_id in (select user_id from peers))), '[]'::jsonb),
+    'people', coalesce((select jsonb_agg(n order by n) from (
+      select coalesce(nullif(upper(left(split_part(trim(p.name), ' ', 1), 1)) || substr(split_part(trim(p.name), ' ', 1), 2), ''), 'Partner') n
+      from peers left join profiles p on p.id = peers.user_id) x), '[]'::jsonb));
+$$;
+revoke execute on function public.my_waiting() from public, anon;
+grant execute on function public.my_waiting() to authenticated;
