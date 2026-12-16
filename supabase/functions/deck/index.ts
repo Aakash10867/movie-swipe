@@ -112,7 +112,7 @@ async function findTitle(media: "movie" | "tv", name: string, year?: number) {
 // A model that hits its limit is skipped (1 min, or 1 h once its daily quota is used up) and the next one is tried.
 // Exact API ids are discovered from Google's model list at runtime.
 const POWER_ORDER = [/^gemini-4-hydrogen/, /^gemini-3\.8-flash/, /^gemini-3\.6-flash/, /^gemini-3-flash/,
-  /^gemini-3\.5-flash-lite/, /^gemini-3\.1-flash-lite/, /^gemini-2\.5-flash-lite/, /^gemma-4-31b/, /^gemma-4-26b/];
+  /^gemini-3\.1-flash-lite/, /^gemini-3\.5-flash-lite/, /^gemini-2\.5-flash-lite/, /^gemma-4-31b/, /^gemma-4-26b/];
 // The "what we've learned" summary is easy work: it starts at the cheapest model so the strong ones stay free for picking cards.
 // Refills run all day, so they lean on Flash Lite (500 a day per key) and keep the strong models (20 a day) as backup.
 const PICK_ORDER = [...POWER_ORDER.slice(4, 6), ...POWER_ORDER.slice(0, 4), ...POWER_ORDER.slice(6)];
@@ -173,11 +173,13 @@ async function gemini(prompt: string, task: "picks" | "summary" = "picks"): Prom
       const body = (await r.text()).slice(0, 200);
       if (r.status === 429) cooldown.set(m, Date.now() + (/day|daily|PerDay/i.test(body) ? 3600_000 : 60_000));
       if (r.status === 404) cooldown.set(m, Date.now() + 24 * 3600_000);
+      if (r.status === 503) cooldown.set(m, Date.now() + 15 * 60_000);
+      console.log(`gemini ${m} failed (${task}): ${r.status} ${body}`);
       errors.push(`${m}: ${r.status} ${body}`); continue;
     }
     const d = await r.json();
     const text = d.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("") ?? "";
-    try { const out = parseJson(text); console.log(`gemini ok: ${m} (${task})`); return out; } catch { errors.push(`${m}: bad json`); }
+    try { const out = parseJson(text); console.log(`gemini ok: ${m} (${task})`); return out; } catch { console.log(`gemini ${m} gave bad json (${task})`); errors.push(`${m}: bad json`); }
   }
   throw new Error("Gemini failed: " + errors.join(" | "));
 }

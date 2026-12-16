@@ -69,8 +69,9 @@ async function rpc(name: string, args: Record<string, unknown>): Promise<any> {
       method: "POST", headers: { "Content-Type": "application/json", apikey: SR, Authorization: `Bearer ${SR}` }, body: JSON.stringify(args),
       signal: AbortSignal.timeout(3000),
     });
-    if (!r.ok) throw new Error(`${name} ${r.status} ${(await r.text()).slice(0, 200)}`);
-    return await r.json();
+    const text = await r.text();
+    if (!r.ok) throw new Error(`${name} ${r.status} ${text.slice(0, 200)}`);
+    return text ? JSON.parse(text) : null; // a function that returns nothing (gemini_full) answers with an empty body
   } catch (e) { pacerDownUntil = Date.now() + 30_000; console.error("gemini pacer", String(e)); throw e; }
 }
 
@@ -85,6 +86,13 @@ function why429(text: string): { reason: string; daily: boolean } {
     return { reason, daily: /PerDay/i.test(ids) || (!ids && /day|daily/i.test(String(e.message ?? ""))) };
   } catch { return { reason: text.slice(0, 300), daily: /PerDay|daily/i.test(text) }; }
 }
+
+// (Dec 16 2026) gemini-3.5-flash-lite answered 503 on every call for a day, so each AI step paid for a failed call before the
+// next model. A model that answers 503 (overloaded) or 404 (retired) is marked down for every function and key for a while,
+// and calls to it are answered here at once without going to Google.
+const DOWN_FOR = { 503: 15 * 60, 404: 24 * 3600 } as Record<number, number>;
+const down = (model: string) => new Response(JSON.stringify({ error: { code: 503, status: "UNAVAILABLE", message: `paced: ${model} is down right now` } }),
+  { status: 503, headers: { "Content-Type": "application/json" } });
 
 const full = (model: string, why: string) => new Response(JSON.stringify({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: `paced: every key is full for ${model} (${why})` } }),
   { status: 429, headers: { "Content-Type": "application/json" } });
@@ -103,8 +111,15 @@ export async function gfetch(input: string, init: RequestInit = {}): Promise<Res
     try {
       for (let tries = 0; tries < n; tries++) {
         const i = await rpc("gemini_reserve", { p_model: model, p_nkeys: n, p_start: start, p_reqs: reqs, p_toks: toks, p_rpm: lim.rpm, p_tpm: lim.tpm, p_rpd: lim.rpd, p_dreqs: dreqs });
+        if (i === -2) return down(model);
         if (typeof i !== "number" || i < 0) return full(model, `${reqs} request${reqs > 1 ? "s" : ""}, ~${toks} tokens`);
         const r = await send(i);
+        if (DOWN_FOR[r.status] && !/embed/i.test(model)) {
+          const text = await r.text();
+          console.log(`gemini ${model} answered ${r.status}, skipping it for a while: ${text.slice(0, 200)}`);
+          await rpc("gemini_down_mark", { p_model: model, p_seconds: DOWN_FOR[r.status], p_why: `${r.status} ${text.slice(0, 200)}` }).catch(() => {});
+          return new Response(text, { status: r.status, statusText: r.statusText, headers: r.headers });
+        }
         if (r.status !== 429) return r;
         const text = await r.text(), w = why429(text);
         console.log(`gemini key ${i + 1}/${n} hit 429 on ${model}: ${w.reason}`);

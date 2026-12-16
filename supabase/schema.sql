@@ -375,3 +375,44 @@ begin
 end $$;
 revoke all on function public.log_swipe_event() from public, anon, authenticated;
 create trigger swipes_log after insert or update or delete on public.swipes for each row execute function public.log_swipe_event();
+
+-- (Dec 16 2026) Gemini models that are down (503 overloaded / 404 retired) are skipped by every function for a while
+create table if not exists gemini_down (model text primary key, until timestamptz not null, why text);
+alter table gemini_down enable row level security;
+
+create or replace function gemini_down_mark(p_model text, p_seconds int, p_why text) returns int
+language sql security definer set search_path = public as $$
+  insert into gemini_down values (p_model, now() + make_interval(secs => p_seconds), left(p_why, 300))
+    on conflict (model) do update set until = excluded.until, why = excluded.why;
+  select 1;
+$$;
+revoke all on function gemini_down_mark(text, int, text) from public, anon, authenticated;
+grant execute on function gemini_down_mark(text, int, text) to service_role;
+
+create or replace function public.gemini_reserve(p_model text, p_nkeys integer, p_start integer, p_reqs integer, p_toks integer, p_rpm integer, p_tpm integer, p_rpd integer, p_dreqs integer default null)
+ returns integer language plpgsql security definer set search_path to 'public'
+as $function$
+declare
+  m timestamptz := date_trunc('minute', now());
+  d timestamptz := date_trunc('day', now() at time zone 'America/Los_Angeles') at time zone 'America/Los_Angeles';
+  dq int := coalesce(p_dreqs, p_reqs);
+  k int; mr int; mt int; dr int;
+begin
+  if exists (select 1 from gemini_down where model = p_model and until > now()) then return -2; end if; -- model is down: skip it
+  perform pg_advisory_xact_lock(hashtext('gemini:' || p_model));
+  for i in 0 .. p_nkeys - 1 loop
+    k := (p_start + i) % p_nkeys;
+    select coalesce(sum(reqs) filter (where win = 'm' and bucket = m), 0), coalesce(sum(toks) filter (where win = 'm' and bucket = m), 0),
+           coalesce(sum(reqs) filter (where win = 'd' and bucket = d), 0)
+      into mr, mt, dr from gemini_usage where key_idx = k and model = p_model and bucket in (m, d);
+    if mr + p_reqs <= p_rpm and (mt + p_toks <= p_tpm or (mr = 0 and mt = 0)) and dr + dq <= p_rpd then
+      insert into gemini_usage values (k, p_model, 'm', m, p_reqs, p_toks)
+        on conflict (key_idx, model, win, bucket) do update set reqs = gemini_usage.reqs + excluded.reqs, toks = gemini_usage.toks + excluded.toks;
+      insert into gemini_usage values (k, p_model, 'd', d, dq, p_toks)
+        on conflict (key_idx, model, win, bucket) do update set reqs = gemini_usage.reqs + excluded.reqs, toks = gemini_usage.toks + excluded.toks;
+      if random() < 0.02 then delete from gemini_usage where bucket < now() - interval '3 days'; end if;
+      return k;
+    end if;
+  end loop;
+  return -1;
+end $function$;

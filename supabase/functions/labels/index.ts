@@ -21,8 +21,8 @@ const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
 const GEMINI = GEMINI_KEYS[0] ?? ""; // any configured key; gfetch picks the actual one per call
 
 // ---------- Gemini: cheap "gets the job done" models first (yes/no checks are easy work); skip one that hit its limit ----------
-const ORDER = [/^gemini-3\.5-flash-lite/, /^gemini-3\.1-flash-lite/, /^gemini-2\.5-flash-lite/, /^gemini-3-flash/, /^gemini-3\.6-flash/, /^gemma-4-31b/];
-const STATIC_IDS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-3-flash", "gemini-3.6-flash", "gemma-4-31b-it"];
+const ORDER = [/^gemini-3\.1-flash-lite/, /^gemini-3\.5-flash-lite/, /^gemini-2\.5-flash-lite/, /^gemini-3-flash/, /^gemini-3\.6-flash/, /^gemma-4-31b/];
+const STATIC_IDS = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3-flash", "gemini-3.6-flash", "gemma-4-31b-it"];
 let modelIds: string[] | null = null;
 const cooldown = new Map<string, number>();
 async function models(): Promise<string[]> {
@@ -70,6 +70,7 @@ async function gemini(prompt: string, temp = 0.1): Promise<any> {
       const body = (await r.text()).slice(0, 200);
       if (r.status === 429) cooldown.set(m, Date.now() + (/day|daily|PerDay/i.test(body) ? 3600_000 : 60_000));
       if (r.status === 404) cooldown.set(m, Date.now() + 24 * 3600_000);
+      if (r.status === 503) cooldown.set(m, Date.now() + 15 * 60_000);
       errors.push(`${m}: ${r.status}`); continue;
     }
     const d = await r.json();
