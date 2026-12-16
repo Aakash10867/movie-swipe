@@ -182,6 +182,18 @@ async function gemini(prompt: string, task: "picks" | "summary" = "picks"): Prom
   throw new Error("Gemini failed: " + errors.join(" | "));
 }
 
+// (Dec 16 2026) the database hands back at most 1,000 rows per ask; a room's deck and swipes pass that, and the newest rows
+// (a changed row moves to the end of the table) were the ones cut off. Lists that can pass 1,000 rows are read in pages.
+async function allRows(make: () => any, page = 1000): Promise<any[]> {
+  const out: any[] = [];
+  for (let from = 0; ; from += page) {
+    const { data, error } = await make().range(from, from + page - 1);
+    if (error) throw error;
+    out.push(...(data ?? []));
+    if (!data || data.length < page) return out;
+  }
+}
+
 async function roomContext(admin: any, roomId: string) {
   const { data: room } = await admin.from("rooms").select("taste_notes, learned_summary").eq("id", roomId).single();
   const { data: mrows } = await admin.from("room_members").select("user_id").eq("room_id", roomId);
@@ -233,7 +245,7 @@ async function tasteContext(admin: any, roomId: string, ids: string[], media: "m
       .eq("titles.media_type", media).not("titles.embedding", "is", null).order("updated_at", { ascending: false }).limit(120),
     admin.from("room_deck").select("titles!inner(media_type,embedding)").eq("room_id", roomId).eq("titles.media_type", media)
       .not("titles.embedding", "is", null).order("added_at", { ascending: false }).limit(40),
-    admin.from("room_deck").select("title_id,source,mood_tag").eq("room_id", roomId),
+    allRows(() => admin.from("room_deck").select("title_id,source,mood_tag").eq("room_id", roomId).order("title_id")).then((data) => ({ data })),
   ]);
   // "Seen, liked it" pulls like Want; "Seen, meh" (and not rated yet) is neutral; "Seen, didn't like it" pushes away twice as hard as a left swipe
   const loved = (pos ?? []).filter((s: any) => s.status !== "watched" || s.liked === true)
@@ -485,8 +497,11 @@ async function resolveCategory(label: string, media: "movie" | "tv") {
 // sequels and topic chips are left out; taste comes from what the room loved inside the category)
 async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv", count: number, moodKey: string | undefined, cat: Cat | null = null) {
   const { ids, prefs, swipes } = await roomContext(admin, roomId);
-  const { data: deckRows } = await admin.from("room_deck").select("title_id, reason, added_at, mood_tag, titles(year,media_type,genres,original_language,runtime,votes,rating)").eq("room_id", roomId);
-  const swiped = new Set((swipes ?? []).map((s: any) => s.title_id));
+  const [deckRows, swipedRows] = await Promise.all([
+    allRows(() => admin.from("room_deck").select("title_id, reason, added_at, mood_tag, titles(year,media_type,genres,original_language,runtime,votes,rating)").eq("room_id", roomId).order("title_id")).catch(() => [] as any[]),
+    allRows(() => admin.from("swipes").select("title_id").in("user_id", ids).order("user_id").order("title_id")).catch(() => [] as any[]),
+  ]);
+  const swiped = new Set([...(swipes ?? []), ...swipedRows].map((s: any) => s.title_id)); // every swipe, not only the 400 newest
   const seen = new Set<string>([...(deckRows ?? []).map((d: any) => d.title_id), ...swiped]);
   const queued = (deckRows ?? []).filter((d: any) => !swiped.has(d.title_id) && d.titles?.media_type === media && (!cat || d.mood_tag === cat.id)).map((d: any) => d.titles);
   const skipBar = cat?.skip ?? {};
@@ -833,7 +848,7 @@ Deno.serve(async (req) => {
 
       if (!body.custom_mood?.id) return json(await balancedRefill(admin, roomId, media, count, body.mood as string | undefined));
       const { room, nameOf, prefText, swipes, ids, prefs } = await roomContext(admin, roomId);
-      const { data: deck } = await admin.from("room_deck").select("title_id,titles(title,year,media_type,genres,original_language,runtime,votes,rating)").eq("room_id", roomId);
+      const deck = await allRows(() => admin.from("room_deck").select("title_id,titles(title,year,media_type,genres,original_language,runtime,votes,rating)").eq("room_id", roomId).order("title_id")).catch(() => [] as any[]);
       const history = (swipes ?? []).filter((s: any) => s.titles)
         .map((s: any) => `- ${s.titles.title} (${s.titles.year ?? "?"}, ${s.titles.media_type}) — ${nameOf(s.user_id)}: ${label(s)}`)
         .join("\n");

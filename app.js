@@ -848,9 +848,22 @@ $("btn-taste").onclick = async () => {
 $("btn-refill").onclick = () => { refill(true); toast("Asking for fresh picks…"); showTab("swipe"); };
 
 // ---------- data ----------
+// (Dec 16 2026, owner: a Want vanished after reopening the app) the database hands back at most 1,000 rows per ask,
+// and a changed row moves to the end of the table, so once the room passed 1,000 swipes the newest ones were cut off
+// and looked unswiped. Every list that can pass 1,000 rows is read in pages: the first ask says how many there are,
+// the rest are fetched together. `make` builds a fresh query each time (a query can only be sent once).
+async function allRows(make) {
+  const first = await make({ count: "exact" }).range(0, 999);
+  if (first.error) return first;
+  const rows = first.data || [], step = rows.length, total = first.count ?? rows.length;
+  if (!step || rows.length >= total) return { data: rows, error: null };
+  const pages = []; for (let from = step; from < total; from += step) pages.push(make().range(from, from + step - 1));
+  for (const r of await Promise.all(pages)) { if (r.error) return r; rows.push(...(r.data || [])); }
+  return { data: rows, error: null };
+}
 async function loadSwipes() {
   const ids = S.members.map((m) => m.id);
-  const { data, error } = await sb.from("swipes").select(`*, titles(${TCOLS})`).in("user_id", ids);
+  const { data, error } = await allRows((o) => sb.from("swipes").select(`*, titles(${TCOLS})`, o).in("user_id", ids).order("user_id").order("title_id"));
   if (error) toast("Couldn't load your swipes. " + friendly(error), 4000);
   S.swipes.clear(); S.others.clear(); S.titles = S.titles || new Map();
   for (const s of data || []) {
@@ -3927,7 +3940,7 @@ function wallReady(set, score, story = []) {
 async function startWall({ fresh = false, first = [], gen = U.fillGen } = {}) {
   try {
     const { ok, score } = wallRules(fresh);
-    const { data, error } = await sb.from("titles").select(WALL_COLS).eq("media_type", U.brief.media).not("poster_path", "is", null).limit(3000);
+    const { data, error } = await allRows((o) => sb.from("titles").select(WALL_COLS, o).eq("media_type", U.brief.media).not("poster_path", "is", null).order("id")); // all of them, not the first 1,000
     if (error || !data?.length) throw new Error(error?.message || "no titles");
     const have = new Set(first.map((t) => t.id));
     const cands = data.filter((t) => !have.has(t.id) && ok(t)), sc = new Map([...first, ...cands].map((t) => [t.id, score(t) + (U.agreed.has(t.id) ? 0.3 : 0)]));
