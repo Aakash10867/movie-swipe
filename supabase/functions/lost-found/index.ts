@@ -38,6 +38,7 @@ const ORDER = [/^gemini-3\.6-flash/, /^gemini-3-flash/, /^gemini-2\.5-flash$/, /
 const STATIC = ["gemini-3.6-flash", "gemini-3-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"];
 let modelIds: string[] | null = null, listedAt = 0;
 const cooldown = new Map<string, number>();
+const noThinkLevel = new Set<string>();   // models that refused thinkingLevel: asked again without it
 async function models(): Promise<string[]> {
   if (!modelIds || Date.now() - listedAt > 6 * 3600e3) {
     try {
@@ -64,9 +65,10 @@ function parseJson(text: string) {
 }
 async function ask(prompt: string, { timeout = 14000, budget = 30000, search = false, temperature = 0.4 } = {}): Promise<any> {
   const errors: string[] = [], until = Date.now() + budget;
-  for (const m of await models()) {
+  const mlist = await models();
+  for (let k = 0; k < mlist.length; k++) {
+    const m = mlist[k];
     if ((cooldown.get(m) ?? 0) > Date.now()) continue;
-    if (search && /lite/.test(m)) continue;   // grounding: the bigger flash models only
     const left = until - Date.now();
     if (left < 2500) { errors.push("out of time"); break; }
     try {
@@ -75,11 +77,13 @@ async function ask(prompt: string, { timeout = 14000, budget = 30000, search = f
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt + (search ? "\nReply with the JSON only, no other text." : "") }] }],
           ...(search ? { tools: [{ google_search: {} }] } : {}),
-          generationConfig: { temperature, ...(search ? {} : { responseMimeType: "application/json" }) },
+          // (Dec 16 2026: both flash models timed out on "Project Hail Mary") low thinking keeps a call to a few seconds
+          generationConfig: { temperature, ...(search ? {} : { responseMimeType: "application/json" }), ...(/^gemini-3/.test(m) && !noThinkLevel.has(m) ? { thinkingConfig: { thinkingLevel: "low" } } : {}) },
         }),
       });
       if (!r.ok) {
-        const body = (await r.text()).slice(0, 160);
+        const body = (await r.text()).slice(0, 300);
+        if (r.status === 400 && /thinking/i.test(body) && !noThinkLevel.has(m)) { noThinkLevel.add(m); k--; continue; }
         cooldown.set(m, Date.now() + (r.status === 404 ? 24 * 3600e3 : r.status === 429 ? (/day|PerDay/i.test(body) ? 3600e3 : 60e3) : 20e3));
         errors.push(`${m} ${r.status}`); continue;
       }
@@ -91,6 +95,26 @@ async function ask(prompt: string, { timeout = 14000, budget = 30000, search = f
   throw new Error("no model: " + errors.join(" | "));
 }
 
+// how alike two titles are (0-1), letters only: "project hail bary" vs "Project Hail Mary" is 0.88
+const letters = (x: string) => String(x ?? "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
+function alike(a: string, b: string) {
+  const pairs = (x: string) => { const t = letters(x).replace(/ /g, ""), m = new Map<string, number>(); for (let i = 0; i < t.length - 1; i++) { const k = t.slice(i, i + 2); m.set(k, (m.get(k) ?? 0) + 1); } return m; };
+  const A = pairs(a), B = pairs(b); let both = 0, n = 0;
+  for (const [k, v] of A) { both += Math.min(v, B.get(k) ?? 0); n += v; }
+  for (const v of B.values()) n += v;
+  return n ? (2 * both) / n : 0;
+}
+// the words that may be a title they said: a short line, or what follows "called / named / name like"
+function titlePhrases(memory: string[]) {
+  const out = new Set<string>();
+  for (const m of memory) {
+    const hit = m.match(/\b(?:called|named|titled|name (?:is|was|like|sounds like)|name like|something like)\s+["“']?([^"”'.,?!;]{2,60})/i);
+    if (hit) out.add(hit[1].replace(/\b(?:movie|film|series|show)\b/gi, "").trim());
+    const words = letters(m).split(" ").filter(Boolean);
+    if (words.length && words.length <= 7) out.add(m.replace(/^(?:the )?(?:movie|film|series|show)\s+/i, "").trim());
+  }
+  return [...out].filter((x) => letters(x).length >= 3).slice(0, 4);
+}
 const str = (x: unknown, n = 300) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const list = (a: unknown, n: number, len = 300) => (Array.isArray(a) ? a : []).map((x) => str(x, len)).filter(Boolean).slice(0, n);
 
@@ -123,8 +147,28 @@ ${what}${said}${notIt}${hist}
 
 Memories are often fuzzy: details can be mixed up, years off by a decade, actors misremembered, a film confused with a series. Weigh the overall story most, then distinctive scenes. Think of every real ${kind} that could match, from any country and era${media === "tv" ? " (series, miniseries or anime series)" : " (feature films, including animated and non-English ones)"}.
 Return JSON: {"candidates": [{"title": string (original release title in English if it has one), "year": number (first release year), "confidence": number 0-100 (how likely this is THE one), "why": string (max 14 words: what in their memory matches), "aka": [string] (other names it is widely known by, like its dubbed Hindi title or its title in another country, max 3; [] if none)}]} with up to 8 candidates, best first. Only real titles. People often remember a film by its dubbed name (an Indian film's Hindi dub, an anime's English name): count those as the same film.`;
-    let named: any[] = [];
-    try { named = (await ask(namePrompt)).candidates ?? []; } catch (e) { console.error("lost-found name:", (e as Error).message); }
+    const t0 = Date.now();
+    // ---- 0. they may have said the title itself, even misheard ("Project Hail Bary"): look it up on TMDB first ----
+    const titleHits = (async () => {
+      const found = new Map<number, any>();
+      await Promise.all(titlePhrases(memory).map(async (ph) => {
+        const w = ph.split(/\s+/);
+        const tries = [ph, ...(w.length >= 2 ? [w.slice(0, -1).join(" "), w.slice(1).join(" ")] : [])];
+        for (const q of tries) {
+          try {
+            const r = await tmdb(`/search/${media}`, { query: q, include_adult: "false" });
+            for (const x of (r.results ?? []).slice(0, 6)) {
+              if (!x.poster_path) continue;
+              const score = Math.max(alike(ph, x.title ?? x.name ?? ""), alike(ph, x.original_title ?? x.original_name ?? ""));
+              if (score >= 0.6 && (!found.has(x.id) || found.get(x.id).score < score)) found.set(x.id, { x, score });
+            }
+          } catch { /* skip */ }
+        }
+      }));
+      return [...found.values()].sort((a, b) => b.score - a.score || (b.x.vote_count ?? 0) - (a.x.vote_count ?? 0)).slice(0, 4);
+    })();
+    let named: any[] = [], modelFailed = false;
+    try { named = (await ask(namePrompt)).candidates ?? []; } catch (e) { modelFailed = true; console.error("lost-found name:", (e as Error).message); }
     const topConf = Math.max(0, ...named.map((c: any) => Number(c.confidence) || 0));
     if (named.length < 3 || topConf < 35) {   // unsure: a second try with Google Search, for obscure titles
       try {
@@ -160,6 +204,12 @@ Return JSON: {"candidates": [{"title": string (original release title in English
         byId.set(t.id, { ...t, guess: Math.max(0, Math.min(100, Number(c.confidence) || 0)), why: str(c.why, 120), aka: list(c.aka, 3, 80) });
       } catch { /* skip */ }
     }));
+    for (const { x, score } of await titleHits) {
+      const t = light(x);
+      if (ruledKeys.has(String(t.title).toLowerCase())) continue;
+      const old = byId.get(t.id);
+      byId.set(t.id, { ...(old ?? t), guess: Math.max(old?.guess ?? 0, Math.round(55 + 43 * score)), why: score >= 0.85 ? "The title you said" : "Close to the title you said", byTitle: score });
+    }
     // candidates the app still has (moved back, not ruled out) are judged again with the new facts
     await Promise.all(keep.filter((k: any) => !byId.has(k.id)).map(async (k: any) => {
       try { const x = await tmdb(`/${media}/${k.id.split(":")[1]}`); byId.set(k.id, { ...light({ ...x, genre_ids: (x.genres ?? []).map((g: any) => g.id) }), guess: 0, why: "" }); } catch { /* skip */ }
@@ -179,7 +229,10 @@ Return JSON: {"candidates": [{"title": string (original release title in English
       if (c.aka?.some((a: string) => ruledKeys.has(a.toLowerCase()))) byId.delete(c.id);
     }));
     let cands = [...byId.values()];
-    if (!cands.length) return json({ cands: [], questions: [], note: "no candidates" });
+    if (!cands.length) return json({ cands: [], questions: [], note: modelFailed ? "busy" : "no candidates" });
+    // the title they said matches one clearly: show it straight away (no slow judging)
+    const sure = cands.filter((c) => (c.byTitle ?? 0) >= 0.85).sort((a, b) => b.byTitle - a.byTitle || b.votes - a.votes)[0];
+    if (sure) return json({ cands: cands.map(({ guess, byTitle, ...c }) => ({ ...c, match: c.id === sure.id ? 95 : Math.min(60, guess) })), questions: [] });
 
     // ---- 3. the model rereads the REAL plots: scores, and tap questions that tell them apart ----
     const tag = (i: number) => `C${i + 1}`;
@@ -197,7 +250,7 @@ ${cands.map((c, i) => `${tag(i)}. ${c.title}${c.original_title && c.original_tit
    - For each question, "tags": for EVERY candidate, the index (0-based) of the answer that is true for it, or -1 if unknown.
 Return JSON: {"judged": [{"c": "C1", "match": number, "why": string}], "questions": [{"question": string, "options": [string], "tags": {"C1": number}}]}`;
     let judged: any = {};
-    try { judged = await ask(judgePrompt, { temperature: 0.2 }); } catch (e) { console.error("lost-found judge:", (e as Error).message); }
+    try { judged = await ask(judgePrompt, { temperature: 0.2, budget: Math.max(8000, 75000 - (Date.now() - t0)) }); } catch (e) { console.error("lost-found judge:", (e as Error).message); }
     const jm = new Map<string, any>((judged.judged ?? []).map((j: any) => [String(j.c), j]));
     cands = cands.map((c, i) => {
       const j = jm.get(tag(i));
@@ -212,7 +265,7 @@ Return JSON: {"judged": [{"c": "C1", "match": number, "why": string}], "question
       return { question: str(q.question, 140), options, tags };
     }).filter((q: any) => q.question && q.options.length >= 2 && !/what else|anything else/i.test(q.question));
 
-    return json({ cands: cands.map(({ guess, ...c }) => c), questions });
+    return json({ cands: cands.map(({ guess, byTitle, ...c }) => c), questions });
   } catch (e) {
     console.error(e);
     return json({ error: String((e as Error).message ?? e) }, 500);

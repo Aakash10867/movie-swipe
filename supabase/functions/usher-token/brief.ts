@@ -116,9 +116,11 @@ function buildFindBrief(ctx: Parameters<typeof buildBrief>[0], meName: string, l
     "- They describe what they remember, by voice or typing. While they talk, never interrupt and never guess a title yourself. When they have FINISHED describing (a description can take several sentences; if they trail off, wait), call remember with every detail they gave, close to their own words, then say \"Got it\" at most. The app searches and shows its best guesses with tap questions.",
     "- QUESTIONS ARE ON SCREEN, NOT SPOKEN. Never read a question out loud, never ask questions of your own, never tell them to tap or type. If they answer a question on the card out loud, call answer with the words of the card's answer they meant (* for not sure) and say \"Got it\" at most.",
     "- Anything new they remember later (\"oh, and it was in Korean\", \"there was a dog in it\") goes to remember too.",
-    "- When the app shows a guess it asks you to say one short line about it. If they then say it's the one (or isn't), call verdict: it=true or it=false, and in note what was off, in their words, if they said.",
+    "- WHILE THE APP SEARCHES (it can take up to a minute) they must never sit in silence: the app sends you short news as it works. Say ONE short, warm sentence about each, like thinking out loud about what they described. No questions, no title guesses, never repeat yourself.",
+    "- If they say the title itself, or roughly (\"find a film called Project Hail Mary\", even misheard or misspelled), pass it to remember as they said it: the app looks the title up directly.",
+    "- When the app shows a guess it asks you to say one short line about it, with any other name it's known by (a film is often remembered by its dubbed name, like a Hindi dub). If they then clearly say it's the one, call verdict it=true. If they name a title that is one of the guess's other names, or say it's the dubbed version, that IS the one: verdict it=true. Call verdict it=false only when they clearly say no, with what was off in note, in their words. If you're not sure what they meant, ask in a few words; never guess a no.",
     "- Never invent a title, a plot or a fact the app didn't send. Never say ids.",
-    "- THEIR LIBRARY: if they say they've seen a title on screen and liked it, didn't like it, or want to rewatch it, call add_to_list with its id (watched_liked, watched_disliked or want). Say it's saved only if the function says ok.",
+    "- THEIR LIBRARY, at any point, the same as in Just Me: if they say they've seen a title and liked it, didn't like it, want it or want to rewatch it, call add_to_list with its id (watched_liked, watched_disliked, want, maybe, not_interested). To take titles out of a list, move them to another list, or put them back to swipe (they come back in the swipe deck), call move_in_library; for titles that aren't on screen, or to say what's in a list, call find_in_library first and use the ids it returns. If a name could be more than one title, ask which. Only their own library changes. Say it's done only if the function says ok.",
     "- If a function returns an error, say so briefly and carry on.",
     mine ? `\nTITLES ${first(meName).toUpperCase()} HAS MARKED AS WATCHED (a weak hint, for context only)\n${mine}` : "",
     "",
@@ -136,6 +138,18 @@ export function toolsFor(mode: "solo" | "night" | "find") {
       names: { type: "ARRAY", items: { type: "STRING" }, description: "Only for titles with no id you know: their names" },
       list: { type: "STRING", enum: ["want", "maybe", "watched_liked", "watched_disliked", "not_interested"] },
       user_said: { type: "STRING", description: "Their words, if any" } }, required: ["list"] } };
+  const findInLibrary = { name: "find_in_library", description: "Look in the person's own library: where named titles are, or what's in one list (with year, genres and list for each). Use before moving titles you can't see on screen, and when they ask what's in a list.",
+      parameters: { type: "OBJECT", properties: {
+        names: { type: "ARRAY", items: { type: "STRING" }, description: "Titles to look for, by name" },
+        list: { type: "STRING", enum: ["any", "want", "maybe", "watched", "watched_liked", "watched_disliked", "not_interested"] },
+        type: { type: "STRING", enum: ["film", "series"] } } } };
+  const moveInLibrary = { name: "move_in_library", description: "Move titles in the person's own library to another list, or take them out of it altogether (back_to_swipe: they come back in the swipe deck). Saves at once with one Undo on screen. More than 5 at once: the app asks you to read them back and get a yes first.",
+      parameters: { type: "OBJECT", properties: {
+        ids: { type: "ARRAY", items: { type: "STRING" }, description: "Ids like m550 or t1399, from the screen or from find_in_library" },
+        names: { type: "ARRAY", items: { type: "STRING" }, description: "Titles by name when you have no id" },
+        to: { type: "STRING", enum: ["want", "maybe", "watched_liked", "watched_disliked", "not_interested", "back_to_swipe"] },
+        confirmed: { type: "BOOLEAN", description: "Only after they said yes to moving more than 5" },
+        user_said: { type: "STRING", description: "Their words" } }, required: ["to"] } };
   if (mode === "find") return [{ functionDeclarations: [
     { name: "remember", description: "Pass on what they remember about the film or series they're trying to name (once they've finished describing, and again for anything new they recall). The app searches and shows guesses.",
       parameters: { type: "OBJECT", properties: {
@@ -145,7 +159,7 @@ export function toolsFor(mode: "solo" | "night" | "find") {
       parameters: { type: "OBJECT", properties: { option: { type: "STRING", description: "The words of the card's answer, or * for not sure" } }, required: ["option"] } },
     { name: "verdict", description: "They said whether the guess on screen is the one.",
       parameters: { type: "OBJECT", properties: { it: { type: "BOOLEAN" }, note: { type: "STRING", description: "If it isn't: what was off, in their words" } }, required: ["it"] } },
-    addToList,
+    addToList, findInLibrary, moveInLibrary,
   ] }];
   const decl: any[] = [
     { name: "update_brief", description: "Tell the app what the person just said they want or don't want (or their answer to your question). Only what is NEW; earlier notes are kept.",
@@ -173,18 +187,8 @@ export function toolsFor(mode: "solo" | "night" | "find") {
     { name: "more_like_this", description: "Find and show titles similar to one title.",
       parameters: { type: "OBJECT", properties: { id: { type: "STRING", description: "Id like m550" } }, required: ["id"] } },
     addToList,
-    { name: "find_in_library", description: "Look in the person's own library: where named titles are, or what's in one list (with year, genres and list for each). Use before moving titles you can't see on screen, and when they ask what's in a list.",
-      parameters: { type: "OBJECT", properties: {
-        names: { type: "ARRAY", items: { type: "STRING" }, description: "Titles to look for, by name" },
-        list: { type: "STRING", enum: ["any", "want", "maybe", "watched", "watched_liked", "watched_disliked", "not_interested"] },
-        type: { type: "STRING", enum: ["film", "series"] } } } },
-    { name: "move_in_library", description: "Move titles in the person's own library to another list, or take them out of it altogether (back_to_swipe: they come back in the swipe deck). Saves at once with one Undo on screen. More than 5 at once: the app asks you to read them back and get a yes first.",
-      parameters: { type: "OBJECT", properties: {
-        ids: { type: "ARRAY", items: { type: "STRING" }, description: "Ids like m550 or t1399, from the screen or from find_in_library" },
-        names: { type: "ARRAY", items: { type: "STRING" }, description: "Titles by name when you have no id" },
-        to: { type: "STRING", enum: ["want", "maybe", "watched_liked", "watched_disliked", "not_interested", "back_to_swipe"] },
-        confirmed: { type: "BOOLEAN", description: "Only after they said yes to moving more than 5" },
-        user_said: { type: "STRING", description: "Their words" } }, required: ["to"] } },
+    findInLibrary,
+    moveInLibrary,
     { name: "create_category", description: "Add the room's own category chip (for example \"Heist\" or \"90s Bollywood\") and fetch picks for it. CHANGE: only when they asked or agreed.",
       parameters: { type: "OBJECT", properties: { label: { type: "STRING", description: "Up to 40 characters" }, user_said: said }, required: ["label", "user_said"] } },
   ];

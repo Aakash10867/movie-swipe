@@ -5069,7 +5069,13 @@ async function lfSearch() {
   if (U.lfAgain) { U.lfAgain = false; if (res) r.load(res); return lfSearch(); }
   if (!res) { U.lfView = r.all().length ? "stuck" : "describe"; return renderQ(); }
   r.load(res);
-  if (!r.all().length) { U.lfView = "describe"; toast(`No match yet. Add another detail you remember.`, 3500); return renderQ(); }
+  if (!r.all().length) {
+    U.lfView = "describe";
+    const busy = res.note === "busy";
+    toast(busy ? "The search was slow just now. Try again in a moment." : "No match yet. Add another detail you remember.", 3800);
+    uSay(busy ? "(App: the search timed out this time, nothing was found yet. Say one short line that it was slow and they can try again in a moment.)" : "(App: nothing matched yet. Say one short line that nothing matched yet and that any other detail they remember will help.)");
+    return renderQ();
+  }
   const top = r.live().slice(0, 3).map((c) => `${c.title} (${c.year ?? "?"})`).join(", ");
   U.talk?.note?.(`(App: searched for the ${lfKind()}. Up front now: ${top || "nothing yet"}. Questions are on screen; don't read them out.)`);
   lfStep();
@@ -5099,7 +5105,7 @@ async function lfVerdict(it, note = "", via = "tap") {
     r.markFound(id); U.lfView = "found"; renderQ(); logStep("found", `${c.title} (${c.year ?? "?"})`, [], via);
     buzz("select");
     ensureTitle(id).catch(() => {});   // in the app, ready for the library buttons
-    return { ok: true, say_after: `Say one happy line that it's ${c.title}. They can mark it on screen (seen and liked, didn't like, or want to rewatch).` };
+    return { ok: true, id: shortId(id), say_after: `Say one happy line that it's ${c.title}. They can mark it on screen (seen and liked, didn't like, or want to rewatch), or ask you to save or move it, or anything else in their library.` };
   }
   r.ruleOut(id, note); U.lfGuess = null; logStep("not it", c.title, [], via);
   if (note) { lfSearch(); return { ok: true, say_after: "Say \"Got it\" at most; the app searches again." }; }
