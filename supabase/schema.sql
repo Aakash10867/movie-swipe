@@ -426,22 +426,34 @@ end $function$;
 
 
 -- (Dec 16 2026, owner: "Clear my data" in Room, granular) deletes the caller's own saved data, never another person's.
--- ids: the exact films the app picked (kinds ticked, "only ones nobody else swiped", "Waiting on <name>" as on Matches).
+-- ids: the exact films the app picked (kinds ticked, "only ones nobody else swiped"). wait_ids: the "Waiting on ..." row of
+-- the room that's open (same films as Matches); any that someone in another of your rooms already answered are kept.
 -- kinds/only_room: the older way of picking, kept for phones still on the older app. Shared room things stay; sign-in,
 -- profile name, rooms and settings stay. usher_sessions stays (voice time limit, not history).
 create or replace function public.clear_my_data(kinds text[] default '{}', only_room uuid default null,
-  clear_prefs boolean default false, clear_usher boolean default false, everything boolean default false, ids text[] default null)
+  clear_prefs boolean default false, clear_usher boolean default false, everything boolean default false, ids text[] default null,
+  wait_ids text[] default null)
 returns jsonb language plpgsql security definer set search_path to 'public'
 as $function$
-declare uid uuid := auth.uid(); gone text[]; n int := 0;
+declare uid uuid := auth.uid(); gone text[]; kept int := 0; n int := 0;
 begin
   if uid is null then raise exception 'not signed in'; end if;
   if only_room is not null and not exists (select 1 from room_members where room_id = only_room and user_id = uid) then
     raise exception 'not in this room';
   end if;
-  if everything then kinds := array['want','maybe','no','liked','meh','disliked','unrated']; only_room := null; ids := null; clear_prefs := true; clear_usher := true; end if;
-  if ids is not null then
-    select coalesce(array_agg(s.title_id), '{}') into gone from swipes s where s.user_id = uid and s.title_id = any(ids);
+  if everything then kinds := array['want','maybe','no','liked','meh','disliked','unrated']; only_room := null; ids := null; wait_ids := null; clear_prefs := true; clear_usher := true; end if;
+  if ids is not null or wait_ids is not null then
+    select coalesce(array_agg(s.title_id), '{}') into gone from swipes s where s.user_id = uid and s.title_id = any(coalesce(ids, '{}'));
+    if wait_ids is not null then
+      select count(*) into kept from swipes s where s.user_id = uid and s.title_id = any(wait_ids) and not (s.title_id = any(gone))
+         and exists (select 1 from swipes o join room_members m on m.user_id = o.user_id
+                      where o.title_id = s.title_id and o.user_id <> uid
+                        and m.room_id in (select room_id from room_members where user_id = uid));
+      gone := gone || coalesce((select array_agg(s.title_id) from swipes s where s.user_id = uid and s.title_id = any(wait_ids) and not (s.title_id = any(gone))
+         and not exists (select 1 from swipes o join room_members m on m.user_id = o.user_id
+                          where o.title_id = s.title_id and o.user_id <> uid
+                            and m.room_id in (select room_id from room_members where user_id = uid))), '{}');
+    end if;
   else
     select coalesce(array_agg(s.title_id), '{}') into gone from swipes s
      where s.user_id = uid
@@ -477,7 +489,7 @@ begin
   if clear_usher then
     delete from usher_steps where reader = uid;
   end if;
-  return jsonb_build_object('swipes', n, 'ids', to_jsonb(gone));
+  return jsonb_build_object('swipes', n, 'ids', to_jsonb(gone), 'kept', kept);
 end $function$;
-revoke all on function public.clear_my_data(text[], uuid, boolean, boolean, boolean, text[]) from public, anon;
-grant execute on function public.clear_my_data(text[], uuid, boolean, boolean, boolean, text[]) to authenticated;
+revoke all on function public.clear_my_data(text[], uuid, boolean, boolean, boolean, text[], text[]) from public, anon;
+grant execute on function public.clear_my_data(text[], uuid, boolean, boolean, boolean, text[], text[]) to authenticated;

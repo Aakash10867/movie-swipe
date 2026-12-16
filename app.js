@@ -259,12 +259,14 @@ function openClear() {
   const others = S.members.length > 1, two = S.members.length === 2;
   // (Dec 16 2026, owner expected the switch to clear his "Waiting on Preety" list) the same films as that Matches row, one tap
   const waitIds = others ? tiers().vote.map((m) => m.t.id).filter((id) => S.swipes.has(id)) : [];
-  const waitName = two ? `⏳ Waiting on ${nameOf(S.members.find((m) => m.id !== S.user.id)?.id)}` : "⏳ Waiting on others";
+  // adaptive: whichever room is open, named after its other members (two or three names, then "others in this room")
+  const rest = S.members.filter((m) => m.id !== S.user.id).map((m) => nameOf(m.id));
+  const waitName = "⏳ Waiting on " + (rest.length <= 3 ? rest.join(", ").replace(/, ([^,]*)$/, " and $1") : "others in this room");
   const row = (id, label, n, sub) => `<label class="toggle clr-row"><input type="checkbox" data-clr="${id}"><span>${esc(label)}${n == null ? "" : ` <span class="clr-n" data-n="${id}">${n}</span>`}${sub ? `<span class="clr-sub">${esc(sub)}</span>` : ""}</span></label>`;
   openSheet(`<h3>Clear my data</h3>
     <div class="ov">Pick what to delete. Swipes belong to your account, so a deleted swipe is gone from every room.</div>
     <div class="clr-sec">Swipes</div>
-    ${others ? row("wait", waitName, waitIds.length, "The same films as that list on Matches") : ""}
+    ${others ? row("wait", waitName, waitIds.length, `The same films as that list on Matches in this room. Any that someone in your other rooms has answered are kept.`) : ""}
     ${CLEAR_KINDS.map(([k, l]) => row(k, l, count(k))).join("")}
     ${others ? `<label class="toggle clr-row clr-only"><input type="checkbox" id="clr-only"><span>Of the kinds ticked above, only ones nobody else in this room has swiped yet</span></label>` : ""}
     <div class="clr-sec">Other</div>
@@ -281,8 +283,8 @@ function openClear() {
     const all = box("all").checked, only = !all && !!$("clr-only")?.checked;
     const kinds = CLEAR_KINDS.map(([k]) => k).filter((k) => all || box(k).checked);
     const ids = new Set(all ? [] : mine.filter((s) => kinds.includes(clearKind(s)) && (!only || unanswered(s))).map((s) => s.title_id));
-    if (!all && box("wait")?.checked) for (const id of waitIds) ids.add(id);
-    return { all, only, kinds, ids: [...ids], n: all ? mine.length : ids.size, prefs: all || box("prefs").checked, usher: all || box("usher").checked };
+    const wait = !all && box("wait")?.checked ? waitIds.filter((id) => !ids.has(id)) : [];
+    return { all, only, kinds, ids: [...ids], wait, n: all ? mine.length : ids.size + wait.length, prefs: all || box("prefs").checked, usher: all || box("usher").checked };
   };
   const sync = () => {
     const p = pick();
@@ -319,11 +321,11 @@ function confirmClear(p) {
   $("clr-back").onclick = openClear;
   $("clr-yes").onclick = async () => {
     const label = $("clr-yes").textContent; $("clr-yes").disabled = true; $("clr-yes").textContent = "Deleting…";
-    const args = p.all ? { everything: true } : { ids: p.ids, clear_prefs: p.prefs, clear_usher: p.usher };
+    const args = p.all ? { everything: true } : { ids: p.ids, wait_ids: p.wait.length ? p.wait : null, clear_prefs: p.prefs, clear_usher: p.usher };
     const { data, error } = await sb.rpc("clear_my_data", args);
     if (error) { $("clr-yes").disabled = false; $("clr-yes").textContent = label; return toast("Couldn't clear. " + friendly(error), 4000); }
     // the phone's own copies: unsent swipes for these films must not be sent again, and the saved screens are redrawn fresh
-    const gone = new Set([...(data?.ids || []), ...p.ids]), box = outbox();
+    const gone = new Set([...(data?.ids || []), ...p.ids]), box = outbox(); // waiting ones: only those the server really deleted
     for (const id of Object.keys(box)) if (p.all || gone.has(id)) delete box[id];
     saveOutbox(box);
     const uid = S.user.id;
@@ -331,8 +333,9 @@ function confirmClear(p) {
     if (p.all) for (const k of ["popped", "seenMatches", "matchHint", "tonightSeen"]) store.set(k, null);
     if (p.prefs) store.set("tasteQ-" + uid, null);
     store.set("snap", null); await idb.clear();
-    const n = data?.swipes || 0;
-    toast(p.all ? "Cleared everything" : [n ? `Deleted ${n} swipe${n === 1 ? "" : "s"}` : p.n ? "Those swipes were already gone" : "", p.prefs ? "answers cleared" : "", p.usher ? "Usher history cleared" : ""].filter(Boolean).join(", "), 1800, true);
+    const n = data?.swipes || 0, kept = data?.kept || 0;
+    toast(p.all ? "Cleared everything" : [n ? `Deleted ${n} swipe${n === 1 ? "" : "s"}` : p.n && !kept ? "Those swipes were already gone" : "",
+      kept ? `kept ${kept} someone in your other rooms answered` : "", p.prefs ? "answers cleared" : "", p.usher ? "Usher history cleared" : ""].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase()), 2200, true);
     setTimeout(() => location.reload(), 1400);
   };
 }
