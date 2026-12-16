@@ -34,19 +34,19 @@ export function parseVec(e: any): number[] | null {
   try { return JSON.parse(e); } catch { return null; }
 }
 
-// Embeds texts in batches of 100; returns unit vectors (null where it failed).
+// Embeds texts in batches of 20 (paced across the keys by gfetch); returns unit vectors (null where it failed or no key had room).
 export async function embed(texts: string[]): Promise<(number[] | null)[]> {
   const out: (number[] | null)[] = texts.map(() => null);
   if (!texts.length || !GEMINI) return out;
   const model = await pickEmbedModel();
-  for (let i = 0; i < texts.length; i += 100) {
-    const chunk = texts.slice(i, i + 100);
+  for (let i = 0; i < texts.length; i += 20) {
+    const chunk = texts.slice(i, i + 20);
     try {
       const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:batchEmbedContents?key=${GEMINI}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ requests: chunk.map((text) => ({ model: `models/${model}`, content: { parts: [{ text }] }, taskType: "SEMANTIC_SIMILARITY", outputDimensionality: 768 })) }),
       });
-      if (!r.ok) { console.error("embed", model, r.status, (await r.text()).slice(0, 200)); continue; }
+      if (!r.ok) { console.error("embed", model, r.status, (await r.text()).slice(0, 400)); if (r.status === 429) break; continue; }
       const d = await r.json();
       (d.embeddings ?? []).forEach((e: any, j: number) => { if (e?.values?.length) out[i + j] = unit(e.values); });
     } catch (e) { console.error("embed", e); }

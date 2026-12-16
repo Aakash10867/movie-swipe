@@ -212,7 +212,7 @@ Deno.serve(async (req) => {
     }
 
     if (body.action === "embed") {
-      const { data: rows } = await admin.from("room_deck").select("titles!inner(id,title,year,media_type,genres,overview,directors,keywords,embedding)").eq("room_id", roomId).is("titles.embedding", null).limit(100);
+      const { data: rows } = await admin.from("room_deck").select("titles!inner(id,title,year,media_type,genres,overview,directors,keywords,embedding)").eq("room_id", roomId).is("titles.embedding", null).limit(20); // 20 at a time: paced across the keys
       const need = (rows ?? []).map((r: any) => r.titles);
       if (!need.length) return json({ embedded: 0 });
       const model = await pickEmbedModel();
@@ -220,6 +220,7 @@ Deno.serve(async (req) => {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ requests: need.map((t: any) => ({ model: `models/${model}`, content: { parts: [{ text: fingerprintText(t) }] }, taskType: "SEMANTIC_SIMILARITY", outputDimensionality: 768 })) }),
       });
+      if (r.status === 429) return json({ embedded: 0, busy: true, model }); // every key is full this minute: try later
       if (!r.ok) { const e = (await r.text()).slice(0, 300); console.error("embed", model, r.status, e); return json({ error: `embedding ${r.status}`, model }, 502); }
       const d = await r.json();
       let n = 0;

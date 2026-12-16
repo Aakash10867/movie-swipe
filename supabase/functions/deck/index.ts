@@ -6,6 +6,9 @@ import { castOf, certOf, isMature, keywordsOf, partsOf, seasonsOf, type Part } f
 import { betaSample, dot, embed, fingerprintText, kmeans, mmrPick, parseVec, sampleIslands, scoreAll, unit } from "./rank.ts";
 import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
 import { seenLine } from "../_shared/seen.ts";
+// work that may finish after the response (fingerprints): kept alive by Supabase's runtime
+// deno-lint-ignore no-explicit-any
+const background = (p: Promise<unknown>) => { const rt = (globalThis as any).EdgeRuntime; if (rt?.waitUntil) rt.waitUntil(p); };
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -111,7 +114,9 @@ async function findTitle(media: "movie" | "tv", name: string, year?: number) {
 const POWER_ORDER = [/^gemini-4-hydrogen/, /^gemini-3\.8-flash/, /^gemini-3\.6-flash/, /^gemini-3-flash/,
   /^gemini-3\.5-flash-lite/, /^gemini-3\.1-flash-lite/, /^gemini-2\.5-flash-lite/, /^gemma-4-31b/, /^gemma-4-26b/];
 // The "what we've learned" summary is easy work: it starts at the cheapest model so the strong ones stay free for picking cards.
-const PICK_ORDER = POWER_ORDER, SUMMARY_ORDER = [...POWER_ORDER.slice(4), ...POWER_ORDER.slice(0, 4).reverse()];
+// Refills run all day, so they lean on Flash Lite (500 a day per key) and keep the strong models (20 a day) as backup.
+const PICK_ORDER = [...POWER_ORDER.slice(4, 6), ...POWER_ORDER.slice(0, 4), ...POWER_ORDER.slice(6)];
+const SUMMARY_ORDER = [...POWER_ORDER.slice(4), ...POWER_ORDER.slice(0, 4).reverse()];
 const STATIC_IDS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemma-4-31b-it", "gemma-4-26b-it"];
 const NOT_TEXT = /tts|image|live|audio|transcribe|embedding|robotics|computer|translate|native/i;
 let modelIds: string[] | null = null;
@@ -297,9 +302,22 @@ async function gatherNearby(admin: any, roomId: string, media: "movie" | "tv", s
   return [...recs.flat(), ...vecs.flat()].filter((x) => keep(x));
 }
 
-// embed whatever has no vector yet (from the same fingerprint text the rest of the catalogue uses)
-async function withVectors(cands: Pick[]) {
-  const need = cands.filter((c) => !c.vec);
+// Give candidates a vector: first any fingerprint already stored for that title (free), then embed at most
+// EMBED_CAP more (the rest are ranked without one). Embedding is paced across the keys; when every key is full
+// the call returns at once and the refill goes on without vectors, so cards never wait on fingerprints.
+const EMBED_CAP = 40;
+async function withVectors(cands: Pick[], admin?: any) {
+  let need = cands.filter((c) => !c.vec);
+  if (admin && need.length) {
+    const keys = [...new Set(need.map((c) => c.key))];
+    for (let i = 0; i < keys.length; i += 150) {
+      const { data } = await admin.from("titles").select("id,embedding").in("id", keys.slice(i, i + 150)).not("embedding", "is", null);
+      const got = new Map<string, number[] | null>((data ?? []).map((r: any) => [r.id, parseVec(r.embedding)]));
+      for (const c of need) { const v = got.get(c.key); if (v?.length === 768) c.vec = v; }
+    }
+    need = need.filter((c) => !c.vec);
+  }
+  need = need.map((c) => [Math.random(), c] as const).sort((a, b) => a[0] - b[0]).map((x) => x[1]).slice(0, EMBED_CAP);
   const vs = await embed(need.map((c) => fingerprintText(c)));
   need.forEach((c, i) => (c.vec = vs[i]));
   return cands;
@@ -342,13 +360,19 @@ async function storePicks(admin: any, roomId: string, picks: Pick[], moodTag: st
   }))).filter((x) => x && (x.p.existing || x.t?.poster_path)) as { p: Pick; t: Title | null; reason: string | null; swapped?: boolean }[];
   full = [...new Map(full.map((f) => [f.t?.id ?? f.p.key, f])).values()];
   const fresh = full.filter((f) => f.t);
-  // embed from the full details (director + themes), so stored fingerprints are richer than the list-only ones used for ranking
-  let vecs: (number[] | null)[] = [];
-  try { vecs = await embed(fresh.map((f) => fingerprintText(f.t))); } catch (e) { console.error("embed", e); }
-  if (fresh.length) await admin.from("titles").upsert(fresh.map((f, i) => {
-    const v = vecs[i] ?? (f.swapped ? null : f.p.vec);
+  // store the cards first with the list-only vector used for ranking, then re-embed from the full details
+  // (director + themes) in the background, so a refill never waits on fingerprints
+  if (fresh.length) await admin.from("titles").upsert(fresh.map((f) => {
+    const v = f.swapped ? null : f.p.vec;
     return { ...f.t!, ...(v ? { embedding: JSON.stringify(v) } : {}) };
   }));
+  if (fresh.length) background((async () => {
+    for (let i = 0; i < fresh.length; i += 20) {
+      const part = fresh.slice(i, i + 20);
+      const vecs = await embed(part.map((f) => fingerprintText(f.t)));
+      await Promise.all(part.map((f, j) => vecs[j] ? admin.from("titles").update({ embedding: JSON.stringify(vecs[j]) }).eq("id", f.t!.id) : null));
+    }
+  })().catch((e) => console.error("embed later", e)));
   if (full.length) {
     await admin.from("room_deck").upsert(full.map((f) => ({
       room_id: roomId, title_id: f.t?.id ?? f.p.key, mood_tag: moodTag,
@@ -686,7 +710,7 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
   const theatreC = uniqP((theatrePool as Pick[]).filter(moodOk), 10), topicC = uniqP(barP(topicPool as Pick[]), 10);
   const mustC = uniqP(barP(mustPool as Pick[]), 10);
   const everyone = [...coreC, ...nearC, ...freshC, ...exploreC, ...theatreC, ...topicC, ...mustC];
-  try { await withVectors(everyone); } catch (e) { console.error("embed", e); }
+  try { await withVectors(everyone, admin); } catch (e) { console.error("embed", e); }
   // inside a category: also rank by closeness to what the category's name means (its fingerprint)
   let catVec: number[] | null = null;
   if (cat) { try { catVec = (await embed([`${cat.label} (${media === "tv" ? "series" : "films"})`]))[0]; } catch { /* rank without it */ } }
@@ -927,7 +951,7 @@ Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "n
       const ok = found.filter(passes), below = found.filter((c) => !passes(c)).map((c) => ({ ...c, base: c.base - 0.8 }));
       const core = uniq(ok.length >= Math.ceil(count / 2) ? ok : [...ok, ...below], 30), near = uniq(nearbyRaw.filter(passes).sort(() => Math.random() - 0.5), 40);
       const everyone = [...core, ...near];
-      try { await withVectors(everyone); } catch (e) { console.error("embed", e); }
+      try { await withVectors(everyone, admin); } catch (e) { console.error("embed", e); }
       scoreAll(everyone, {
         islands: taste?.islands ?? [], catLoved: taste?.catLoved ?? [], nos: taste?.nos ?? [],
         extra: (c: Pick) => Mix.balanceBonus({ ...c, runtime: null }, target, current) - 1.2 * (taste?.seenRate(c) ?? 0) + Math.max(-0.4, Math.min(0.4, (c.rating - 6.5) / 2)) + 0.2 * Math.random(),

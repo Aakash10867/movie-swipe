@@ -305,3 +305,73 @@ create table if not exists public.usher_steps (
 alter table public.usher_steps enable row level security;
 create policy usher_steps_insert on public.usher_steps for insert to authenticated with check (reader = auth.uid());
 create policy usher_steps_read on public.usher_steps for select to authenticated using (reader = auth.uid());
+
+-- ===== Dec 16: shared Gemini key pacing + swipe history =====
+-- gemini_usage: requests/tokens per key, per model, per minute ('m') and per Google day ('d', Pacific time).
+-- gemini_reserve(model, nkeys, start, reqs, toks, rpm, tpm, rpd, dreqs) returns a key index with room (counted at once) or -1;
+-- gemini_full(idx, model, daily) marks a key full after Google answered 429. Both service_role only.
+create table if not exists public.gemini_usage (
+  key_idx int not null, model text not null, win text not null, bucket timestamptz not null,
+  reqs int not null default 0, toks int not null default 0,
+  primary key (key_idx, model, win, bucket)
+);
+alter table public.gemini_usage enable row level security;
+create or replace function public.gemini_reserve(p_model text, p_nkeys int, p_start int, p_reqs int, p_toks int, p_rpm int, p_tpm int, p_rpd int, p_dreqs int default null)
+returns int language plpgsql security definer set search_path = public as $$
+declare
+  m timestamptz := date_trunc('minute', now());
+  d timestamptz := date_trunc('day', now() at time zone 'America/Los_Angeles') at time zone 'America/Los_Angeles';
+  dq int := coalesce(p_dreqs, p_reqs);
+  k int; mr int; mt int; dr int;
+begin
+  perform pg_advisory_xact_lock(hashtext('gemini:' || p_model));
+  for i in 0 .. p_nkeys - 1 loop
+    k := (p_start + i) % p_nkeys;
+    select coalesce(sum(reqs) filter (where win = 'm' and bucket = m), 0), coalesce(sum(toks) filter (where win = 'm' and bucket = m), 0),
+           coalesce(sum(reqs) filter (where win = 'd' and bucket = d), 0)
+      into mr, mt, dr from gemini_usage where key_idx = k and model = p_model and bucket in (m, d);
+    if mr + p_reqs <= p_rpm and (mt + p_toks <= p_tpm or (mr = 0 and mt = 0)) and dr + dq <= p_rpd then
+      insert into gemini_usage values (k, p_model, 'm', m, p_reqs, p_toks)
+        on conflict (key_idx, model, win, bucket) do update set reqs = gemini_usage.reqs + excluded.reqs, toks = gemini_usage.toks + excluded.toks;
+      insert into gemini_usage values (k, p_model, 'd', d, dq, p_toks)
+        on conflict (key_idx, model, win, bucket) do update set reqs = gemini_usage.reqs + excluded.reqs, toks = gemini_usage.toks + excluded.toks;
+      if random() < 0.02 then delete from gemini_usage where bucket < now() - interval '3 days'; end if;
+      return k;
+    end if;
+  end loop;
+  return -1;
+end $$;
+create or replace function public.gemini_full(p_idx int, p_model text, p_daily boolean)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  w text := case when p_daily then 'd' else 'm' end;
+  b timestamptz := case when p_daily then date_trunc('day', now() at time zone 'America/Los_Angeles') at time zone 'America/Los_Angeles' else date_trunc('minute', now()) end;
+begin
+  insert into gemini_usage values (p_idx, p_model, w, b, 1000000, 0)
+    on conflict (key_idx, model, win, bucket) do update set reqs = 1000000;
+end $$;
+revoke all on function public.gemini_reserve(text, int, int, int, int, int, int, int, int) from public, anon, authenticated;
+revoke all on function public.gemini_full(int, text, boolean) from public, anon, authenticated;
+grant execute on function public.gemini_reserve(text, int, int, int, int, int, int, int, int) to service_role;
+grant execute on function public.gemini_full(int, text, boolean) to service_role;
+
+-- swipe_events: append-only history of every swipe insert/change/delete (swipes keeps only the latest), filled by trigger
+create table if not exists public.swipe_events (
+  id bigserial primary key,
+  user_id uuid not null, title_id text not null, kind text not null,
+  status text, liked boolean, unrated boolean, rounds int,
+  at timestamptz not null default now()
+);
+create index if not exists swipe_events_user_at on public.swipe_events (user_id, at desc);
+alter table public.swipe_events enable row level security;
+create policy "own swipe events" on public.swipe_events for select to authenticated using (user_id = auth.uid());
+create or replace function public.log_swipe_event() returns trigger language plpgsql security definer set search_path = public as $$
+declare r jsonb := to_jsonb(coalesce(new, old));
+begin
+  if tg_op = 'UPDATE' and to_jsonb(new) - 'updated_at' = to_jsonb(old) - 'updated_at' then return null; end if;
+  insert into swipe_events (user_id, title_id, kind, status, liked, unrated, rounds)
+  values ((r->>'user_id')::uuid, r->>'title_id', lower(tg_op), r->>'status', (r->>'liked')::boolean, (r->>'unrated')::boolean, (r->>'rounds')::int);
+  return null;
+end $$;
+revoke all on function public.log_swipe_event() from public, anon, authenticated;
+create trigger swipes_log after insert or update or delete on public.swipes for each row execute function public.log_swipe_event();

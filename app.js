@@ -1192,11 +1192,12 @@ async function embedMissing() {
 }
 
 async function loadDeck(opt = {}) {
-  // keep what's on screen where it is: on first open the cached top card, and on a background refill
-  // the card being read plus the one peeking behind it (a fresh shuffle would otherwise bury them)
-  const front = S.deck.filter((t) => !t.qcard);
-  if (S.loading && front[0]) S.pinFront = front.slice(0, 2).map((t) => t.id); // cached cards on screen stay put; fresh ones go behind
-  else if (opt.keepFront && S.deckView === "cards" && !S.moodLoading) S.pinFront = front.slice(0, 2).map((t) => t.id);
+  // No reshuffling (Dec 16): the cards already lined up keep their order and their badge, and only new cards join
+  // at the end, like a feed. That holds on first open (the saved cards, the one you left on top first), after a refill
+  // and after any other reload. Only a new category, Films/Series switch or "show all cards" deals a fresh deck.
+  const deckKey = `${S.mood}|${S.media}|${S.moodBypass ? 1 : 0}`;
+  const keepOrder = !S.moodLoading && (S.loading || S.deckKey === deckKey) ? S.deck.filter((t) => !t.qcard) : [];
+  S.deckKey = deckKey;
   const [{ data }, { data: lab }] = await Promise.all([
     sb.from("room_deck").select(`reason, source, added_at, titles!inner(${TCOLS})`).eq("room_id", S.room.id)
       .eq("titles.media_type", S.media).order("added_at", { ascending: false }).limit(300),
@@ -1254,19 +1255,32 @@ async function loadDeck(opt = {}) {
   computeMix(shown);
   S.barSkip = cats.length === 1 && moodKinds(S.mood).length === 1 ? Mix.barSkipFor(S.customMoods.find((m) => m.id === cats[0])?.label) : {};
   const sc = new Map(S.deck.map((t) => [t.id, deckScore(t, shown, recent)]));
-  const pin = S.pinFront || []; S.pinFront = null;
+  const pin = keepOrder.length ? 1 : 0; // Today's 5 never goes in front of the card being read
   sampleOrder(S.deck, sc);
   if (catMode()) interleaveMoods(S.deck);
   spaceVoted(S.deck);
   spreadOut(S.deck);
   franchiseOrder(S.deck);
-  placeToday(sc, pin.length);
-  for (const id of [...pin].reverse()) { const i = S.deck.findIndex((t) => t.id === id); if (i > 0) S.deck.unshift(S.deck.splice(i, 1)[0]); }
+  placeToday(sc, pin);
+  // a wildcard every 6th card, pulled from further down: only a card you haven't been shown yet and that has no
+  // other reason to be here (today's pick, back again, new season, sequel, in cinemas), so a card never wears two badges
+  const plain = (t) => !shown[t.id] && !t.today && !t.back && !t.season && !t.wildcard && !["sequel", "theatres", "calibration"].includes(t.source);
   for (let i = 5; i < S.deck.length - 1; i += 6) {
-    const j = i + 1 + Math.floor(Math.random() * (S.deck.length - i - 1));
-    const [w] = S.deck.splice(j, 1); S.deck.splice(i, 0, { ...w, wildcard: true });
+    const js = []; for (let j = i + 1; j < S.deck.length; j++) if (plain(S.deck[j])) js.push(j);
+    if (!js.length) break;
+    const [w] = S.deck.splice(js[Math.floor(Math.random() * js.length)], 1); S.deck.splice(i, 0, { ...w, wildcard: true });
   }
   paceBack(S.deck);
+  if (keepOrder.length) {
+    // lined-up cards first, in their order and with the badge they had; everything new after them
+    const fresh = new Map(S.deck.map((t) => [t.id, t])), kept = [];
+    for (const k of keepOrder) {
+      const t = fresh.get(k.id); if (!t) continue; // swiped, or no longer fits: gone
+      fresh.delete(k.id);
+      kept.push({ ...t, wildcard: !!k.wildcard, today: k.today ?? t.today });
+    }
+    S.deck = [...kept, ...fresh.values()];
+  }
   if (S.qTop && !catMode()) S.deck.unshift(S.qTop); // question cards wait for ✨ Any
   prepareTasteQ();
   const moodKey = S.mood + S.media;
@@ -1281,8 +1295,11 @@ async function loadDeck(opt = {}) {
   S.moodLoading = null;
   if (matching === 0 && !S.moodBypass) { if (S.refillQueued) S.moodLoading = moodLabel(S.mood); else return scheduleMoodRetry(); } // fetched, but nothing fits yet: keep trying
   renderDeck();
-  if (S.deck.length < 6) refill();
+  if (S.deck.length < REFILL_AT && !opt.fromRefill) refill();
 }
+// a reserve of cards is kept ready: below REFILL_AT left, the next REFILL_COUNT are fetched in the background,
+// and again (one after another) until about RESERVE are waiting, so fast swiping never reaches the end
+var REFILL_AT = 25, REFILL_COUNT = 20, RESERVE = 60;
 
 function moodName(mood) {
   if (mood.startsWith("c:")) return S.customMoods.find((m) => "c:" + m.id === mood)?.label || "this category";
@@ -1321,12 +1338,14 @@ async function refill(force, urgent) {
   const media = S.media;
   try {
     const part = refillMood();
-    const r = await fn({ action: "refill", room_id: S.room.id, media_type: media, count: 12, mood: part, custom_mood: part.startsWith("c:") ? { id: part.slice(2) } : undefined });
+    const r = await fn({ action: "refill", room_id: S.room.id, media_type: media, count: REFILL_COUNT, mood: part, custom_mood: part.startsWith("c:") ? { id: part.slice(2) } : undefined });
     // label the new cards: a category refill waits for it (its cards only show once labelled); otherwise it runs in the background
     if (part.startsWith("c:")) await labelNew(part.slice(2)); else if (S.customMoods.length) labelNew(null);
     if (media === S.media) {
-      const before = S.deck.length; S.refilling = false; await loadDeck({ keepFront: true }); embedMissing();
+      const before = S.deck.length; S.refilling = false; await loadDeck({ keepFront: true, fromRefill: true }); embedMissing();
       if (force && S.deck.length === before) toast("No new picks right now");
+      // the reserve isn't full yet and this one brought cards: fetch the next batch (stops when nothing new comes)
+      if (S.deck.length > before && S.deck.length < RESERVE && media === S.media && !S.refillQueued) S.refillQueued = "reserve";
     }
   } catch (e) { failed = e; }
   S.refilling = false;
@@ -1335,7 +1354,7 @@ async function refill(force, urgent) {
     else if (force) toast("Couldn't load picks: " + failed.message, 4000);
   }
   if (!S.deck.length || S.moodLoading || S.moodEmpty) renderDeck();
-  if (S.refillQueued) { S.refillQueued = false; refill(false, true); }
+  if (S.refillQueued) { const why = S.refillQueued; S.refillQueued = false; if (why === "reserve") setTimeout(() => refill(), 400); else refill(false, true); }
 }
 // keep the loading screen and retry with growing gaps (~1.5 min in total) before giving up
 const MOOD_RETRY_SECS = [3, 6, 10, 15, 20, 30];
@@ -1740,7 +1759,7 @@ function renderDeckCards() {
   if (!$("tab-swipe").classList.contains("hidden")) coach(c);
   saveSnap();
   // preload
-  for (const t of S.deck.slice(2, 5)) { const i = new Image(); i.src = poster(t.poster_path); }
+  for (const t of S.deck.slice(2, 8)) { const i = new Image(); i.src = poster(t.poster_path); }
   loadAhead(top);
 }
 
@@ -1760,7 +1779,7 @@ function renderBackCard(d, cur) {
   if (old && next && old.dataset.id === String(next.id)) return;
   old?.remove();
   if (next && !next.qcard) d.insertBefore(backCard(next), cur);
-  for (const t of S.deck.slice(2, 5)) { const i = new Image(); i.src = poster(t.poster_path); }
+  for (const t of S.deck.slice(2, 8)) { const i = new Image(); i.src = poster(t.poster_path); }
 }
 
 // the card waiting behind a dragged one grows towards full size as the top card goes (Tinder), so it's ready when it lands
@@ -1959,7 +1978,7 @@ async function decide(t, status, liked = null) {
   saveSnap(); // the saved cards drop this one straight away, whatever shows next (question card, empty screen, loading)
   maybeQuestion(); renderDeck();
   if (S.session.swipes % 20 === 0) maybeLearn();
-  if (S.deck.length < 5) refill();
+  if (S.deck.length < REFILL_AT) refill();
   if (t.season && status === "no") { const g = JSON.parse(store.get("seasonGone") || "{}"); g[t.seasonKey] = 1; store.set("seasonGone", JSON.stringify(g)); u.seasonKey = t.seasonKey; return; }
   u.saving = saveSwipe(t, status, status === "watched" ? liked : null); // the verdict comes with the swipe: no follow-up question
 }
@@ -5481,7 +5500,7 @@ function saveSnap() {
   try {
     store.set("snap", JSON.stringify({ uid: S.user.id, room: S.room, media: S.media, ts: Date.now(),
       members: S.members.map(({ id, name, avatar }) => ({ id, name, avatar })), customMoods: S.customMoods || [],
-      deck: S.deck.filter((t) => !t.qcard && (t.back || !S.swipes.has(t.id))).slice(0, 10) }));
+      deck: S.deck.filter((t) => !t.qcard && (t.back || !S.swipes.has(t.id))).slice(0, 30) }));
   } catch { /* storage full: skip */ }
 }
 // ---------- the app's own files kept on the phone (sw.js) ----------
