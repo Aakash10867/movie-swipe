@@ -513,6 +513,7 @@ function openRoomSheet() {
       <div class="rs-faces">${faces}</div>
       <div class="muted small">${S.members.length} ${S.members.length === 1 ? "member" : "members"} · code <b>${esc(r.code)}</b></div>
     </div>
+    <button class="rs-row" id="rs-invite"><span class="ri ri-sm plus">📨</span><span>Share invite</span><em>link to join</em></button>
     ${others.length ? `<div class="rs-label">Switch room</div>` + others.map((x) => `<button class="rs-row" data-room="${x.id}"><span class="ri ri-sm" data-ico="${x.id}"></span><span>${esc(x.name)}</span></button>`).join("") : ""}
     <button class="rs-row" id="rs-new"><span class="ri ri-sm plus">＋</span><span>New or join a room</span></button>
     <button class="rs-row" id="rs-settings"><span class="ri ri-sm plus">⚙️</span><span>Room settings</span><em>invite, members, notes</em></button>`);
@@ -524,6 +525,7 @@ function openRoomSheet() {
   }
   $("rs-edit").onclick = openIconPicker;
   $("sheet-body").querySelectorAll("[data-room]").forEach((b) => b.onclick = () => { closeSheet(); openRoom(S.rooms.find((x) => x.id === b.dataset.room)); });
+  $("rs-invite").onclick = async () => { if (await shareInvite()) closeSheet(); };
   $("rs-new").onclick = () => { closeSheet(); show("setup"); };
   $("rs-settings").onclick = () => { closeSheet(); showTab("room"); };
 }
@@ -813,12 +815,19 @@ async function ipSave() {
     btn.disabled = false; btn.textContent = "Save"; $("ip-big")?.classList.remove("busy");
   }
 }
-$("btn-invite").onclick = async () => {
-  const url = `${location.origin}${location.pathname}?join=${S.room.code}`;
-  const text = `Join my Movie Swipe room "${S.room.name}" 🍿`;
-  if (navigator.share) { try { await navigator.share({ title: "Movie Swipe", text, url }); } catch {} }
-  else { await navigator.clipboard.writeText(`${text} ${url}`); toast("Invite link copied"); }
-};
+// one invite for the room, from Room settings and from the room sheet: the phone's share sheet, else copy the link
+async function shareInvite() {
+  const r = S.room; if (!r) return false;
+  const url = `${location.origin}${location.pathname}?join=${r.code}`;
+  const text = `Join my Movie Swipe room "${r.name}" 🍿`;
+  if (navigator.share) {
+    try { await navigator.share({ title: "Movie Swipe", text, url }); return true; }
+    catch (e) { if (e?.name === "AbortError") return false; }
+  }
+  try { await navigator.clipboard.writeText(`${text} ${url}`); toast("Invite link copied"); return true; }
+  catch { toast(`Room code ${r.code}: share it to invite`, 4000); return false; }
+}
+$("btn-invite").onclick = () => shareInvite();
 $("btn-taste").onclick = async () => {
   const { error } = await sb.from("rooms").update({ taste_notes: $("taste").value }).eq("id", S.room.id);
   if (error) return toast(friendly(error));
