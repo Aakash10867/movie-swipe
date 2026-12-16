@@ -7,7 +7,7 @@
 //                                               force_cat = the category a refill was for (its picks are always checked against it)
 // Secrets: GEMINI_API_KEY (+ optional GEMINI_API_KEY_2..5), optional GEMINI_MODEL.
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
+import { gfetch, GEMINI_KEYS, firstGood } from "../_shared/gemini.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -55,29 +55,29 @@ function parseJson(text: string) {
   throw new Error("bad json");
 }
 async function gemini(prompt: string, temp = 0.1): Promise<any> {
-  const errors: string[] = [];
-  for (const m of await models()) {
-    if ((cooldown.get(m) ?? 0) > Date.now()) continue;
-    const gemma = m.startsWith("gemma");
-    const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt + (gemma ? "\nReply with the JSON only." : "") }] }],
-        generationConfig: gemma ? { temperature: temp } : { responseMimeType: "application/json", temperature: temp },
-      }),
-    });
-    if (!r.ok) {
-      const body = (await r.text()).slice(0, 200);
-      if (r.status === 429) cooldown.set(m, Date.now() + (/day|daily|PerDay/i.test(body) ? 3600_000 : 60_000));
-      if (r.status === 404) cooldown.set(m, Date.now() + 24 * 3600_000);
-      if (r.status === 503) cooldown.set(m, Date.now() + 15 * 60_000);
-      errors.push(`${m}: ${r.status}`); continue;
-    }
-    const d = await r.json();
-    const text = d.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("") ?? "";
-    try { return parseJson(text); } catch { errors.push(`${m}: bad json`); }
-  }
-  throw new Error("Gemini failed: " + errors.join(" | "));
+  const list = (await models()).filter((m) => (cooldown.get(m) ?? 0) <= Date.now());
+  try {
+    return (await firstGood(list, async (m, signal) => {
+      const gemma = m.startsWith("gemma");
+      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
+        method: "POST", signal, headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt + (gemma ? "\nReply with the JSON only." : "") }] }],
+          generationConfig: gemma ? { temperature: temp } : { responseMimeType: "application/json", temperature: temp },
+        }),
+      });
+      if (!r.ok) {
+        const body = (await r.text()).slice(0, 200);
+        if (r.status === 429) cooldown.set(m, Date.now() + (/day|daily|PerDay/i.test(body) ? 3600_000 : 60_000));
+        if (r.status === 404) cooldown.set(m, Date.now() + 24 * 3600_000);
+        if (r.status === 503) cooldown.set(m, Date.now() + 15 * 60_000);
+        throw new Error(`${r.status}`);
+      }
+      const d = await r.json();
+      const text = d.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("") ?? "";
+      return parseJson(text);
+    })).out;
+  } catch (e) { throw new Error("Gemini failed: " + (e as Error).message); }
 }
 
 // ---------- embeddings: same model and settings as the deck/extras functions, so vectors are comparable ----------
@@ -118,15 +118,15 @@ const cosine = (a: number[] | null, b: number[] | null) => {
 };
 const quantile = (xs: number[], q: number) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; };
 
-// ---------- the check: one Gemini call per ~60 (category, title) pairs. null = that batch failed (never read as "no") ----------
+// ---------- the check: one Gemini call per ~20 (category, title) pairs, all at once (smaller asks answer sooner). null = that batch failed (never read as "no") ----------
 type Cat = { id: string; label: string; meaning?: string | null };
 type FitItem = { cat: Cat; t: any };
 async function checkFit(items: FitItem[]): Promise<(boolean | null)[]> {
   const out: (boolean | null)[] = items.map(() => null);
   const starts: number[] = [];
-  for (let i = 0; i < items.length; i += 60) starts.push(i);
+  for (let i = 0; i < items.length; i += 20) starts.push(i);
   await Promise.all(starts.map(async (i) => {
-    const chunk = items.slice(i, i + 60);
+    const chunk = items.slice(i, i + 20);
     const cats = [...new Map(chunk.map((x) => [x.cat.id, x.cat])).values()].map((c) => `- "${c.label}"${c.meaning ? `: ${c.meaning}` : ""}`).join("\n");
     const lines = chunk.map((x, j) => `${j}. [${x.cat.label}] ${x.t.title} (${x.t.year ?? "?"}, ${x.t.media_type === "tv" ? "series" : "film"}) — genres: ${(x.t.genres ?? []).join(", ") || "?"}; themes: ${(x.t.keywords ?? []).slice(0, 10).join(", ") || "?"}; age rating: ${x.t.cert ?? "?"}; ${String(x.t.overview ?? "").slice(0, 160)}`);
     const prompt = `A couple made their own categories for picking what to watch together:

@@ -144,3 +144,35 @@ export async function gfetch(input: string, init: RequestInit = {}): Promise<Res
   }
   return last!;
 }
+
+// (Dec 16 2026) Ask the models in order and use the first good answer. If the one being asked is slow (no answer after
+// hedgeMs), the same model is asked once more on another key and whichever answers first wins; the other is cancelled.
+// A failure moves straight on to the next model. At most two calls run at once, and each call stops after maxMs.
+export function firstGood<T>(models: string[], attempt: (model: string, signal: AbortSignal) => Promise<T>,
+  opt: { hedgeMs?: number; maxMs?: number } = {}): Promise<{ model: string; out: T }> {
+  const hedgeMs = opt.hedgeMs ?? 4000, maxMs = opt.maxMs ?? 25000;
+  const queue = [...models], errors: string[] = [], ctrls = new Set<AbortController>(), hedged = new Set<string>();
+  let running = 0, done = false, timer: number | undefined;
+  return new Promise((resolve, reject) => {
+    const finish = () => { done = true; clearTimeout(timer); for (const c of ctrls) c.abort(); };
+    const start = (m: string) => {
+      const ac = new AbortController(); ctrls.add(ac); running++;
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (!done && running === 1 && !hedged.has(m)) { hedged.add(m); start(m); } }, hedgeMs);
+      attempt(m, AbortSignal.any([ac.signal, AbortSignal.timeout(maxMs)])).then((out) => {
+        running--; ctrls.delete(ac);
+        if (done) return;
+        finish(); resolve({ model: m, out });
+      }, (e) => {
+        running--; ctrls.delete(ac);
+        if (done) return;
+        errors.push(`${m}: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+        if (running > 0) return; // the other copy may still answer
+        const next = queue.shift();
+        if (next) start(next); else { finish(); reject(new Error(errors.join(" | ") || "no model to ask")); }
+      });
+    };
+    const first = queue.shift();
+    if (!first) reject(new Error("no model to ask")); else start(first);
+  });
+}

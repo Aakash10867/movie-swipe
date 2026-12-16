@@ -4,7 +4,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import * as Mix from "./mix.js";
 import { castOf, certOf, isMature, keywordsOf, partsOf, seasonsOf, type Part } from "./meta.ts";
 import { betaSample, dot, embed, fingerprintText, kmeans, mmrPick, parseVec, sampleIslands, scoreAll, unit } from "./rank.ts";
-import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
+import { gfetch, GEMINI_KEYS, firstGood } from "../_shared/gemini.ts";
 import { seenLine } from "../_shared/seen.ts";
 // work that may finish after the response (fingerprints): kept alive by Supabase's runtime
 // deno-lint-ignore no-explicit-any
@@ -156,32 +156,33 @@ function parseJson(text: string) {
 async function gemini(prompt: string, task: "picks" | "summary" = "picks"): Promise<any> {
   const custom = Deno.env.get("GEMINI_MODEL");
   const order = pickIds(await availableModels(), task === "picks" ? PICK_ORDER : SUMMARY_ORDER);
-  const models = [...new Set([custom, ...order].filter(Boolean) as string[])];
-  const errors: string[] = [];
-  for (const m of models) {
-    if ((cooldown.get(m) ?? 0) > Date.now()) { errors.push(`${m}: cooling down`); continue; }
-    const gemma = m.startsWith("gemma");
-    const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt + (gemma ? "\nReply with the JSON only." : "") }] }],
-        generationConfig: gemma ? { temperature: 0.9 } : { responseMimeType: "application/json", temperature: 0.9 },
-      }),
+  const models = [...new Set([custom, ...order].filter(Boolean) as string[])].filter((m) => (cooldown.get(m) ?? 0) <= Date.now());
+  try {
+    const { model, out } = await firstGood(models, async (m, signal) => {
+      const gemma = m.startsWith("gemma");
+      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
+        method: "POST", signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt + (gemma ? "\nReply with the JSON only." : "") }] }],
+          generationConfig: gemma ? { temperature: 0.9 } : { responseMimeType: "application/json", temperature: 0.9 },
+        }),
+      });
+      if (!r.ok) {
+        const body = (await r.text()).slice(0, 200);
+        if (r.status === 429) cooldown.set(m, Date.now() + (/day|daily|PerDay/i.test(body) ? 3600_000 : 60_000));
+        if (r.status === 404) cooldown.set(m, Date.now() + 24 * 3600_000);
+        if (r.status === 503) cooldown.set(m, Date.now() + 15 * 60_000);
+        console.log(`gemini ${m} failed (${task}): ${r.status} ${body}`);
+        throw new Error(`${r.status} ${body}`);
+      }
+      const d = await r.json();
+      const text = d.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("") ?? "";
+      try { return parseJson(text); } catch { console.log(`gemini ${m} gave bad json (${task})`); throw new Error("bad json"); }
     });
-    if (!r.ok) {
-      const body = (await r.text()).slice(0, 200);
-      if (r.status === 429) cooldown.set(m, Date.now() + (/day|daily|PerDay/i.test(body) ? 3600_000 : 60_000));
-      if (r.status === 404) cooldown.set(m, Date.now() + 24 * 3600_000);
-      if (r.status === 503) cooldown.set(m, Date.now() + 15 * 60_000);
-      console.log(`gemini ${m} failed (${task}): ${r.status} ${body}`);
-      errors.push(`${m}: ${r.status} ${body}`); continue;
-    }
-    const d = await r.json();
-    const text = d.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("") ?? "";
-    try { const out = parseJson(text); console.log(`gemini ok: ${m} (${task})`); return out; } catch { console.log(`gemini ${m} gave bad json (${task})`); errors.push(`${m}: bad json`); }
-  }
-  throw new Error("Gemini failed: " + errors.join(" | "));
+    console.log(`gemini ok: ${model} (${task})`);
+    return out;
+  } catch (e) { throw new Error("Gemini failed: " + (e as Error).message); }
 }
 
 // (Dec 16 2026) the database hands back at most 1,000 rows per ask; a room's deck and swipes pass that, and the newest rows
@@ -923,20 +924,30 @@ ${history || "(nothing yet)"}
 
 How to read the history: everything here is a light hint, not a rule. "Not interested" and "Seen, didn't like it" lean away from that kind of thing; "wants", "maybe" and "Seen, liked it" lean towards it; "Seen, meh" means it was just OK (neither towards nor away). People don't want the same kind of entertainment every day — keep plenty of variety and room for happy surprises.
 ${custom ? `Their own category for tonight, in their words: "${mood}". Make nearly all picks clearly fit this, interpreting it generously and creatively.\n` : mood ? `Tonight's mood: ${mood}. Make most picks fit this mood.\n` : ""}
-Suggest ${count + 6} ${kind} as a deliberate mix:
-- ${nFit} with kind "fit": likely to suit all of them.
-- ${nDiff} with kind "different": serendipity — a genre, country or mood they haven't been watching lately, well-rated and accessible; something they wouldn't have thought of.
-- ${nNew} with kind "new": recent releases (from the last 18 months — it is now ${new Date().toISOString().slice(0, 7)}) that suit them.
+<<PART>>
 Mix well-known titles with lesser-known gems, and vary tone, setting and era. Anything from before 2000, or not in English/Hindi, should be highly acclaimed${skip.old || skip.foreign ? " (unless the category itself asks for it)" : ""}. Languages: follow their stated language preferences; if none are given, mostly English with some Hindi, and other languages only if widely available with English subtitles.
 Do NOT suggest anything already in their history or this list: ${[...seen].slice(0, 300).join("; ")}.
-Return JSON: [{"title": string, "year": number, "kind": "fit" | "different" | "new", "reason": string}] where reason is one short, friendly line (max 15 words) on why it fits them.`;
+Return JSON: [{"title": string, "year": number, "reason": string}] where reason is one short, friendly line (max 15 words) on why it fits them.`;
 
+      // (Dec 16 2026) the three kinds are asked for in three calls at once: each writes a third of the list, so the wait is shorter
+      const parts = [
+        { n: nFit, k: "fit", text: "likely to suit all of them" },
+        { n: nDiff, k: "different", text: "a happy surprise: a genre, country or mood they haven't been watching lately, well-rated and accessible; something they wouldn't have thought of" },
+        { n: nNew, k: "new", text: `a recent release (from the last 18 months — it is now ${new Date().toISOString().slice(0, 7)}) that suits them` },
+      ].filter((p) => p.n > 0);
       let picks: { title: string; year?: number; reason?: string; kind?: string }[] = [];
-      let aiFailed = false;
-      try {
-        const g = await gemini(prompt);
-        picks = Array.isArray(g) ? g : g.items ?? g.recommendations ?? [];
-      } catch (e) { console.error(e); aiFailed = true; }
+      const got = await Promise.all(parts.map(async (p) => {
+        try {
+          const g = await gemini(prompt.replace("<<PART>>", `Suggest ${p.n} ${kind}, each one ${p.text}.`));
+          return (Array.isArray(g) ? g : g.items ?? g.recommendations ?? []).map((x: any) => ({ ...x, kind: p.k }));
+        } catch (e) { console.error(e); return null; }
+      }));
+      const aiFailed = got.every((g) => g === null);
+      const seenPick = new Set<string>();
+      for (const g of got) for (const x of g ?? []) {
+        const k = String(x?.title ?? "").toLowerCase().trim();
+        if (k && !seenPick.has(k)) { seenPick.add(k); picks.push(x); }
+      }
 
       const found = (await Promise.all(picks.map(async (p) => {
         try {
