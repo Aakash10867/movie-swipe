@@ -862,7 +862,7 @@ async function allRows(make) {
   return { data: rows, error: null };
 }
 async function loadSwipes() {
-  const ids = S.members.map((m) => m.id);
+  const ids = S.members.map((m) => m.id), rid = S.room?.id;
   const { data, error } = await allRows((o) => sb.from("swipes").select(`*, titles(${TCOLS})`, o).in("user_id", ids).order("user_id").order("title_id"));
   if (error) toast("Couldn't load your swipes. " + friendly(error), 4000);
   S.swipes.clear(); S.others.clear(); S.titles = S.titles || new Map();
@@ -881,8 +881,17 @@ async function loadSwipes() {
   }
   saveOutbox(box);
   for (const s of resend) sendSwipe(s);
+  S.swipesRoom = rid;
   updateBadge();
+  // (Dec 16 2026, owner: Matches was empty on the first tap after opening, full after switching tabs) a tab opened before
+  // the swipes arrived showed a placeholder; paint it now with the real lists, without waiting for another tap
+  const waiting = S.listsWaiting; S.listsWaiting = null;
+  if (waiting === "matches" && !$("tab-matches").classList.contains("hidden")) flip($("tab-matches"), renderMatches);
+  if (waiting === "library" && !$("tab-library").classList.contains("hidden")) flip($("library"), renderLibrary);
 }
+// the swipes for this room haven't arrived yet (the first seconds after opening, or after switching rooms)
+const swipesPending = () => !!S.room && S.swipesRoom !== S.room.id;
+const skGrid = (n, cls) => `<div class="${cls}">${Array.from({ length: n }, () => `<div class="mtile sk-tile"><div class="mpost sk"></div><div class="mt"><i class="skl" style="width:70%"></i></div><div class="mi"><i class="skl" style="width:40%"></i></div></div>`).join("")}</div>`;
 // ---------- swipe outbox (like a chat app's unsent messages): a swipe is kept on the phone until the server confirms it ----------
 const outbox = () => { try { return JSON.parse(store.get("outbox-" + S.user?.id) || "{}"); } catch { return {}; } };
 const saveOutbox = (box) => store.set("outbox-" + S.user?.id, Object.keys(box).length ? JSON.stringify(box) : null);
@@ -2364,6 +2373,12 @@ function validMoodLoose(m) { return moodParts(m).filter((k) => MOOD_NAMES[k] || 
 S.mOpen = new Set(); // sections / rows opened with See all
 function renderMatches() {
   matchesShell();
+  if (swipesPending()) { // still loading: the shape of the page, not "No matches yet"
+    S.listsWaiting = "matches";
+    $("m-sub").innerHTML = ""; $("m-chips").innerHTML = ""; $("m-sum").classList.add("hidden");
+    $("matches").innerHTML = `<section class="msec"><div class="msec-h"><i class="skl" style="width:40%;height:14px"></i></div>${skGrid(4, "mgrid")}</section>`;
+    return;
+  }
   const two = S.members.length === 2, other = two ? S.members.find((m) => m.id !== S.user.id) : null, oname = other ? nameOf(other.id) : "";
   const x = tiers(), only = (a) => a.filter((m) => m.t.media_type === S.media);
   const all = [...x.perfect, ...x.good, ...x.maybe];
@@ -2475,6 +2490,7 @@ async function toggleOpen(k) {
 }
 function renderLibrary() {
   libChips();
+  if (swipesPending()) { S.listsWaiting = "library"; $("library").innerHTML = Array.from({ length: 6 }, () => `<div class="tile sk"></div>`).join(""); return; }
   // "Seen, not rated yet" (We watched it, before rating) sits with "Seen, meh" until it's rated, marked on its tile
   const f = { want: (s) => s.status === "want", maybe: (s) => s.status === "maybe", liked: (s) => verdictOf(s) === "liked", meh: (s) => ["meh", "unrated"].includes(verdictOf(s)), disliked: (s) => verdictOf(s) === "disliked", no: (s) => s.status === "no" }[S.lib] || (() => false);
   const list = [...S.swipes.values()].filter(f).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map((s) => S.titles.get(s.title_id)).filter((t) => t && t.media_type === S.media);
