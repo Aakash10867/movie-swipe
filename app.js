@@ -196,7 +196,7 @@ const params = new URLSearchParams(location.search);
 if (params.get("join")) store.set("pendingJoin", params.get("join").toUpperCase());
 
 $("btn-google").onclick = () => sb.auth.signInWithOAuth({ provider: "google", options: { redirectTo: location.origin + location.pathname } });
-$("btn-logout").onclick = async () => { await sb.auth.signOut(); location.reload(); };
+$("btn-logout").onclick = async () => { await idb.clear(); await sb.auth.signOut(); location.reload(); };
 
 // username-only sign in (account is created the first time a username is used)
 async function usernameLogin() {
@@ -225,6 +225,7 @@ $("btn-delete").onclick = () => {
     const { error } = await sb.functions.invoke("account", { body: { action: "delete" } });
     if (error) { $("del-yes").disabled = false; $("del-yes").textContent = "Yes, delete everything"; return toast("Couldn't delete. " + friendly(error), 4000); }
     try { localStorage.clear(); } catch {}
+    await idb.clear();
     await sb.auth.signOut(); location.reload();
   };
 };
@@ -303,7 +304,7 @@ let channel;
 async function openRoom(room) {
   closeSimilar();
   const switched = !!S.room?.id && S.room.id !== room.id;
-  if (S.room?.id !== room.id) S.deck = [];
+  if (S.room?.id !== room.id) { S.deck = []; S.swipeGuess = 0; }
   S.room = room; store.set("room", room.id);
   S.loading = true; show("main");
   if (!S.deck.length) renderDeck();
@@ -311,7 +312,9 @@ async function openRoom(room) {
   renderRoomIcons(); countRoomHint();
   if (switched) peekRoomName();
   $("room-code").textContent = room.code; $("taste").value = room.taste_notes || "";
+  const cacheP = S.user && !S.previewUser ? applySwipeCache(room.id, S.user.id) : Promise.resolve(false);
   await loadMembers(room);
+  await cacheP;
   renderRoomList();
   const me = S.members.find((m) => m.id === S.user.id);
   $("acct-who").textContent = "Signed in as " + (S.user.email?.endsWith("@users.movie-swipe.app") ? "@" + S.user.email.split("@")[0] : (me?.name || "") + " · " + (S.user.email || ""));
@@ -852,19 +855,63 @@ $("btn-refill").onclick = () => { refill(true); toast("Asking for fresh picks…
 // and a changed row moves to the end of the table, so once the room passed 1,000 swipes the newest ones were cut off
 // and looked unswiped. Every list that can pass 1,000 rows is read in pages: the first ask says how many there are,
 // the rest are fetched together. `make` builds a fresh query each time (a query can only be sent once).
-async function allRows(make) {
-  const first = await make({ count: "exact" }).range(0, 999);
+// `guess` (how many rows there were last time) lets the expected pages go out together instead of one after another.
+async function allRows(make, guess = 0) {
+  const ahead = Math.max(0, Math.ceil((guess + 100) / 1000) - 1); // extra pages to ask for at once, from the last count
+  const res = await Promise.all([make({ count: "exact" }).range(0, 999), ...Array.from({ length: ahead }, (_, i) => make().range((i + 1) * 1000, (i + 2) * 1000 - 1))]);
+  const first = res[0];
   if (first.error) return first;
-  const rows = first.data || [], step = rows.length, total = first.count ?? rows.length;
+  const rows = [...(first.data || [])], step = rows.length, total = first.count ?? rows.length;
   if (!step || rows.length >= total) return { data: rows, error: null };
-  const pages = []; for (let from = step; from < total; from += step) pages.push(make().range(from, from + step - 1));
+  let got = step;
+  for (const r of res.slice(1)) { if (r.error) return r; if (step === 1000) { rows.push(...(r.data || [])); got += 1000; } }
+  const pages = []; for (let from = got; from < total; from += step) pages.push(make().range(from, from + step - 1));
   for (const r of await Promise.all(pages)) { if (r.error) return r; rows.push(...(r.data || [])); }
   return { data: rows, error: null };
 }
-async function loadSwipes() {
-  const ids = S.members.map((m) => m.id), rid = S.room?.id;
-  const { data, error } = await allRows((o) => sb.from("swipes").select(`*, titles(${TCOLS})`, o).in("user_id", ids).order("user_id").order("title_id"));
-  if (error) toast("Couldn't load your swipes. " + friendly(error), 4000);
+// ---------- swipes kept on the phone (Dec 16 2026, owner: "first load whatever is presaved") ----------
+// Stale-while-revalidate, as Instagram, WhatsApp and Spotify open: Matches and Library are drawn at once from the copy
+// saved on this phone at the last open, the fresh copy is read from the server behind it, and only what changed moves
+// (new posters rise in, gone ones fade out). The copy is big (every swipe in the room with its film), so it lives in
+// IndexedDB, not localStorage; one copy per room, tied to the account that saved it.
+const idb = (() => {
+  let p; const open = () => p ||= new Promise((res, rej) => {
+    const r = indexedDB.open("movie-swipe", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  const run = (mode, fn) => open().then((db) => new Promise((res, rej) => {
+    const t = db.transaction("kv", mode), req = fn(t.objectStore("kv"));
+    t.oncomplete = () => res(req?.result); t.onerror = t.onabort = () => rej(t.error);
+  }));
+  const ok = typeof indexedDB !== "undefined";
+  return { get: (k) => ok ? run("readonly", (st) => st.get(k)).catch(() => null) : Promise.resolve(null),
+    set: (k, v) => ok ? run("readwrite", (st) => st.put(v, k)).catch(() => {}) : Promise.resolve(),
+    clear: () => ok ? run("readwrite", (st) => st.clear()).catch(() => {}) : Promise.resolve() };
+})();
+const strip = ({ titles, ...row }) => row;
+// the room's swipes as they stand (this phone's own included), with the films they point at
+function saveSwipeCache() {
+  const rid = S.swipesRoom;
+  if (!S.user || S.previewUser || !rid || rid !== S.room?.id) return;
+  const sig = rid + "|" + swipeSig(); if (S.savedSig === sig) return; S.savedSig = sig; // nothing new since the last save
+  const rows = [...[...S.swipes.values()].map(strip), ...[...S.others.values()].flat().map(strip)];
+  const titles = []; for (const r of rows) { const t = S.titles.get(r.title_id); if (t) titles.push(t); }
+  idb.set("swipes:" + rid, { uid: S.user.id, ts: Date.now(), members: S.members.map(({ id, name, avatar }) => ({ id, name, avatar })), rows, titles });
+}
+// draw from the saved copy; true if there was one for this room and account
+async function applySwipeCache(rid, uid) {
+  const c = await idb.get("swipes:" + rid);
+  if (!c?.rows || c.uid !== uid || S.room?.id !== rid || S.swipesRoom === rid) return false; // a fresher read already landed
+  if (!S.members?.length || S.members.some((m) => !c.members.some((x) => x.id === m.id))) S.members = c.members;
+  for (const t of c.titles || []) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
+  applySwipes(c.rows, false);
+  S.swipeGuess = c.rows.length; S.swipesRoom = rid; S.swipesFrom = "phone";
+  updateBadge(); repaintLists(true);
+  return true;
+}
+const swipeSig = () => { let n = 0, max = ""; for (const s of S.swipes.values()) { n++; if (s.updated_at > max) max = s.updated_at; } for (const a of S.others.values()) for (const s of a) { n++; if (s.updated_at > max) max = s.updated_at; } return n + "|" + max; };
+// fill S.swipes (mine) and S.others from rows; swipes made on this phone that the server doesn't have yet stay on top
+function applySwipes(data, fromServer) {
   S.swipes.clear(); S.others.clear(); S.titles = S.titles || new Map();
   for (const s of data || []) {
     if (s.titles) S.titles.set(s.title_id, s.titles);
@@ -876,18 +923,34 @@ async function loadSwipes() {
   const box = outbox(), resend = [];
   for (const [id, s] of Object.entries(box)) {
     const db = S.swipes.get(id);
-    if (db && new Date(db.updated_at) >= new Date(s.updated_at)) { delete box[id]; continue; } // server already has it (or newer)
-    S.swipes.set(id, s); S.localSwipes.set(id, s); resend.push(s);
+    if (db && new Date(db.updated_at) >= new Date(s.updated_at)) { if (fromServer) delete box[id]; continue; } // server already has it (or newer)
+    S.swipes.set(id, s); if (fromServer) { S.localSwipes.set(id, s); resend.push(s); }
   }
-  saveOutbox(box);
-  for (const s of resend) sendSwipe(s);
-  S.swipesRoom = rid;
+  if (fromServer) { saveOutbox(box); for (const s of resend) sendSwipe(s); }
+}
+// redraw Matches / Library if they're on screen: after a placeholder always, after the saved copy only if something changed
+function repaintLists(force) {
+  const waiting = S.listsWaiting; S.listsWaiting = null;
+  const on = (t) => !$("tab-" + t).classList.contains("hidden");
+  if (on("matches") && (force || waiting === "matches")) flip($("tab-matches"), renderMatches);
+  if (on("library") && (force || waiting === "library")) flip($("library"), renderLibrary);
+}
+async function loadSwipes() {
+  const ids = S.members.map((m) => m.id), rid = S.room?.id, before = S.swipesRoom === rid ? swipeSig() : null;
+  const { data, error } = await allRows((o) => sb.from("swipes").select(`*, titles(${TCOLS})`, o).in("user_id", ids).order("user_id").order("title_id"), S.swipeGuess || 0);
+  if (error) {
+    // offline or the server failed: keep the saved copy on screen rather than wiping it
+    if (S.swipesRoom === rid) return toast("Couldn't refresh your swipes. Showing the saved ones.", 3500);
+    toast("Couldn't load your swipes. " + friendly(error), 4000);
+  }
+  if (S.room?.id !== rid) return; // switched rooms while this was loading
+  applySwipes(data, !error);
+  S.swipeGuess = (data || []).length; S.swipesRoom = rid; S.swipesFrom = "server";
   updateBadge();
   // (Dec 16 2026, owner: Matches was empty on the first tap after opening, full after switching tabs) a tab opened before
-  // the swipes arrived showed a placeholder; paint it now with the real lists, without waiting for another tap
-  const waiting = S.listsWaiting; S.listsWaiting = null;
-  if (waiting === "matches" && !$("tab-matches").classList.contains("hidden")) flip($("tab-matches"), renderMatches);
-  if (waiting === "library" && !$("tab-library").classList.contains("hidden")) flip($("library"), renderLibrary);
+  // the swipes arrived showed a placeholder; paint it now. A tab drawn from the saved copy only moves if something changed.
+  repaintLists(before !== null && before !== swipeSig());
+  if (!error) saveSwipeCache();
 }
 // the swipes for this room haven't arrived yet (the first seconds after opening, or after switching rooms)
 const swipesPending = () => !!S.room && S.swipesRoom !== S.room.id;
@@ -2109,7 +2172,7 @@ function matchHint(btn) {
 // after 30+ minutes away it is a new sitting, so the next match gets the full pop-up again
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (document.hidden) { hiddenAt = Date.now(); saveSwipeCache(); return; }
   const away = hiddenAt ? Date.now() - hiddenAt : 0; hiddenAt = 0;
   if (away > 1800e3) S.session.matchShown = false;
 });
@@ -5962,6 +6025,13 @@ function blurUp(c, t) {
   S.deck = deck; for (const t of S.deck) S.titles.set(t.id, t);
   $("room-title").textContent = snap.room.name; renderRoomIcons();
   renderMoodChips(); show("main"); renderDeck();
+  // the room's swipes from the last open, so Matches and Library are ready before the server answers
+  idb.get("swipes:" + snap.room.id).then((c) => {
+    if (!c?.rows || c.uid !== snap.uid || !S.previewUser || S.room?.id !== snap.room.id || S.swipesRoom === snap.room.id) return;
+    for (const t of c.titles || []) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
+    applySwipes(c.rows, false); S.swipeGuess = c.rows.length; S.swipesRoom = snap.room.id; S.swipesFrom = "phone";
+    updateBadge(); repaintLists(true);
+  });
 })();
 // the code is up: the "Stuck? Reload fresh" pill in index.html is no longer needed
 window.msReady = true; $("ms-stuck")?.remove();
