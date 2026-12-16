@@ -1054,3 +1054,11 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .sr-ph { display: flex; align-items: center; gap: 10px; padding: 4px 0 8px; }
 .sr-ph .btn { width: auto; margin: 0; padding: 6px 10px; font-size: 18px; color: var(--text); }
 .sr-ph .muted { margin-left: auto; }
+
+/* Clear my data (Dec 16 2026) */
+.clr-sec { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted, #8a8a96); margin: 14px 0 2px; }
+.clr-sec:empty { margin: 6px 0 0; border-top: 1px solid rgba(255,255,255,.08); }
+.clr-row { min-height: 44px; }
+.clr-n { color: var(--muted, #8a8a96); font-size: 13px; margin-left: 4px; }
+.clr-only span { font-size: 13px; color: #ccc; }
+.clr-keep { margin: 10px 0 12px; }

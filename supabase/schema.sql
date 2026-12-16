@@ -423,3 +423,57 @@ begin
   end loop;
   return -1;
 end $function$;
+
+
+-- (Dec 16 2026, owner: "Clear my data" in Room, granular) deletes the caller's own saved data, never another person's.
+-- kinds: any of want, maybe, no, liked, meh, disliked, unrated (the seen answers as verdictOf in gesture.js reads them).
+-- only_room: keep only the swipes nobody else in that room has swiped yet. Shared room things (categories, watched-together
+-- marks, tonight's pick, icon, deck) stay. Sign-in, profile name, rooms and settings stay.
+create or replace function public.clear_my_data(kinds text[] default '{}', only_room uuid default null,
+  clear_prefs boolean default false, clear_usher boolean default false, everything boolean default false)
+returns jsonb language plpgsql security definer set search_path to 'public'
+as $function$
+declare uid uuid := auth.uid(); ids text[]; n int := 0;
+begin
+  if uid is null then raise exception 'not signed in'; end if;
+  if only_room is not null and not exists (select 1 from room_members where room_id = only_room and user_id = uid) then
+    raise exception 'not in this room';
+  end if;
+  if everything then kinds := array['want','maybe','no','liked','meh','disliked','unrated']; only_room := null; clear_prefs := true; clear_usher := true; end if;
+  select coalesce(array_agg(s.title_id), '{}') into ids from swipes s
+   where s.user_id = uid
+     and (   (s.status = 'want' and 'want' = any(kinds))
+          or (s.status = 'maybe' and 'maybe' = any(kinds))
+          or (s.status = 'no' and 'no' = any(kinds))
+          or (s.status = 'watched' and s.liked is true and 'liked' = any(kinds))
+          or (s.status = 'watched' and s.liked is false and 'disliked' = any(kinds))
+          or (s.status = 'watched' and s.liked is null and s.unrated and 'unrated' = any(kinds))
+          or (s.status = 'watched' and s.liked is null and not s.unrated and 'meh' = any(kinds)))
+     and (only_room is null or not exists (
+          select 1 from swipes o join room_members m on m.user_id = o.user_id and m.room_id = only_room
+           where o.title_id = s.title_id and o.user_id <> uid));
+  delete from swipes where user_id = uid and title_id = any(ids);
+  get diagnostics n = row_count;
+  if everything then
+    delete from swipe_events where user_id = uid;
+    delete from match_queue where from_user = uid;
+  else
+    delete from swipe_events where user_id = uid and title_id = any(ids);
+    delete from match_queue where from_user = uid and title_id = any(ids);
+  end if;
+  -- the rooms' saved taste summary was built from these swipes: drop it so the app rebuilds it from what's left
+  if n > 0 then
+    update rooms set learned_summary = null, learned_at = null, learned_swipes = 0
+     where id in (select room_id from room_members where user_id = uid);
+  end if;
+  if clear_prefs then
+    delete from user_prefs where user_id = uid;
+    update profiles set note = null where id = uid;
+  end if;
+  if clear_usher then
+    delete from usher_steps where reader = uid; -- usher_sessions stays: it is the voice time limit, not history
+  end if;
+  return jsonb_build_object('swipes', n, 'ids', to_jsonb(ids));
+end $function$;
+revoke all on function public.clear_my_data(text[], uuid, boolean, boolean, boolean) from public, anon;
+grant execute on function public.clear_my_data(text[], uuid, boolean, boolean, boolean) to authenticated;
