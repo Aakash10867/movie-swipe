@@ -35,7 +35,17 @@ const S = {
 const HAPTIC = { tick: 5, select: 8, light: 12, confirm: [10, 60, 16], match: [14, 70, 26] };
 function buzz(kind) { try { if (navigator.vibrate && document.visibilityState === "visible") navigator.vibrate(HAPTIC[kind] ?? 8); } catch {} }
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-const TABS = ["swipe", "matches", "library", "room"];
+const TABS = ["swipe", "matches", "search", "library", "room"];
+// (Dec 16 2026, owner: search was "hidden so deep" in the Room tab) Search is its own tab now, as in Spotify, IMDb and
+// JustWatch. A phone still holding an older index.html gets the tab and its tab-bar button built here, and the old
+// "Add a title" card in the Room tab is taken out.
+(function ensureSearchTab() {
+  if (document.getElementById("tab-search")) return;
+  document.getElementById("search-q")?.closest(".card-box")?.remove();
+  const lib = document.getElementById("tab-library"); if (!lib) return;
+  lib.insertAdjacentHTML("beforebegin", `<div class="tab hidden" id="tab-search"><div class="search-bar"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg><input id="search-q" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Films, series or people" aria-label="Search films, series or people"><button id="search-clear" class="sb-x hidden" aria-label="Clear the search">✕</button></div><div id="search-results"></div></div>`);
+  document.querySelector('.bottom button[data-tab="library"]')?.insertAdjacentHTML("beforebegin", `<button data-tab="search"><span class="ic"><svg class="o" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.2"/><path d="M15.2 15.2l5 5"/></svg><svg class="f" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15.2 15.2l5 5"/></svg></span>Search</button>`);
+})();
 const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 // a tick that draws itself (Apple Pay, Google Pay) for something saved
 const TICK = `<svg class="tick-ok" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 12.5l4.6 4.6L19.2 7.4"/></svg>`;
@@ -2532,7 +2542,7 @@ function titleSheet(t, opt = {}) {
 }
 // one place for "Move to" (details panel and the long-press menu): save, then let the lists rearrange smoothly
 const MOVED = { want: "Want", maybe: "Maybe", liked: SEEN.liked.label, meh: SEEN.meh.label, disliked: SEEN.disliked.label, no: "Not for me", del: "back to the deck" };
-async function moveTitle(t, v) {
+async function moveTitle(t, v, opts = {}) {
   // (Dec 16 2026, owner: marking a film watched from Usher's Info panel didn't save) a film Usher found outside the app
   // isn't stored yet, and the save was refused; it's added first
   if (t.fresh || !S.titles.get(t.id) || S.titles.get(t.id).fresh) t = (await ensureTitle(t.id)) || t;
@@ -2542,48 +2552,147 @@ async function moveTitle(t, v) {
   else if (SEEN[v]) await saveSwipe(t, "watched", SEEN[v].liked);
   else await saveSwipe(t, v, null);
   flip($("library"), renderLibrary); flip($("tab-matches"), renderMatches);
-  buzz("select"); toast(v === "del" ? `${t.title} is back in the deck` : `Moved to ${MOVED[v]}`, 2200, true);
+  buzz("select"); toast(v === "del" ? `${t.title} is back in the deck` : `${opts.verb || "Moved to"} ${MOVED[v]}`, 2200, true);
+  if (!$("tab-search")?.classList.contains("hidden")) paintResults(); // the result rows show where it went
 }
 
-// ---------- search / add ----------
-$("btn-search").onclick = doSearch;
-$("search-q").onkeydown = (e) => { if (e.key === "Enter") doSearch(); };
-function bindResults() {
-  $("search-results").querySelectorAll("[data-add]").forEach((b) => b.onclick = async () => {
-    if (await busyBtn(b, () => fn({ action: "add", tmdb_id: b.dataset.add, media_type: S.media, room_id: S.room.id }), TICK + "Added")) { buzz("select"); loadDeck(); }
-  });
-  $("search-results").querySelectorAll("[data-seen]").forEach((b) => b.onclick = async () => {
-    let title; if (await busyBtn(b, async () => ({ title } = await fn({ action: "add", tmdb_id: b.dataset.seen, media_type: S.media })), TICK + "Seen")) askLiked(title);
-  });
+// ---------- Search tab ----------
+// (Dec 16 2026, owner: "I just wanted it to add to want") its own tab, as in Spotify, IMDb, Letterboxd and JustWatch.
+// Results come as you type. Each row has "♥ Want" (also puts the title in everyone else's deck, so it can become a match;
+// this replaced "+ Deck") and "Seen ▾" (the three seen answers, same words as everywhere). Tapping the poster or name opens
+// the details panel with every list. A title already in one of your lists says which, and the buttons show it.
+const SR = { q: "", seq: 0, timer: 0, results: null, people: [], person: null };
+const recentKey = () => `recent-search-${S.user?.id || ""}`;
+const recents = () => { try { return JSON.parse(store.get(recentKey()) || "[]"); } catch { return []; } };
+function rememberSearch(q) {
+  q = (q || "").trim(); if (q.length < 2) return;
+  store.set(recentKey(), JSON.stringify([q, ...recents().filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 8)));
 }
-const resultRows = (results) => results.map((r) => `<div class="sr"><img src="${poster(r.poster_path, "w92")}"><div class="n">${esc(r.title)} <span class="muted">${r.year}</span></div>
-      <div class="btns"><button class="btn btn-dark sm" data-add="${r.tmdb_id}">+ Deck</button><button class="btn btn-dark sm" data-seen="${r.tmdb_id}">Seen</button></div></div>`).join("");
-async function doSearch() {
-  const q = $("search-q").value.trim(); if (!q) return;
-  $("search-results").innerHTML = SK_ROWS(4);
+const srId = (r) => `${r.media_type || S.media}:${r.tmdb_id}`;
+const srRow = (id) => (SR.person?.results || SR.results || []).find((r) => srId(r) === id);
+// where a title already sits for you, in the same words as the Library and the details panel
+function srWhere(s) {
+  const v = verdictOf(s);
+  if (v) return seenLabel(v);
+  return s?.status === "maybe" ? "? Maybe" : s?.status === "no" ? "✕ Not for me" : "";
+}
+const resultRows = (results) => results.map((r) => {
+  const id = srId(r), s = S.swipes.get(id), want = s?.status === "want", seen = !!verdictOf(s), where = srWhere(s);
+  return `<div class="sr" data-open="${esc(id)}" role="button" tabindex="0"><img loading="lazy" src="${poster(r.poster_path, "w92")}" alt=""><div class="n">${esc(r.title)} <span class="muted">${esc(r.year || "")}</span>${where ? `<div class="sr-where">${esc(where)}</div>` : ""}</div>
+      <div class="btns"><button class="btn btn-dark sm sr-want${want ? " on" : ""}" data-want="${esc(id)}" aria-pressed="${want}">${want ? TICK + "Want" : "♥ Want"}</button><button class="btn btn-dark sm sr-seen${seen ? " on" : ""}" data-seen="${esc(id)}">Seen ▾</button></div></div>`;
+}).join("");
+// the title a result stands for: stored first if it's new to the app (and put in the room's deck when asked)
+async function srTitle(id, toDeck) {
+  if (!toDeck) { const t = await ensureTitle(id); if (t) return t; }
+  const [media, tmdb] = id.split(":");
+  const { title } = await fn({ action: "add", tmdb_id: tmdb, media_type: media, ...(toDeck && S.room ? { room_id: S.room.id } : {}) });
+  S.titles.set(title.id, { ...S.titles.get(title.id), ...title, fresh: false });
+  return S.titles.get(title.id);
+}
+function bindResults() {
+  const box = $("search-results");
+  box.querySelectorAll("[data-want]").forEach((b) => b.onclick = async (e) => {
+    e.stopPropagation(); rememberSearch(SR.q);
+    const id = b.dataset.want, on = S.swipes.get(id)?.status === "want";
+    b.disabled = true; b.classList.add("busy");
+    try { const t = await srTitle(id, !on); await moveTitle(t, on ? "del" : "want", { verb: "Saved to" }); }
+    catch (err) { toast("Couldn't do that. " + friendly(err), 3500); }
+    paintResults();
+  });
+  box.querySelectorAll("[data-seen]").forEach((b) => b.onclick = (e) => {
+    e.stopPropagation(); rememberSearch(SR.q);
+    const id = b.dataset.seen, r = srRow(id) || {}, v = verdictOf(S.swipes.get(id));
+    sheet(`<div class="sh-head"><img src="${poster(r.poster_path, "w185")}" alt=""><div><h3>${esc(r.title || "")} <span class="muted">${esc(r.year || "")}</span></h3><div class="muted">How did you find it?</div></div></div>
+      <div class="opts">${seenBtns()}</div>`, async (k) => {
+      if (!SEEN[k] || k === v) return;
+      try { const t = await srTitle(id, false); await moveTitle(t, k, { verb: "Saved as" }); }
+      catch (err) { toast("Couldn't do that. " + friendly(err), 3500); }
+      paintResults();
+    });
+    $("sheet-body").querySelector(`[data-l="${v}"]`)?.classList.add("on");
+  });
+  box.querySelectorAll("[data-open]").forEach((row) => {
+    const open = async () => {
+      if (row.classList.contains("opening")) return;
+      rememberSearch(SR.q); row.classList.add("opening");
+      try { titleSheet(await srTitle(row.dataset.open, false), { from: row }); }
+      catch (err) { toast("Couldn't open that. " + friendly(err), 3500); }
+      row.classList.remove("opening");
+    };
+    row.onclick = open;
+    row.onkeydown = (e) => { if (e.key === "Enter" && e.target === row) open(); };
+  });
+  box.querySelectorAll("[data-person]").forEach((b) => b.onclick = () => { rememberSearch(SR.q); personTitles(b.dataset.person, b.dataset.name); });
+}
+// before anything is typed: recent searches (Spotify, Netflix), or a line on what search finds
+function searchStart() {
+  const r = recents();
+  $("search-results").innerHTML = r.length
+    ? `<div class="sr-recent-h"><span class="muted small">Recent searches</span><button class="btn-link small" id="sr-clear-all">Clear</button></div>`
+      + r.map((q) => `<div class="sr-recent"><button class="sr-rq" data-q="${esc(q)}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>${esc(q)}</button><button class="sr-rx" data-x="${esc(q)}" aria-label="Remove ${esc(q)}">✕</button></div>`).join("")
+    : `<div class="none empty sm"><div class="em-ic">🔍</div><b>Find any ${S.media === "tv" ? "series" : "film"}</b><span>Search by title, or by an actor or director. Save it to Want, or say you've seen it.</span></div>`;
+  $("search-results").querySelectorAll("[data-q]").forEach((b) => b.onclick = () => { $("search-q").value = b.dataset.q; syncClear(); runSearch(b.dataset.q); });
+  $("search-results").querySelectorAll("[data-x]").forEach((b) => b.onclick = () => { store.set(recentKey(), JSON.stringify(recents().filter((x) => x !== b.dataset.x))); searchStart(); });
+  const all = $("sr-clear-all"); if (all) all.onclick = () => { store.set(recentKey(), null); searchStart(); };
+}
+function paintResults() {
+  const box = $("search-results"); if (!box) return;
+  if (SR.person) {
+    const { name, results } = SR.person;
+    box.innerHTML = `<div class="sr-ph"><button class="btn btn-ghost sm" id="sr-back" aria-label="Back to the results">←</button><b>${esc(name)}</b><span class="muted small">${S.media === "movie" ? "Films" : "Series"}, best known first</span></div>`
+      + (results.length ? resultRows(results) : `<div class="muted small">Nothing found.</div>`);
+    $("sr-back").onclick = () => { SR.person = null; paintResults(); };
+    return bindResults();
+  }
+  if (!SR.q) return searchStart();
+  if (!SR.results) return;
+  const q = SR.q, ppl = SR.people.length ? `<div class="muted small">People</div><div class="people-row">${SR.people.map((p) => `<button class="person-pill" data-person="${p.id}" data-name="${esc(p.name)}">${p.profile_path ? `<img src="${poster(p.profile_path, "w92")}" alt="">` : "<i></i>"}${esc(p.name)}</button>`).join("")}</div>` : "";
+  box.innerHTML = ppl + (SR.results.length ? (ppl ? `<div class="muted small">${S.media === "movie" ? "Films" : "Series"}</div>` : "") + resultRows(SR.results)
+    : !ppl ? `<div class="none empty sm"><div class="em-ic">🔍</div><b>Nothing found for “${esc(q)}”</b><span>Check the spelling, or try the original title or a person's name${S.media === "movie" ? ", or switch to Series at the top" : ", or switch to Films at the top"}.</span></div>` : "");
+  bindResults();
+}
+async function runSearch(q = $("search-q").value) {
+  q = q.trim(); clearTimeout(SR.timer);
+  const seq = ++SR.seq; SR.q = q; SR.person = null;
+  if (!q) { SR.results = null; SR.people = []; return searchStart(); }
+  const box = $("search-results");
+  if (SR.results && box.querySelector(".sr:not(.sk-row)")) box.classList.add("stale"); else box.innerHTML = SK_ROWS(5);
   try {
     const { results, people = [] } = await fn({ action: "search", query: q, media_type: S.media });
-    const ppl = people.length ? `<div class="muted small">People</div><div class="people-row">${people.map((p) => `<button class="person-pill" data-person="${p.id}" data-name="${esc(p.name)}">${p.profile_path ? `<img src="${poster(p.profile_path, "w92")}" alt="">` : "<i></i>"}${esc(p.name)}</button>`).join("")}</div>` : "";
-    $("search-results").innerHTML = ppl + (results.length ? (ppl ? `<div class="muted small">Titles</div>` : "") + resultRows(results) : !ppl ? `<div class="none empty sm"><div class="em-ic">🔍</div><b>Nothing found for “${esc(q)}”</b><span>Check the spelling, or try the original title or a person's name.</span></div>` : "");
-    bindResults();
-    $("search-results").querySelectorAll("[data-person]").forEach((b) => b.onclick = () => personTitles(b.dataset.person, b.dataset.name));
-  } catch (e) { searchFailed(e, doSearch); }
+    if (seq !== SR.seq) return; // a newer search is on its way
+    SR.results = results.map((r) => ({ ...r, media_type: r.media_type || S.media })); SR.people = people;
+    box.classList.remove("stale"); paintResults();
+  } catch (e) { if (seq === SR.seq) { box.classList.remove("stale"); searchFailed(e, () => runSearch(q)); } }
 }
 // a failed search says what happened in plain words and offers one tap to try again
 function searchFailed(e, again) {
   $("search-results").innerHTML = `<div class="sr-err"><span>${esc(friendly(e))}.</span><button class="btn btn-dark sm" id="sr-again">Try again</button></div>`;
   $("sr-again").onclick = again;
 }
-// a person's best-known films (or series, in Series mode), to add to the deck
+// a person's best-known films (or series, in Series mode)
 async function personTitles(id, name) {
-  $("search-results").innerHTML = `<div class="muted small">${esc(name)}'s ${S.media === "movie" ? "films" : "series"}</div>` + SK_ROWS(4);
+  $("search-results").innerHTML = `<div class="sr-ph"><b>${esc(name)}</b></div>` + SK_ROWS(4);
+  const seq = ++SR.seq;
   try {
     const { results } = await fn({ action: "person", person_id: id, media_type: S.media });
-    $("search-results").innerHTML = `<div class="row" style="align-items:center"><b style="flex:1">${esc(name)}</b><button class="btn btn-ghost sm" id="sr-back">← Back</button></div>`
-      + (results.length ? resultRows(results) : `<div class="muted small">Nothing found.</div>`);
-    $("sr-back").onclick = doSearch;
-    bindResults();
-  } catch (e) { searchFailed(e, () => personTitles(id, name)); }
+    if (seq !== SR.seq) return;
+    SR.person = { id, name, results: results.map((r) => ({ ...r, media_type: r.media_type || S.media })) };
+    paintResults();
+  } catch (e) { if (seq === SR.seq) searchFailed(e, () => personTitles(id, name)); }
+}
+const syncClear = () => $("search-clear").classList.toggle("hidden", !$("search-q").value);
+$("search-q").addEventListener("input", () => {
+  syncClear(); clearTimeout(SR.timer);
+  const q = $("search-q").value.trim();
+  if (!q) return runSearch("");
+  if (q.length >= 2) SR.timer = setTimeout(() => runSearch(q), 320);
+});
+$("search-q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); rememberSearch($("search-q").value); runSearch(); $("search-q").blur(); } });
+$("search-clear").onclick = () => { $("search-q").value = ""; syncClear(); runSearch(""); $("search-q").focus(); };
+// opening the tab: an empty box takes the keyboard at once; a search already there keeps its results, with fresh marks
+function openSearchTab() {
+  if (!$("search-q").value) { if (!SR.q) searchStart(); try { $("search-q").focus({ preventScroll: true }); } catch {} }
+  else paintResults();
 }
 
 // ---------- our year together: plain counts from what the room marked watched + everyone's ratings ----------
@@ -2633,6 +2742,7 @@ function showTab(name) {
   if (name === "swipe") requestAnimationFrame(() => moveChipPill(false));
   if (name === "matches") renderMatches();
   if (name === "library") renderLibrary();
+  if (name === "search") openSearchTab();
 }
 // tapping the tab you're already on takes that page back to the top (as Instagram, YouTube and the App Store do)
 document.querySelectorAll(".bottom button").forEach((b) => b.onclick = () => {
@@ -2781,6 +2891,7 @@ $("media-seg").querySelectorAll("button").forEach((b) => b.onclick = () => {
   buzz("select");
   startDeckSwitch(b.dataset.media === "tv" ? 1 : -1, b.dataset.media === "tv" ? "📺 Series" : "🎬 Films");
   S.media = b.dataset.media; S.refilling = false; loadDeck(); renderMatches(); renderLibrary();
+  if (SR.q) runSearch(SR.q); else if (!$("tab-search").classList.contains("hidden")) searchStart();
 });
 
 // initial: don't wait for the sign-in check (it can be a network round trip to refresh the token); the saved screen
@@ -3011,7 +3122,7 @@ function renderReviews() {
   let queued = false;
   const schedule = () => { if (!queued) { queued = true; setTimeout(() => { queued = false; sync(); }, 0); } };
   const obs = new MutationObserver(schedule);
-  for (const id of ["sheet", "match-pop", "usher", "login", "setup", "main", "tab-swipe", "tab-matches", "tab-library", "tab-room", "sim"])
+  for (const id of ["sheet", "match-pop", "usher", "login", "setup", "main", "tab-swipe", "tab-matches", "tab-search", "tab-library", "tab-room", "sim"])
     obs.observe($(id), { attributes: true, attributeFilter: ["class"] });
 })();
 
@@ -5769,7 +5880,7 @@ function blurUp(c, t) {
     top.classList.toggle("off", off);
   };
   S.showTop = () => set(false);
-  for (const id of ["tab-matches", "tab-library"]) {
+  for (const id of ["tab-matches", "tab-search", "tab-library"]) {
     const tab = $(id); let last = 0;
     tab.addEventListener("scroll", () => {
       const st = tab.scrollTop, d = st - last; last = st;
@@ -5784,7 +5895,7 @@ function blurUp(c, t) {
 (function rubberBand() {
   if (IOS) return;
   const band = (d) => 90 * (1 - 1 / (d * 0.5 / 90 + 1));
-  for (const id of ["tab-matches", "tab-library", "tab-room"]) {
+  for (const id of ["tab-matches", "tab-search", "tab-library", "tab-room"]) {
     const tab = $(id); let p = null;
     tab.addEventListener("touchstart", (e) => { p = e.touches.length === 1 ? { x0: e.touches[0].clientX, y0: e.touches[0].clientY, on: false } : null; }, { passive: true });
     tab.addEventListener("touchmove", (e) => {

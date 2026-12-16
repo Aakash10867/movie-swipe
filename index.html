@@ -117,6 +117,15 @@
       <div id="matches" class="grid"></div>
     </div>
 
+    <div class="tab hidden" id="tab-search">
+      <div class="search-bar">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>
+        <input id="search-q" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Films, series or people" aria-label="Search films, series or people">
+        <button id="search-clear" class="sb-x hidden" aria-label="Clear the search">✕</button>
+      </div>
+      <div id="search-results"></div>
+    </div>
+
     <div class="tab hidden" id="tab-library">
       <div class="chips" id="lib-chips">
         <button data-lib="want" class="on">Want</button>
@@ -137,12 +146,6 @@
         </div>
         <div class="code-row">Code <b id="room-code"></b> <button id="btn-invite" class="btn btn-red sm">Invite</button></div>
         <div id="members" class="members"></div>
-      </div>
-      <div class="card-box">
-        <h3>Add a title</h3>
-        <p class="muted small">Search any film or series — add it to the deck, or mark it watched so recommendations learn.</p>
-        <div class="row"><input id="search-q" class="input" placeholder="Search a title or a person…"><button id="btn-search" class="btn btn-dark sm">Search</button></div>
-        <div id="search-results"></div>
       </div>
       <div class="card-box">
         <h3>✨ What we've learned</h3>
@@ -205,6 +208,7 @@
     <nav class="bottom">
       <button data-tab="swipe" class="on"><span class="ic"><svg class="o" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><rect x="7.5" y="3.5" width="12" height="16" rx="2.5"/><path d="M4.5 7.5v10.5a2.5 2.5 0 0 0 2.5 2.5h8.5"/></svg><svg class="f" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><rect x="7.5" y="3.5" width="12" height="16" rx="2.5" fill="currentColor"/><path d="M4.5 7.5v10.5a2.5 2.5 0 0 0 2.5 2.5h8.5"/></svg></span>Swipe</button>
       <button data-tab="matches"><span class="ic"><svg class="o" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M12 20s-7.5-4.6-7.5-10.1A4.3 4.3 0 0 1 12 7.3a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z"/></svg><svg class="f" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M12 20s-7.5-4.6-7.5-10.1A4.3 4.3 0 0 1 12 7.3a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z" fill="currentColor"/></svg></span>Matches<i id="match-badge" class="badge hidden"></i></button>
+      <button data-tab="search"><span class="ic"><svg class="o" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.2"/><path d="M15.2 15.2l5 5"/></svg><svg class="f" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15.2 15.2l5 5"/></svg></span>Search</button>
       <button data-tab="library"><span class="ic"><svg class="o" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M6.5 3.5h11a1 1 0 0 1 1 1V20.5l-6.5-4.1-6.5 4.1V4.5a1 1 0 0 1 1-1z"/></svg><svg class="f" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M6.5 3.5h11a1 1 0 0 1 1 1V20.5l-6.5-4.1-6.5 4.1V4.5a1 1 0 0 1 1-1z" fill="currentColor"/></svg></span>Library</button>
       <button data-tab="room"><span class="ic"><svg class="o" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><circle cx="9" cy="8.5" r="3.3"/><path d="M3 19.5c.6-3.4 3-5.2 6-5.2s5.4 1.8 6 5.2z"/><circle cx="17" cy="9.3" r="2.5"/><path d="M17.2 14.3c2.3.1 3.8 1.5 4.3 3.8"/></svg><svg class="f" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><circle cx="9" cy="8.5" r="3.3" fill="currentColor"/><path d="M3 19.5c.6-3.4 3-5.2 6-5.2s5.4 1.8 6 5.2z" fill="currentColor"/><circle cx="17" cy="9.3" r="2.5" fill="currentColor"/><path d="M17.2 14.3c2.3.1 3.8 1.5 4.3 3.8"/></svg></span>Room</button>
     </nav>

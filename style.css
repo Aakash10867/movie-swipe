@@ -1025,3 +1025,31 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .lf-row::-webkit-scrollbar { display: none; }
 .lf-row .lf-c { flex: 0 0 29%; max-width: 130px; scroll-snap-align: start; }
 .lf-aka { font-size: 13.5px; color: #7ee2b8; }
+
+/* ---------- Search tab (Dec 16 2026): its own tab, results as you type, Want and Seen on each row ---------- */
+.search-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; margin: 2px -12px 6px; padding: 8px 12px 10px; background: var(--bg); }
+.search-bar svg { position: absolute; left: 26px; color: var(--muted); pointer-events: none; }
+.search-bar input { flex: 1; min-width: 0; background: var(--panel2); border: 1px solid #33333b; color: var(--text); border-radius: 999px; padding: 12px 44px 12px 44px; font-size: 16px; font-family: inherit; outline: none; transition: border-color .2s, background-color .2s; }
+.search-bar input:focus { border-color: #55555f; background: #2a2a32; }
+.search-bar input::-webkit-search-cancel-button, .search-bar input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+.search-bar .sb-x { position: absolute; right: 20px; width: 32px; height: 32px; border-radius: 50%; border: 0; background: rgba(255,255,255,.1); color: var(--text); font-size: 13px; display: grid; place-items: center; -webkit-tap-highlight-color: transparent; }
+#search-results { padding-bottom: 24px; transition: opacity .15s; }
+#search-results.stale { opacity: .55; }
+#search-results .sr { cursor: pointer; }
+#search-results .sr.opening { background-color: rgba(255,255,255,.05); }
+#search-results .sr .n { line-height: 1.3; }
+.sr-where { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.sr .btns .btn { white-space: nowrap; }
+.sr-want.on, .sr-seen.on { background: rgba(33,208,122,.14); color: #8ff0b4; display: inline-flex; align-items: center; gap: 5px; }
+.sr-want.busy { color: transparent; }
+.opts .btn.on { box-shadow: inset 0 0 0 1.5px var(--green); }
+.sr-recent-h { display: flex; align-items: center; justify-content: space-between; padding: 6px 0 4px; }
+.sr-recent-h button { background: none; border: 0; color: var(--muted); font-family: inherit; padding: 6px 0; }
+.sr-recent { display: flex; align-items: center; border-top: 1px solid #2a2a31; }
+.sr-rq { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; background: none; border: 0; color: var(--text); font: inherit; font-size: 15px; text-align: left; padding: 13px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; -webkit-tap-highlight-color: transparent; }
+.sr-rq svg { flex: none; color: var(--muted); }
+.sr-rx { flex: none; width: 40px; height: 40px; background: none; border: 0; color: var(--muted); font-size: 13px; -webkit-tap-highlight-color: transparent; }
+.sr-rq:active, .sr-rx:active { opacity: .6; }
+.sr-ph { display: flex; align-items: center; gap: 10px; padding: 4px 0 8px; }
+.sr-ph .btn { width: auto; margin: 0; padding: 6px 10px; font-size: 18px; color: var(--text); }
+.sr-ph .muted { margin-left: auto; }
