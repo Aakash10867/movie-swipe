@@ -169,6 +169,13 @@ create table public.room_watched (
 alter table public.room_watched enable row level security;
 create policy "members see watched" on public.room_watched for select using (public.is_member(room_id));
 create policy "members mark watched" on public.room_watched for insert with check (public.is_member(room_id) and marked_by = auth.uid());
+-- (Dec 16 2026) a film one person marked seen outside the swipe cards asks the others "watched it together?";
+-- together stays false until someone says yes, so "our year together" only counts films watched as a room
+alter table public.room_watched add column together boolean not null default true;
+create policy "members confirm watched" on public.room_watched for update using (public.is_member(room_id)) with check (public.is_member(room_id));
+revoke update on public.room_watched from anon, authenticated;
+grant update (together) on public.room_watched to authenticated;
+create policy "marker unmarks watched" on public.room_watched for delete using (marked_by = auth.uid());
 
 -- swipe ladder: how many times the same answer was given, and when the title comes back
 alter table public.swipes add column rounds int not null default 1, add column resurface_at timestamptz;

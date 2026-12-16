@@ -1733,7 +1733,7 @@ function simDecide(t, status, liked = null) {
   SIM.hist.push(u); SIM.i++;
   if (!(prev && (status === "no" || same))) {
     u.saved = true;
-    u.saving = (SIM.ready || Promise.resolve()).then(() => saveSwipe(t, status, status === "watched" ? liked : null));
+    u.saving = (SIM.ready || Promise.resolve()).then(() => saveSwipe(t, status, status === "watched" ? liked : null, { swipe: true }));
     // answered now, so the main deck won't deal it again
     if (S.deck.some((x) => x.id === t.id)) { S.deck = S.deck.filter((x) => x.id !== t.id); saveSnap(); }
     S.session.swipes++; if (S.session.swipes % 20 === 0) maybeLearn();
@@ -2024,6 +2024,7 @@ async function undoSwipe() {
 async function revertSwipe(u) {
   const id = u.t.id;
   await u.saving?.catch(() => {}); // let the swipe land first, so the undo can't be overtaken by it
+  if (S.swipes.get(id)?.status === "watched" && u.prev?.status !== "watched") unaskTogether(id);
   const box = outbox(); delete box[id]; saveOutbox(box);
   if (u.prev) {
     S.swipes.set(id, u.prev); if (u.local) S.localSwipes.set(id, u.local); else S.localSwipes.delete(id);
@@ -2075,7 +2076,7 @@ async function decide(t, status, liked = null) {
   if (S.session.swipes % 20 === 0) maybeLearn();
   if (S.deck.length < REFILL_AT) refill();
   if (t.season && status === "no") { const g = JSON.parse(store.get("seasonGone") || "{}"); g[t.seasonKey] = 1; store.set("seasonGone", JSON.stringify(g)); u.seasonKey = t.seasonKey; return; }
-  u.saving = saveSwipe(t, status, status === "watched" ? liked : null); // the verdict comes with the swipe: no follow-up question
+  u.saving = saveSwipe(t, status, status === "watched" ? liked : null, { swipe: true }); // the verdict comes with the swipe: no follow-up question
 }
 
 // how long until a swiped title may come back, by answer and how many times it's been given ([min, max] days; null = never).
@@ -2112,13 +2113,21 @@ async function saveSwipe(t, status, liked, opts = {}) {
   const error = await sendSwipe({ ...row, titles: t });
   if (error) toast(navigator.onLine === false ? "Offline: your swipe is saved and will be sent later" : "Your swipe isn't saved yet, and the app will keep trying");
   tasteCache.clear();
+  const firstSeen = status === "watched" && !opts.review && !opts.restore && prev?.status !== "watched";
+  // "We watched it" on a film someone had marked seen on their own: now it counts as watched together
+  if (opts.together && status === "watched" && S.room) sb.from("room_watched").update({ together: true }).eq("room_id", S.room.id).eq("title_id", t.id).then(() => {});
   // marking a match as watched = "we watched it": no pop-up, everyone else gets asked (politely) to review
-  if (status === "watched" && !opts.review && (opts.together || MATCHED.has(before)) && prev?.status !== "watched") {
+  if (firstSeen && (opts.together || MATCHED.has(before))) {
     await sb.from("room_watched").upsert({ room_id: S.room.id, title_id: t.id, marked_by: S.user.id }, { onConflict: "room_id,title_id", ignoreDuplicates: true });
     notify("rate", "🍿 Watched it?", `${nameOf(S.user.id)} marked ${t.title} as watched. Did you watch it together?`, `./?room=${S.room.id}&tab=matches&review=${encodeURIComponent(t.id)}`);
   } else if (status === "watched" && MATCHED.has(before)) { /* a rating on a film we watched: no alert */ }
-  // a liked "seen it" can make a match; meh / not for me can't on their own
-  else if (status === "want" || status === "maybe" || (status === "watched" && liked === true)) checkPop(t);
+  else {
+    // (Dec 16 2026, owner) seen it, marked anywhere but the swipe cards (Search, Library, details, Usher, Lost & Found):
+    // the others are asked on Matches whether they watched it together. Once per film per room, no push.
+    if (firstSeen && !opts.swipe) askTogether(t);
+    // a liked "seen it" can make a match; meh / not for me can't on their own
+    if (status === "want" || status === "maybe" || (status === "watched" && liked === true)) checkPop(t);
+  }
   updateBadge();
   if (status === "watched" && !unrated) revealRatings(t);
 }
@@ -2188,6 +2197,18 @@ function revealRatings(t) {
   const all = S.members.map((m) => ({ id: m.id, s: swipeOf(m.id, t.id) }));
   if (S.members.length < 2 || !all.every((x) => SEEN[verdictOf(x.s)])) return;
   toast(all.map((x) => `${x.id === S.user.id ? "You" : nameOf(x.id)} ${SEEN[verdictOf(x.s)].icon}`).join(" · ") + ` — ${t.title}`);
+}
+// the others' "Did you watch it together?" on Matches, for a film one person marked seen. together: false until
+// someone says "Yes, together", so "our year together" only counts films watched as a room.
+function askTogether(t) {
+  if (!S.room || S.members.length < 2) return;
+  sb.from("room_watched").upsert({ room_id: S.room.id, title_id: t.id, marked_by: S.user.id, together: false }, { onConflict: "room_id,title_id", ignoreDuplicates: true })
+    .then(({ error }) => error && console.warn("ask together", error.message));
+}
+// an undone "seen it" takes its question back from the others (only a row this person made)
+function unaskTogether(id) {
+  if (!S.room) return;
+  sb.from("room_watched").delete().eq("room_id", S.room.id).eq("title_id", id).eq("marked_by", S.user.id).then(({ error }) => error && console.warn("unask together", error.message));
 }
 const seenBtns = (cls = "btn btn-dark", attr = "data-l") => G.SEEN_KEYS.map((k) => `<button class="${cls}" ${attr}="${k}">${seenLabel(k)}</button>`).join("");
 function askLiked(t) {
@@ -2370,6 +2391,7 @@ async function onRemoteSwipe(p) {
   tasteCache.clear();
   // someone marked a match as watched (or rated it): a review, not a new match — no pop-up
   if (t && s.status === "watched" && MATCHED.has(before)) { if (verdictOf(s) !== "unrated") revealRatings(t); else setTimeout(pendingRatings, 1500); if (!$("tab-matches").classList.contains("hidden")) renderMatches(); return updateBadge(); }
+  if (t && s.status === "watched") { clearTimeout(onRemoteSwipe.rv); onRemoteSwipe.rv = setTimeout(pendingRatings, 1500); }
   if (t) checkPop(t, true);
   updateBadge();
 }
@@ -2791,7 +2813,7 @@ function openSearchTab() {
 $("btn-recap").onclick = async () => {
   openSheet(`<div class="muted small">Adding it up…</div>`);
   const year = new Date().getFullYear(), from = `${year}-01-01`;
-  const { data } = await sb.from("room_watched").select(`title_id, watched_at, titles(${TCOLS})`).eq("room_id", S.room.id).gte("watched_at", from);
+  const { data } = await sb.from("room_watched").select(`title_id, watched_at, titles(${TCOLS})`).eq("room_id", S.room.id).eq("together", true).gte("watched_at", from);
   const ts = (data || []).map((r) => r.titles).filter(Boolean);
   for (const t of ts) S.titles.set(t.id, { ...S.titles.get(t.id), ...t });
   if (!ts.length) return openSheet(`<h3>📊 ${year} together</h3><div class="muted">Nothing marked watched together yet this year. Use “🍿 Pick for tonight” → “We watched it”, and it'll show up here.</div>`);
@@ -3176,7 +3198,7 @@ function renderReviews() {
     else st[t.id] = { done: 1 };
     store.set("rev-" + S.user.id, JSON.stringify(st));
     S.reviews = S.reviews.filter((x) => x.title_id !== t.id);
-    if (v === "yes") { await saveSwipe(t, "watched", null, { review: true, unrated: true }); S.reviews.unshift(r); st[t.id] = {}; store.set("rev-" + S.user.id, JSON.stringify(st)); }
+    if (v === "yes") { sb.from("room_watched").update({ together: true }).eq("room_id", S.room.id).eq("title_id", t.id).then(({ error }) => error && console.warn("together", error.message)); await saveSwipe(t, "watched", null, { review: true, unrated: true }); S.reviews.unshift(r); st[t.id] = {}; store.set("rev-" + S.user.id, JSON.stringify(st)); }
     if (SEEN[v]) await saveSwipe(t, "watched", SEEN[v].liked);
     renderMatches();
   });
@@ -4918,7 +4940,8 @@ async function libMark(id, kind, via = "tap", { quiet = false } = {}) {
   flip($("library"), renderLibrary);
   buzz("select");
   if (!quiet) toastUndo(`${t.title} → ${label}`, async () => {
-    if (prev) await saveSwipe(t, prev.status, prev.liked, { unrated: prev.unrated });
+    if (S.swipes.get(t.id)?.status === "watched" && prev?.status !== "watched") unaskTogether(t.id);
+    if (prev) await saveSwipe(t, prev.status, prev.liked, { unrated: prev.unrated, restore: true });
     else { S.swipes.delete(t.id); await sb.from("swipes").delete().eq("user_id", S.user.id).eq("title_id", t.id); }
     if (prevMark) U.libMarks.set(t.id, prevMark); else U.libMarks.delete(t.id);
     showLibMark(t.id); flip($("library"), renderLibrary);
