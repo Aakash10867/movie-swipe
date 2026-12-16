@@ -271,7 +271,7 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
       const lookFor = String(b.look_for ?? "").slice(0, 400);
       const answered = list(b.answered, 12);
       const taste = b.taste ?? {};
-      const tasteLines = [taste.loved?.length ? `Loved: ${list(taste.loved, 12).join(", ")}` : "", taste.disliked?.length ? `Didn't like or ruled out: ${list(taste.disliked, 8).join(", ")}` : ""].filter(Boolean);
+      const tasteLines = [taste.loved?.length ? `Loved: ${list(taste.loved, 12).join(", ")}` : "", taste.meh?.length ? `Seen, meh (just OK, neither more nor less of these): ${list(taste.meh, 8).join(", ")}` : "", taste.disliked?.length ? `Didn't like or ruled out: ${list(taste.disliked, 8).join(", ")}` : ""].filter(Boolean);
       const qp = `${b.group ? "A small group in India is" : "A person in India is"} choosing ${kind} to watch, and you help them narrow down by asking questions, like a friend who has seen everything.
 What they asked for (their own words; the CORE ASK is what they came for and every question must stay within it):
 ${notes.map((x) => "- " + x).join("\n") || "- (nothing particular)"}
@@ -378,6 +378,7 @@ ${list(b.people, 4).length ? `\nWho is watching and their standing preferences (
 Their taste from the app (a soft hint only; what they said above wins):
 - loved: ${list(t.loved, 15).join("; ") || "(none yet)"}
 - want to watch: ${list(t.wants, 15).join("; ") || "(none yet)"}
+- seen, meh (just OK; don't lean towards these, don't avoid their kind either): ${list(t.meh, 10).join("; ") || "(none yet)"}
 - disliked: ${list(t.disliked, 10).join("; ") || "(none yet)"}
 ${shortlist.length ? `\nOn their screen right now: ${shortlist.join("; ")}. Keep each one that still fits what they now want (list it in "keep"); replace the ones that don't.` : ""}
 Do NOT suggest any of these (watched, rejected or already shown): ${avoid.join("; ") || "(none)"}

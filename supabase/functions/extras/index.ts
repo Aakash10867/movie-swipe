@@ -12,6 +12,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
 import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
+import { seenLine } from "../_shared/seen.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -240,7 +241,7 @@ Deno.serve(async (req) => {
       const uids = (mem ?? []).map((m: any) => m.user_id);
       const [{ data: titles }, { data: swipes }, { data: profs }, { data: room }] = await Promise.all([
         admin.from("titles").select("id,title,year,media_type,genres,rating,runtime,overview").in("id", ids),
-        admin.from("swipes").select("user_id,title_id,status,liked").in("user_id", uids).in("title_id", ids),
+        admin.from("swipes").select("user_id,title_id,status,liked,unrated").in("user_id", uids).in("title_id", ids),
         admin.from("profiles").select("id,name,note").in("id", uids),
         admin.from("rooms").select("taste_notes, learned_summary").eq("id", roomId).single(),
       ]);
@@ -248,7 +249,7 @@ Deno.serve(async (req) => {
       const key = (id: string) => (id.startsWith("tv:") ? "t" : "m") + id.split(":")[1];
       const criteria: Record<string, string> = {};
       for (const t of titles ?? []) {
-        const votes = (swipes ?? []).filter((s: any) => s.title_id === t.id).map((s: any) => `${first(s.user_id)} ${s.status === "watched" ? (s.liked ? "watched and liked" : "watched") : s.status}`).join(", ");
+        const votes = (swipes ?? []).filter((s: any) => s.title_id === t.id).map((s: any) => `${first(s.user_id)} ${s.status === "watched" ? seenLine(s) : s.status}`).join(", ");
         criteria[key(t.id)] = `${t.title} (${t.year ?? ""}; ${(t.genres ?? []).slice(0, 3).join("/")}; rated ${t.rating ?? "?"}/10${t.runtime ? `; ${t.runtime} min` : ""}). Votes: ${votes || "none"}. ${String(t.overview ?? "").slice(0, 160)}`;
       }
       const input = [

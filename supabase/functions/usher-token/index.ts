@@ -80,7 +80,7 @@ async function roomData(roomId: string, meId: string) {
   const [{ data: profs }, { data: prefRows }, { data: swipes }, { data: deck }] = await Promise.all([
     admin.from("profiles").select("id, name, note").in("id", ids),
     admin.from("user_prefs").select("user_id, key, answer").in("user_id", ids).not("answer", "is", null),
-    admin.from("swipes").select("user_id, title_id, status, liked, updated_at").in("user_id", ids).order("updated_at", { ascending: false }).limit(600),
+    admin.from("swipes").select("user_id, title_id, status, liked, unrated, updated_at").in("user_id", ids).order("updated_at", { ascending: false }).limit(600),
     admin.from("room_deck").select("title_id, added_at").eq("room_id", roomId).order("added_at", { ascending: false }).limit(200),
   ]);
   const prefs: Record<string, Record<string, any>> = {};

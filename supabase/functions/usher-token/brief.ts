@@ -1,5 +1,6 @@
 // What Usher knows and may do (Movie Swipe). Built fresh for each conversation from the room's data.
 import { accentAnchor, type Style } from "./voice.ts";
+import { SEEN, seenLine } from "../_shared/seen.ts";
 
 export type Brief = { instruction: string; lang: "en" | "hi"; headline: string };
 
@@ -25,7 +26,7 @@ export function buildBrief(ctx: {
   mode: "solo" | "night" | "find"; lang: "en" | "hi"; hinglish: boolean; style: Style; me: string;
   members: { id: string; name: string; prefs: Record<string, any>; note: string | null }[];
   room: { name: string; taste_notes: string | null; learned_summary: string | null };
-  titles: Map<string, any>; swipes: { user_id: string; title_id: string; status: string; liked: boolean | null }[];
+  titles: Map<string, any>; swipes: { user_id: string; title_id: string; status: string; liked: boolean | null; unrated?: boolean | null }[];
   deck: string[]; matches: string[];
 }): Brief {
   const meName = ctx.members.find((m) => m.id === ctx.me)?.name ?? "the user";
@@ -34,7 +35,7 @@ export function buildBrief(ctx: {
     const t = ctx.titles.get(id); if (!t) return "";
     const where = t.providers?.stream?.length ? ` · stream: ${t.providers.stream.slice(0, 3).join(", ")}` : t.providers?.rent?.length ? ` · rent: ${t.providers.rent.slice(0, 2).join(", ")}` : "";
     const votes = ctx.swipes.filter((s) => s.title_id === id)
-      .map((s) => `${first(ctx.members.find((m) => m.id === s.user_id)?.name ?? "?")}: ${s.status === "watched" ? (s.liked === false ? "watched, disliked" : s.liked ? "watched, liked" : "watched") : STATUS[s.status]}`);
+      .map((s) => `${first(ctx.members.find((m) => m.id === s.user_id)?.name ?? "?")}: ${s.status === "watched" ? seenLine(s) : STATUS[s.status]}`);
     return `[${shortId(id)}] ${t.title} (${t.year ?? "?"}, ${t.media_type === "tv" ? "series" : "film"}; ${(t.genres ?? []).slice(0, 3).join("/")}; ★${t.rating ?? "?"}${t.runtime && t.media_type === "movie" ? `; ${t.runtime} min` : ""}${where})${votes.length ? " — " + votes.join(", ") : ""}`;
   };
   if (ctx.mode === "find") return buildFindBrief(ctx, meName, line);
@@ -74,7 +75,7 @@ export function buildBrief(ctx: {
     "",
     "WHAT YOU CAN DO (functions). Ids are in square brackets, like [m550] or [t1399]: pass them to functions, never say them aloud.",
     "- FREELY, without asking: update_brief, answer, recommend. show_titles when they name specific titles or you talk about titles from the lists below (pass names for titles not in the lists). more_like_this when they want titles similar to one.",
-    "- THEIR LIBRARY, at any point (while the wall fills, during the questions, at the picks): when they say they've seen a title (and whether they liked it), want it, maybe, or it's not for them, call add_to_list right away with its id (several ids at once for \"add them all\"), then say it's done in a few words and carry on. It saves at once and they can undo on screen. Say it's saved only if the function says ok; if it says some weren't saved, say so plainly. They can also tap a poster to mark it themselves; the app tells you, and you needn't answer that.",
+    "- THEIR LIBRARY, at any point (while the wall fills, during the questions, at the picks): when they say they've seen a title (and whether they liked it, thought it was just OK, or didn't like it), want it, maybe, or it's not for them, call add_to_list right away with its id (several ids at once for \"add them all\"), then say it's done in a few words and carry on. It saves at once and they can undo on screen. Say it's saved only if the function says ok; if it says some weren't saved, say so plainly. They can also tap a poster to mark it themselves; the app tells you, and you needn't answer that.",
     night ? "" : "- LOST & FOUND: if they describe a film or series they have ALREADY SEEN and want its name (\"what's that film where…\", \"I watched a show about… what was it called?\"), that's a different thing from choosing: call open_lost_found with everything they remembered, in their words, and say one short line (\"Let's find it\"). The app switches to Lost & Found.",
     "- To take titles out of a list, move them to another list, or put them back to swipe (they come back in the swipe deck), call move_in_library. When they name titles that aren't on screen, or ask what's in a list (\"take the horror ones out of my Maybe\"), call find_in_library first and use the ids it returns. If a name could be more than one title, ask which. Only their own library changes.",
     "- CHANGE only when they clearly asked for it in their own words, or after you offered and they said yes: create_category" + (night ? ", set_tonight" : "") + ". These need user_said: the exact words they used to ask or agree. Never change anything on your own initiative; offer instead.",
@@ -92,7 +93,7 @@ export function buildBrief(ctx: {
     `${first(meName).toUpperCase()}'S WANT AND MAYBE LISTS`,
     listOf((s) => s.status === "want" || s.status === "maybe", 15),
     "",
-    `ALREADY WATCHED BY ${first(meName).toUpperCase()} (do not suggest; use for taste)`,
+    `ALREADY WATCHED BY ${first(meName).toUpperCase()} (do not suggest; use for taste: "${SEEN.liked.label}" = more like it, "${SEEN.meh.label}" = it was just OK, neither more nor less, "${SEEN.disliked.label}" = less like it)`,
     listOf((s) => s.status === "watched", 20),
     "",
     accentAnchor(ctx.style, true),
@@ -120,7 +121,7 @@ function buildFindBrief(ctx: Parameters<typeof buildBrief>[0], meName: string, l
     "- If they say the title itself, or roughly (\"find a film called Project Hail Mary\", even misheard or misspelled), pass it to remember as they said it: the app looks the title up directly.",
     "- When the app shows a guess it asks you to say one short line about it, with any other name it's known by (a film is often remembered by its dubbed name, like a Hindi dub). If they then clearly say it's the one, call verdict it=true. If they name a title that is one of the guess's other names, or say it's the dubbed version, that IS the one: verdict it=true. Call verdict it=false only when they clearly say no, with what was off in note, in their words. If you're not sure what they meant, ask in a few words; never guess a no.",
     "- Never invent a title, a plot or a fact the app didn't send. Never say ids.",
-    "- THEIR LIBRARY, at any point, the same as in Just Me: if they say they've seen a title and liked it, didn't like it, want it or want to rewatch it, call add_to_list with its id (watched_liked, watched_disliked, want, maybe, not_interested). To take titles out of a list, move them to another list, or put them back to swipe (they come back in the swipe deck), call move_in_library; for titles that aren't on screen, or to say what's in a list, call find_in_library first and use the ids it returns. If a name could be more than one title, ask which. Only their own library changes. Say it's done only if the function says ok.",
+    "- THEIR LIBRARY, at any point, the same as in Just Me: if they say they've seen a title and liked it, thought it was just OK, didn't like it, want it or want to rewatch it, call add_to_list with its id (watched_liked, watched_meh, watched_disliked, want, maybe, not_interested). To take titles out of a list, move them to another list, or put them back to swipe (they come back in the swipe deck), call move_in_library; for titles that aren't on screen, or to say what's in a list, call find_in_library first and use the ids it returns. If a name could be more than one title, ask which. Only their own library changes. Say it's done only if the function says ok.",
     "- If a function returns an error, say so briefly and carry on.",
     mine ? `\nTITLES ${first(meName).toUpperCase()} HAS MARKED AS WATCHED (a weak hint, for context only)\n${mine}` : "",
     "",
@@ -130,24 +131,25 @@ function buildFindBrief(ctx: Parameters<typeof buildBrief>[0], meName: string, l
 }
 
 /** The functions Usher may call. Show-type ones never change data; change-type ones need the user's own words (checked by the app). */
+const SEEN_LISTS = ["liked", "meh", "disliked"].map((k) => `"${SEEN[k].label}"`).join(", ");
 export function toolsFor(mode: "solo" | "night" | "find") {
   const said = { type: "STRING", description: "The exact words the person used to ask for this or to agree to your offer." };
-  const addToList = { name: "add_to_list", description: "Save titles to the person's own library (Want, Maybe, Seen and liked, Seen and didn't like, Not for me) when they say so. Saves at once; they can undo on screen.",
+  const addToList = { name: "add_to_list", description: `Save titles to the person's own library (Want, Maybe, ${SEEN_LISTS}, Not for me) when they say so. Saves at once; they can undo on screen. When you name a list aloud, use its exact name.`,
     parameters: { type: "OBJECT", properties: {
       ids: { type: "ARRAY", items: { type: "STRING" }, description: "Ids like m550 or t1399 (one or several)" },
       names: { type: "ARRAY", items: { type: "STRING" }, description: "Only for titles with no id you know: their names" },
-      list: { type: "STRING", enum: ["want", "maybe", "watched_liked", "watched_disliked", "not_interested"] },
+      list: { type: "STRING", enum: ["want", "maybe", "watched_liked", "watched_meh", "watched_disliked", "not_interested"], description: `watched_liked = "${SEEN.liked.label}", watched_meh = "${SEEN.meh.label}" (seen it, it was just OK), watched_disliked = "${SEEN.disliked.label}"` },
       user_said: { type: "STRING", description: "Their words, if any" } }, required: ["list"] } };
   const findInLibrary = { name: "find_in_library", description: "Look in the person's own library: where named titles are, or what's in one list (with year, genres and list for each). Use before moving titles you can't see on screen, and when they ask what's in a list.",
       parameters: { type: "OBJECT", properties: {
         names: { type: "ARRAY", items: { type: "STRING" }, description: "Titles to look for, by name" },
-        list: { type: "STRING", enum: ["any", "want", "maybe", "watched", "watched_liked", "watched_disliked", "not_interested"] },
+        list: { type: "STRING", enum: ["any", "want", "maybe", "watched", "watched_liked", "watched_meh", "watched_disliked", "not_interested"] },
         type: { type: "STRING", enum: ["film", "series"] } } } };
   const moveInLibrary = { name: "move_in_library", description: "Move titles in the person's own library to another list, or take them out of it altogether (back_to_swipe: they come back in the swipe deck). Saves at once with one Undo on screen. More than 5 at once: the app asks you to read them back and get a yes first.",
       parameters: { type: "OBJECT", properties: {
         ids: { type: "ARRAY", items: { type: "STRING" }, description: "Ids like m550 or t1399, from the screen or from find_in_library" },
         names: { type: "ARRAY", items: { type: "STRING" }, description: "Titles by name when you have no id" },
-        to: { type: "STRING", enum: ["want", "maybe", "watched_liked", "watched_disliked", "not_interested", "back_to_swipe"] },
+        to: { type: "STRING", enum: ["want", "maybe", "watched_liked", "watched_meh", "watched_disliked", "not_interested", "back_to_swipe"] },
         confirmed: { type: "BOOLEAN", description: "Only after they said yes to moving more than 5" },
         user_said: { type: "STRING", description: "Their words" } }, required: ["to"] } };
   if (mode === "find") return [{ functionDeclarations: [

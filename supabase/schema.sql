@@ -59,7 +59,8 @@ create table public.swipes (
   user_id uuid references auth.users on delete cascade default auth.uid(),
   title_id text references public.titles on delete cascade,
   status text not null check (status in ('want','maybe','no','watched')),
-  liked boolean,
+  liked boolean,          -- watched only: true = "Seen, liked it", null = "Seen, meh", false = "Seen, didn't like it"
+  unrated boolean not null default false, -- watched, not rated yet ("We watched it" before rating); not meh
   updated_at timestamptz default now(),
   primary key (user_id, title_id)
 );
@@ -239,6 +240,7 @@ create extension if not exists vector with schema extensions;
 alter table public.titles add column embedding extensions.vector(768);
 create index titles_embedding_hnsw on public.titles using hnsw (embedding extensions.vector_cosine_ops);
 -- similar_titles(tid, n) and taste_scores(ids): cosine distance with pgvector
+-- taste_scores (Dec 16 2026): pulls towards Want, Maybe and "Seen, liked it"; away from Not for me and "Seen, didn't like it"; "Seen, meh" is neutral
 
 -- Usher (voice): usher_sessions + usher_begin/usher_end/usher_ping/usher_cancel (limits copied from Nishpaksh's live_talk);
 -- Movie Night: room_tonight (tonight's pick; realtime). See migrations usher_sessions and room_tonight.

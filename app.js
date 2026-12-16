@@ -7,6 +7,8 @@ const { createClient } = window.supabase;
 // Mv = the app's one set of moves: named springs, sheet drag maths, height changes (see moves.js)
 const [Mix, Topics, G, RI, Mv] = await Promise.all(["./mix.js", "./topics.js", "./gesture.js", "./roomicon.js", "./moves.js"].map((f) => import(f + "?v=" + Date.now())));
 
+// the three seen-it answers: one set of words everywhere (gesture.js SEEN); seenLabel("meh") = "😐 Seen, meh"
+const { SEEN, seenLabel, verdictOf } = G;
 const SUPABASE_URL = "https://ahqnlsefgledacliljxa.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFocW5sc2VmZ2xlZGFjbGlsanhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwNzY0MTYsImV4cCI6MjExMjY1MjQxNn0.EmxVbK_VHBy_PK-_KAIBdwOSchAlSGobbYfCQdOI7f0";
 const IMG = "https://image.tmdb.org/t/p/";
@@ -1022,7 +1024,8 @@ function paceBack(deck) {
 }
 // "no"/👎 teach strongly, ♥/? only nudge; everything fades over ~2 months
 // a left swipe means "not tonight", not "never": it only leans away a little
-const W = { want: 0.5, maybe: 0.25, liked: 0.6, seen: 0.2, disliked: -1, no: -0.3 };
+// (Dec 16 2026, owner) "Seen, meh" = it was OK: neutral, neither towards nor away (so is "Seen, not rated yet")
+const W = { want: 0.5, maybe: 0.25, liked: 0.6, meh: 0, unrated: 0, disliked: -1, no: -0.3 };
 const daysAgo = (ts) => (Date.now() - new Date(ts).getTime()) / 864e5;
 function swipesOf(uid) {
   return uid === S.user.id ? [...S.swipes.values()] : [...S.others.values()].flat().filter((o) => o.user_id === uid);
@@ -1044,7 +1047,8 @@ function tasteOf(uid) {
   const acc = {}, n = {};
   for (const s of swipesOf(uid)) {
     const t = S.titles.get(s.title_id); if (!t) continue;
-    const w = s.status === "watched" ? (s.liked === false ? W.disliked : s.liked ? W.liked : W.seen) : W[s.status];
+    const w = s.status === "watched" ? W[verdictOf(s)] : W[s.status];
+    if (!w) continue;
     const d = Math.exp(-daysAgo(s.updated_at) / 60);
     for (const g of t.genres || []) { acc[g] = (acc[g] || 0) + w * d; n[g] = (n[g] || 0) + d; }
     for (const p of peopleOf(t)) { acc[p] = (acc[p] || 0) + w * d; n[p] = (n[p] || 0) + d; }
@@ -1386,7 +1390,7 @@ function cardHTML(t) {
     : t.source === "throwback" ? ["", "🎞️ Throwback"] : t.wildcard || t.source === "explore" || t.source === "different" ? ["", "🃏 Wildcard"]
     : catMode() && moodKinds(S.mood).length > 1 && moodHits(t, S.mood).length ? ["", moodHits(t, S.mood).map(moodName).join(" · ")] : null;
   return `<div class="shade"></div>
-    <div class="stamp want">WANT</div><div class="stamp no">NOPE</div><div class="stamp seen"><small>SEEN</small><span>MEH</span></div><div class="stamp maybe">MAYBE</div>
+    <div class="stamp want">WANT</div><div class="stamp no">NOPE</div><div class="stamp seen"><small>SEEN</small><span>${esc(G.seenWord("meh").toUpperCase())}</span></div><div class="stamp maybe">MAYBE</div>
     <div class="info">
       ${tag ? `<div class="kind ${tag[0]}">${tag[1]}</div>` : ""}
       <div class="t">${esc(t.title)}</div>
@@ -1455,9 +1459,9 @@ async function personSheet(d) {
   try {
     const { results = [] } = await fn({ action: "person", person_id: d.person, media_type: media });
     if (!grid.isConnected) return;
-    const said = { want: "♥ Want", maybe: "? Maybe", no: "✕ Not tonight", watched: "👁 Seen" };
+    const said = { want: "♥ Want", maybe: "? Maybe", no: "✕ Not tonight" };
     grid.innerHTML = results.length ? results.map((r) => { const id = `${media}:${r.tmdb_id}`, me = S.swipes.get(id);
-      return tile({ id, title: r.title, poster_path: r.poster_path }, me ? said[me.status] || "" : r.year || ""); }).join("") : `<div class="muted small">Nothing found.</div>`;
+      return tile({ id, title: r.title, poster_path: r.poster_path }, me ? (me.status === "watched" ? seenLabel(verdictOf(me)) : said[me.status] || "") : r.year || ""); }).join("") : `<div class="muted small">Nothing found.</div>`;
     grid.querySelectorAll(".tile").forEach((el) => el.onclick = async () => { el.style.opacity = ".5"; const t = await ensureTitle(el.dataset.id); el.style.opacity = ""; if (t) titleSheet(t); else toast("Couldn't open that one"); });
   } catch (e) { if (grid.isConnected) grid.innerHTML = `<div class="muted small">Couldn't load their titles. ${esc(friendly(e))}.</div>`; }
 }
@@ -1507,7 +1511,7 @@ cardActs($("deck"), () => S.deck[0]);
 if (!$("sim")) $("deck-wrap").insertAdjacentHTML("afterend", `<div class="sim hidden" id="sim"><div class="sim-head"><button class="sim-x" id="sim-close" aria-label="Back to your deck">✕</button><div class="sim-t"><span class="muted small">More like</span><b id="sim-title"></b></div><div class="sim-n" id="sim-count"></div></div><div class="sim-bar"><i id="sim-prog"></i></div><div class="deck-wrap sim-wrap no-legend"><div class="deck" id="simdeck"></div><button id="sim-undo" class="undo-pill hidden" title="Undo last swipe">↶ Undo</button></div></div>`);
 var SIM = null, simUndoT = null;
 const SAID = { want: "Want", maybe: "Maybe", no: "Not tonight" };
-const saidOf = (x) => !x ? "" : x.status === "watched" ? (x.liked === true ? "Seen it, liked it" : x.liked === false ? "Seen it, not for me" : "Seen it") : SAID[x.status] || "";
+const saidOf = (x) => !x ? "" : x.status === "watched" ? seenLabel(verdictOf(x), false) : SAID[x.status] || "";
 async function openSimilar(t) {
   const tok = {}; SIM = { src: t, list: null, i: 0, hist: [], tok };
   clearTimeout(simUndoT); $("sim-undo").classList.add("hidden");
@@ -1814,11 +1818,11 @@ function lift(el, up) {
   a.id = "lift";
 }
 const dirOf = G.dirOf;
+const SEEN_OF_GESTURE = { liked: "liked", meh: "meh", nope: "disliked" };
 // the SEEN stamp's verdict line, coloured like the bar target it matches
-const SEEN_TXT = { liked: "LIKED IT", meh: "MEH", nope: "NOT FOR ME" };
 function setSeenStamp(st, v) {
   if (!st || st.dataset.v === v) return;
-  st.dataset.v = v; st.querySelector("span").textContent = SEEN_TXT[v];
+  st.dataset.v = v; st.querySelector("span").textContent = G.seenWord(SEEN_OF_GESTURE[v]).toUpperCase();
   buzz("select"); // a tick each time the verdict changes (Android only; iPhone has the colours)
 }
 const DIR_ACT = { right: "want", left: "no", up: "watched", down: "maybe" };
@@ -1928,7 +1932,7 @@ function coach(el) {
   const key = "coached-" + S.user.id; if (store.get(key)) return;
   store.set(key, "1");
   const w = $("deck-wrap"), tip = document.createElement("div"); tip.className = "coach";
-  tip.innerHTML = `<b>Swipe any of 4 ways</b>→ want · ← nope · ↑ seen it · ↓ maybe<br><span class="small">Seen it? Lean ↗ liked it · ↑ meh · ↖ not for me</span><br><span class="muted small">Tap the card for more. Changed your mind? Undo appears below.</span><br><button class="btn btn-red sm">Got it</button>`;
+  tip.innerHTML = `<b>Swipe any of 4 ways</b>→ want · ← nope · ↑ seen it · ↓ maybe<br><span class="small">Seen it? Lean ↗ ${seenLabel("liked")} · ↑ ${seenLabel("meh")} · ↖ ${seenLabel("disliked")}</span><br><span class="muted small">Tap the card for more. Changed your mind? Undo appears below.</span><br><button class="btn btn-red sm">Got it</button>`;
   w.appendChild(tip);
   const timers = [], stop = () => { timers.forEach(clearTimeout); legendDir(null); tip.remove(); };
   tip.querySelector("button").onclick = stop; el.addEventListener("pointerdown", stop, { once: true });
@@ -1962,10 +1966,11 @@ async function decide(t, status, liked = null) {
 
 // how long until a swiped title may come back, by answer and how many times it's been given ([min, max] days; null = never).
 // Each title gets its own spot in the range, so a big swiping session doesn't all come due on the same day.
-const LADDER = { no: [[30, 45], [90, 120], null], maybe: [[60, 80], [90, 120], null], want: [[60, 80], [90, 120], null], seen: [[365, 400], null], disliked: [null] };
+// "Seen, liked it" (and not rated yet) may come back once after a year, for a rewatch; "Seen, meh" and "Seen, didn't like it" never on their own
+const LADDER = { no: [[30, 45], [90, 120], null], maybe: [[60, 80], [90, 120], null], want: [[60, 80], [90, 120], null], liked: [[365, 400], null], unrated: [[365, 400], null], meh: [null], disliked: [null] };
 const jitter01 = (id) => { let h = 2166136261; for (const c of String(id)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); h ^= h >>> 15; h = Math.imul(h, 2246822507); h ^= h >>> 13; return (h >>> 0) / 4294967296; };
-function waitDays(status, liked, rounds, id) {
-  const key = status === "watched" ? (liked === false ? "disliked" : "seen") : status;
+function waitDays(status, liked, rounds, id, unrated = false) {
+  const key = status === "watched" ? verdictOf({ status, liked, unrated }) : status;
   const steps = LADDER[key]; if (!steps) return null;
   const r = steps[Math.min(rounds || 1, steps.length) - 1];
   return r == null ? null : r[0] + (r[1] - r[0]) * jitter01(id);
@@ -1973,10 +1978,10 @@ function waitDays(status, liked, rounds, id) {
 // worked out from the swipe itself, so swipes saved under the old, shorter ladder follow the new waits too
 function dueAt(s) {
   if (!s) return null;
-  const d = waitDays(s.status, s.liked, s.rounds, s.title_id); return d == null ? null : new Date(s.updated_at).getTime() + d * 864e5;
+  const d = waitDays(s.status, s.liked, s.rounds, s.title_id, s.unrated); return d == null ? null : new Date(s.updated_at).getTime() + d * 864e5;
 }
-function resurfaceAt(status, liked, rounds, id) {
-  const d = waitDays(status, liked, rounds, id);
+function resurfaceAt(status, liked, rounds, id, unrated = false) {
+  const d = waitDays(status, liked, rounds, id, unrated);
   return d == null ? null : new Date(Date.now() + d * 864e5).toISOString();
 }
 async function saveSwipe(t, status, liked, opts = {}) {
@@ -1984,8 +1989,10 @@ async function saveSwipe(t, status, liked, opts = {}) {
   const before = groupTier(t)?.tier;
   // adding a 👍/👎 right after "seen it" is the same decision, not a new round
   const ratingOnly = prev && prev.status === "watched" && status === "watched" && prev.liked == null && liked != null && daysAgo(prev.updated_at) < 1;
+  // "We watched it" / "Yes, together" before anyone rated it: seen, not rated yet (kept apart from "Seen, meh")
+  const unrated = status === "watched" && liked == null && !!opts.unrated;
   const rounds = ratingOnly ? (prev.rounds || 1) : prev && prev.status === status ? (prev.rounds || 1) + 1 : 1;
-  const row = { user_id: S.user.id, title_id: t.id, status, liked, rounds, resurface_at: resurfaceAt(status, liked, rounds, t.id), updated_at: new Date().toISOString() };
+  const row = { user_id: S.user.id, title_id: t.id, status, liked, unrated, rounds, resurface_at: resurfaceAt(status, liked, rounds, t.id, unrated), updated_at: new Date().toISOString() };
   S.swipes.set(t.id, { ...row, titles: t }); S.titles.set(t.id, t); S.localSwipes.set(t.id, { ...row, titles: t });
   const box = outbox(); box[t.id] = { ...row, titles: t }; saveOutbox(box); // on the phone first, so a closed app or no signal can't lose it
   const error = await sendSwipe({ ...row, titles: t });
@@ -1999,7 +2006,7 @@ async function saveSwipe(t, status, liked, opts = {}) {
   // a liked "seen it" can make a match; meh / not for me can't on their own
   else if (status === "want" || status === "maybe" || (status === "watched" && liked === true)) checkPop(t);
   updateBadge();
-  if (status === "watched" && liked != null) revealRatings(t);
+  if (status === "watched" && !unrated) revealRatings(t);
 }
 
 // The first match of a sitting gets the full pop-up (perfect) or banner (good); later ones fly into the Matches tab
@@ -2065,13 +2072,14 @@ function matchBanner(t) {
 // once everyone has rated a film watched together, show both ratings
 function revealRatings(t) {
   const all = S.members.map((m) => ({ id: m.id, s: swipeOf(m.id, t.id) }));
-  if (S.members.length < 2 || !all.every((x) => x.s?.status === "watched" && x.s.liked != null)) return;
-  toast(all.map((x) => `${x.id === S.user.id ? "You" : nameOf(x.id)} ${x.s.liked ? "👍" : "👎"}`).join(" · ") + ` — ${t.title}`);
+  if (S.members.length < 2 || !all.every((x) => SEEN[verdictOf(x.s)])) return;
+  toast(all.map((x) => `${x.id === S.user.id ? "You" : nameOf(x.id)} ${SEEN[verdictOf(x.s)].icon}`).join(" · ") + ` — ${t.title}`);
 }
+const seenBtns = (cls = "btn btn-dark", attr = "data-l") => G.SEEN_KEYS.map((k) => `<button class="${cls}" ${attr}="${k}">${seenLabel(k)}</button>`).join("");
 function askLiked(t) {
-  sheet(`<div class="sh-head"><img src="${poster(t.poster_path, "w185")}"><div><h3>${esc(t.title)}</h3><div class="muted">Did you like it?</div></div></div>
-    <div class="opts"><button class="btn btn-dark" data-l="1">👍 Liked it</button><button class="btn btn-dark" data-l="0">👎 Didn't</button></div>
-    <button class="btn btn-ghost" data-l="">Skip</button>`, (v) => { if (v !== "") saveSwipe(t, "watched", v === "1"); else checkPop(t); });
+  sheet(`<div class="sh-head"><img src="${poster(t.poster_path, "w185")}"><div><h3>${esc(t.title)}</h3><div class="muted">How did you find it?</div></div></div>
+    <div class="opts">${seenBtns()}</div>
+    <button class="btn btn-ghost" data-l="">Skip</button>`, (v) => { if (SEEN[v]) saveSwipe(t, "watched", SEEN[v].liked); else checkPop(t); });
 }
 
 // ---------- trailers: TMDB's best YouTube video, played in a sheet; YouTube search if TMDB has none ----------
@@ -2247,7 +2255,7 @@ async function onRemoteSwipe(p) {
   const a = (S.others.get(s.title_id) || []).filter((o) => o.user_id !== s.user_id); a.push(s); S.others.set(s.title_id, a);
   tasteCache.clear();
   // someone marked a match as watched (or rated it): a review, not a new match — no pop-up
-  if (t && s.status === "watched" && MATCHED.has(before)) { if (s.liked != null) revealRatings(t); else setTimeout(pendingRatings, 1500); if (!$("tab-matches").classList.contains("hidden")) renderMatches(); return updateBadge(); }
+  if (t && s.status === "watched" && MATCHED.has(before)) { if (verdictOf(s) !== "unrated") revealRatings(t); else setTimeout(pendingRatings, 1500); if (!$("tab-matches").classList.contains("hidden")) renderMatches(); return updateBadge(); }
   if (t) checkPop(t, true);
   updateBadge();
 }
@@ -2328,7 +2336,7 @@ function renderMatches() {
   const seen = only(all).filter((m) => seenBy(m.t).length);
   const ROWS = [
     { key: "seen", name: two ? "One of you has seen it" : "Some of you have seen it", sub: two ? "A first watch for the other" : "A first watch for the rest", list: seen,
-      info: (t) => "Seen by " + seenBy(t).map((m) => m.id === S.user.id ? "you" : nameOf(m.id)).join(", ") },
+      info: (t) => "Seen by " + seenBy(t).map((m) => `${m.id === S.user.id ? "you" : nameOf(m.id)} ${(SEEN[verdictOf(swipeOf(m.id, t.id))] || G.UNRATED).icon}`).join(", ") },
     { key: "rewatch", name: "Rewatch together", sub: two ? "You both saw it and liked it" : "You've all seen it and liked it", list: only(x.rewatch) },
     { key: "vote", name: two ? `Waiting on ${oname}` : "Waiting on others", sub: two ? `Your votes ${oname} hasn't seen yet` : "You've voted, others haven't yet", list: only(x.vote),
       info: two ? null : (t) => "Waiting on " + (x.vote.find((m) => m.t.id === t.id)?.waiting || []).map(nameOf).join(", ") },
@@ -2424,9 +2432,11 @@ async function toggleOpen(k) {
   anim(show, { opacity: [0, 1], y: [18, 0] }, { ...Mv.SPRING.open, step: 0.045, startDelay: 0.06 });
 }
 function renderLibrary() {
-  const f = { want: (s) => s.status === "want", maybe: (s) => s.status === "maybe", liked: (s) => s.status === "watched" && s.liked !== false, disliked: (s) => s.status === "watched" && s.liked === false, no: (s) => s.status === "no" }[S.lib];
+  libChips();
+  // "Seen, not rated yet" (We watched it, before rating) sits with "Seen, meh" until it's rated, marked on its tile
+  const f = { want: (s) => s.status === "want", maybe: (s) => s.status === "maybe", liked: (s) => verdictOf(s) === "liked", meh: (s) => ["meh", "unrated"].includes(verdictOf(s)), disliked: (s) => verdictOf(s) === "disliked", no: (s) => s.status === "no" }[S.lib] || (() => false);
   const list = [...S.swipes.values()].filter(f).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map((s) => S.titles.get(s.title_id)).filter((t) => t && t.media_type === S.media);
-  const ptag = (id) => { const me = S.swipes.get(id); if (me?.status === "watched" && me.liked == null) return ""; const o = (S.others.get(id) || [])[0]; return o ? { want: "♥", maybe: "?", no: "✕", watched: o.liked === false ? "👎" : "👁" }[o.status] + " " + esc(nameOf(o.user_id)) : ""; };
+  const ptag = (id) => { const me = S.swipes.get(id); if (verdictOf(me) === "unrated") return seenLabel("unrated"); if (verdictOf(me) === "meh") return ""; const o = (S.others.get(id) || [])[0]; return o ? (o.status === "watched" ? (SEEN[verdictOf(o)] || G.UNRATED).icon : { want: "♥", maybe: "?", no: "✕" }[o.status]) + " " + esc(nameOf(o.user_id)) : ""; };
   const e = LIB_EMPTY[S.lib], noun = S.media === "movie" ? "films" : "series";
   $("library").innerHTML = list.length ? list.map((t) => tile(t, ptag(t.id))).join("")
     : `<div class="none empty"><div class="em-ic">${e[0]}</div><b>${e[1].replace("{n}", noun)}</b><span>${e[2]}</span>${e[3] ? `<button class="mbtn sm" id="lib-go">Go to Swipe</button>` : ""}</div>`;
@@ -2437,19 +2447,32 @@ function renderLibrary() {
 const LIB_EMPTY = {
   want: ["♥", "No {n} you want yet", "Swipe right on a card and it lands here.", true],
   maybe: ["?", "No maybes yet", "Swipe down on a card you're not sure about.", true],
-  liked: ["👍", "Nothing seen and liked yet", "Swipe up on a card you've seen, leaning right if you liked it.", true],
-  disliked: ["👎", "Nothing seen and disliked", "Titles you've seen and didn't like land here.", false],
+  liked: [SEEN.liked.icon, `Nothing on ${SEEN.liked.label} yet`, "Swipe up on a card you've seen, leaning right.", true],
+  meh: [SEEN.meh.icon, `Nothing on ${SEEN.meh.label} yet`, "Swipe straight up on a card you've seen.", true],
+  disliked: [SEEN.disliked.icon, `Nothing on ${SEEN.disliked.label} yet`, "Swipe up on a card you've seen, leaning left.", false],
   no: ["✕", "Nothing set aside", "Swipe left on a card and it waits here for another night.", false],
 };
 function libFade() {
   renderLibrary();
   if (!calm()) $("library").animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "cubic-bezier(.2,.8,.2,1)" });
 }
-$("lib-chips").querySelectorAll("button").forEach((b) => b.onclick = () => {
-  if (S.lib === b.dataset.lib) return;
-  $("lib-chips").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); S.lib = b.dataset.lib; buzz("select");
-  libFade();
-});
+// the Library chips come from here (not the page), so they always carry the same words as everywhere else
+function libChips() {
+  const box = $("lib-chips"); if (!box) return;
+  const LIB_CHIPS = [["want", "Want"], ["maybe", "Maybe"], ...G.SEEN_KEYS.map((k) => [k, seenLabel(k)]), ["no", "Not for me"]];
+  const key = LIB_CHIPS.map((c) => c.join(":")).join("|");
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    box.innerHTML = LIB_CHIPS.map(([k, l]) => `<button data-lib="${k}">${esc(l)}</button>`).join("");
+    box.querySelectorAll("button").forEach((b) => b.onclick = () => {
+      if (S.lib === b.dataset.lib) return;
+      S.lib = b.dataset.lib; buzz("select");
+      box.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+      libFade();
+    });
+  }
+  box.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x.dataset.lib === S.lib));
+}
 function bindTiles(root) { root.querySelectorAll(".tile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id), { from: el })); }
 
 async function loadMoreLike(t) {
@@ -2465,8 +2488,8 @@ function titleSheet(t, opt = {}) {
   if (!t) return;
   setTimeout(async () => { await loadMoreLike(t); if (opt.similar) $("morelike-wrap")?.scrollIntoView({ behavior: "smooth", block: "center" }); }, 0);
   const mine = S.swipes.get(t.id);
-  const blind = !mine || (mine.status === "watched" && mine.liked == null);
-  const others = blind ? "" : (S.others.get(t.id) || []).map((o) => `${esc(nameOf(o.user_id))}: ${o.status === "watched" ? (o.liked === false ? "watched 👎" : "watched 👍") : o.status}`).join(" · ");
+  const blind = !mine || verdictOf(mine) === "meh" || verdictOf(mine) === "unrated";
+  const others = blind ? "" : (S.others.get(t.id) || []).map((o) => `${esc(nameOf(o.user_id))}: ${o.status === "watched" ? seenLabel(verdictOf(o)) : MOVED[o.status] || o.status}`).join(" · ");
   const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
   sheet(`${t.backdrop_path ? `<div class="sh-bd" style="background-image:url(${backdrop(t.backdrop_path)})"></div>` : ""}<div class="sh-head"><img src="${poster(t.poster_path, "w185")}"><div><h3>${esc(t.title)} <span class="muted">${t.year || ""}</span></h3>
       <div class="muted small">${t.rating ? "★ " + t.rating + " · " : ""}${esc((t.genres || []).join(", "))}</div>
@@ -2480,7 +2503,7 @@ function titleSheet(t, opt = {}) {
     <div class="muted small">Move to:</div>
     <div class="opts">
       <button class="btn btn-dark" data-l="want">♥ Want</button><button class="btn btn-dark" data-l="maybe">? Maybe</button>
-      <button class="btn btn-dark" data-l="liked">👍 Watched, liked</button><button class="btn btn-dark" data-l="disliked">👎 Watched, didn't</button>
+      ${seenBtns()}
       <button class="btn btn-dark" data-l="no">✕ Not for me</button>${mine ? `<button class="btn btn-dark" data-l="del">↺ Back to deck</button>` : ""}
     </div>`, async (v) => {
       await moveTitle(t, v);
@@ -2489,7 +2512,7 @@ function titleSheet(t, opt = {}) {
   if (opt.from) flyPoster(opt.from);
 }
 // one place for "Move to" (details panel and the long-press menu): save, then let the lists rearrange smoothly
-const MOVED = { want: "Want", maybe: "Maybe", liked: "Seen, liked", disliked: "Seen, didn't like", no: "Not for me", del: "back to the deck" };
+const MOVED = { want: "Want", maybe: "Maybe", liked: SEEN.liked.label, meh: SEEN.meh.label, disliked: SEEN.disliked.label, no: "Not for me", del: "back to the deck" };
 async function moveTitle(t, v) {
   // (Dec 16 2026, owner: marking a film watched from Usher's Info panel didn't save) a film Usher found outside the app
   // isn't stored yet, and the save was refused; it's added first
@@ -2497,7 +2520,7 @@ async function moveTitle(t, v) {
   if (t.fresh) { toast(`Couldn't save ${t.title} just now. Try again in a moment.`); return; }
   if (U.fun && U.talk && v !== "del") return libMark(t.id, v, "info");
   if (v === "del") { S.swipes.delete(t.id); await sb.from("swipes").delete().eq("user_id", S.user.id).eq("title_id", t.id); await loadDeck(); }
-  else if (v === "liked" || v === "disliked") await saveSwipe(t, "watched", v === "liked");
+  else if (SEEN[v]) await saveSwipe(t, "watched", SEEN[v].liked);
   else await saveSwipe(t, v, null);
   flip($("library"), renderLibrary); flip($("tab-matches"), renderMatches);
   buzz("select"); toast(v === "del" ? `${t.title} is back in the deck` : `Moved to ${MOVED[v]}`, 2200, true);
@@ -2559,9 +2582,9 @@ $("btn-recap").onclick = async () => {
   const people = top(ts.flatMap((t) => [...(t.directors || []), ...(t.cast_names || []).slice(0, 3)]), 3).filter(([, n]) => n >= 2);
   const LN = { en: "English", hi: "Hindi", ta: "Tamil", te: "Telugu", ml: "Malayalam", ko: "Korean", ja: "Japanese", es: "Spanish", fr: "French" };
   const langs = top(ts.map((t) => LN[t.original_language] || t.original_language).filter(Boolean), 3);
-  const verdicts = (t) => S.members.map((m) => swipeOf(m.id, t.id)).filter((s) => s?.status === "watched" && s.liked != null).map((s) => s.liked);
-  const loved = ts.filter((t) => { const v = verdicts(t); return v.length >= 2 && v.every(Boolean); }).sort((a, b) => (b.rating || 0) - (a.rating || 0)).slice(0, 3);
-  const split = ts.filter((t) => { const v = verdicts(t); return v.includes(true) && v.includes(false); }).slice(0, 3);
+  const verdicts = (t) => S.members.map((m) => verdictOf(swipeOf(m.id, t.id))).filter((v) => SEEN[v]);
+  const loved = ts.filter((t) => { const v = verdicts(t); return v.length >= 2 && v.every((x) => x === "liked"); }).sort((a, b) => (b.rating || 0) - (a.rating || 0)).slice(0, 3);
+  const split = ts.filter((t) => new Set(verdicts(t)).size > 1).slice(0, 3);
   const months = top(data.map((r) => new Date(r.watched_at).toLocaleDateString("en-IN", { month: "long" })), 1);
   const li = (arr) => arr.map((x) => `<div>• ${x}</div>`).join("");
   openSheet(`<h3>📊 ${year} together</h3>
@@ -2575,7 +2598,7 @@ $("btn-recap").onclick = async () => {
     ${langs.length > 1 ? `<div class="muted small">Languages</div><div class="recap-list">${li(langs.map(([l, n]) => `${esc(l)} <span class="muted">×${n}</span>`))}</div>` : ""}
     ${people.length ? `<div class="muted small">You kept coming back to</div><div class="recap-list">${li(people.map(([p, n]) => `${esc(p)} <span class="muted">×${n}</span>`))}</div>` : ""}
     ${loved.length ? `<div class="muted small">Everyone loved</div><div class="recap-list">${li(loved.map((t) => `${esc(t.title)} <span class="muted">${t.year || ""}</span>`))}</div>` : ""}
-    ${split.length ? `<div class="muted small">Where you disagreed</div><div class="recap-list">${li(split.map((t) => `${esc(t.title)} <span class="muted">${S.members.map((m) => { const s = swipeOf(m.id, t.id); return s?.liked == null ? "" : `${esc(nameOf(m.id))} ${s.liked ? "👍" : "👎"}`; }).filter(Boolean).join(" · ")}</span>`))}</div>` : ""}`);
+    ${split.length ? `<div class="muted small">Where you disagreed</div><div class="recap-list">${li(split.map((t) => `${esc(t.title)} <span class="muted">${S.members.map((m) => { const s = swipeOf(m.id, t.id); const v = verdictOf(s); return SEEN[v] ? `${esc(nameOf(m.id))} ${SEEN[v].icon}` : ""; }).filter(Boolean).join(" · ")}</span>`))}</div>` : ""}`);
   countUp($("sheet-body"));
 };
 
@@ -2814,7 +2837,7 @@ $("btn-tonight").onclick = () => {
 
 function pickResult(t, extra = "") {
   const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
-  const sig = S.members.map((m) => { const s = swipeOf(m.id, t.id); return `${esc(nameOf(m.id))} ${s ? { want: "♥", maybe: "?", watched: "👁", no: "✕" }[s.status] : "–"}`; }).join(" · ");
+  const sig = S.members.map((m) => { const s = swipeOf(m.id, t.id); return `${esc(nameOf(m.id))} ${s ? (s.status === "watched" ? (SEEN[verdictOf(s)] || G.UNRATED).icon : { want: "♥", maybe: "?", no: "✕" }[s.status]) : "–"}`; }).join(" · ");
   return `<div class="pick-hero">${t.backdrop_path ? `<div class="pick-bd" style="background-image:url(${backdrop(t.backdrop_path)})"></div>` : ""}<div class="muted small">Tonight's pick</div><img src="${poster(t.poster_path, "w342")}"><h3>${esc(t.title)} <span class="muted">${t.year || ""}</span></h3>
     <div class="why">${t.rating ? "★ " + t.rating + " · " : ""}${esc((t.genres || []).slice(0, 3).join(", "))}</div><div class="why">${sig}</div>
     ${prov ? `<div class="why">${esc(prov)}</div>` : ""}</div>${extra}
@@ -2882,7 +2905,7 @@ function duel(contenders, round = 1) {
 
 async function markWatchedTogether(t) {
   closeSheet();
-  await saveSwipe(t, "watched", null, { together: true });
+  await saveSwipe(t, "watched", null, { together: true, unrated: true });
   askLiked(t);
   renderMatches();
 }
@@ -2894,7 +2917,7 @@ async function pendingRatings() {
   const st = JSON.parse(store.get("rev-" + S.user.id) || "{}");
   S.reviews = (data || []).filter((r) => {
     const mine = S.swipes.get(r.title_id), s = st[r.title_id];
-    if (mine?.status === "watched" && mine.liked != null) return false;
+    if (SEEN[verdictOf(mine)]) return false;
     if (s?.done) return false;
     if (s?.later && (s.later >= 2 || Date.now() - s.at < 864e5)) return false;
     return daysAgo(r.watched_at) < 30;
@@ -2911,7 +2934,7 @@ async function focusReview(titleId) {
   const i = (S.reviews || []).findIndex((r) => r.title_id === titleId);
   if (i > 0) S.reviews.unshift(...S.reviews.splice(i, 1));
   showTab("matches");
-  if (i < 0) { const mine = S.swipes.get(titleId); if (mine?.status === "watched" && mine.liked != null) toast("You've already rated this one 👍"); }
+  if (i < 0) { const mine = S.swipes.get(titleId); if (SEEN[verdictOf(mine)]) toast(`You've already rated this one: ${seenLabel(verdictOf(mine))}`); }
   requestAnimationFrame(() => $("review-box").scrollIntoView({ behavior: "smooth", block: "start" }));
 }
 function renderReviews() {
@@ -2922,7 +2945,7 @@ function renderReviews() {
     <div class="small muted">${esc(nameOf(r.marked_by))} marked <b>${esc(t.title)}</b> as watched 🍿</div>
     <div class="q">${rateOnly ? "How did you find it?" : "Did you watch it together?"}</div>
     <div class="opts">${rateOnly
-      ? `<button class="btn btn-dark sm" data-r="up">👍 Liked it</button><button class="btn btn-dark sm" data-r="down">👎 Didn't</button>`
+      ? seenBtns("btn btn-dark sm", "data-r")
       : `<button class="btn btn-red sm" data-r="yes">Yes, together</button><button class="btn btn-dark sm" data-r="no">Not yet</button><button class="btn btn-ghost sm" data-r="later">Later</button>`}</div>
     </div></div>`;
   box.querySelectorAll("[data-r]").forEach((b) => b.onclick = async () => {
@@ -2931,8 +2954,8 @@ function renderReviews() {
     else st[t.id] = { done: 1 };
     store.set("rev-" + S.user.id, JSON.stringify(st));
     S.reviews = S.reviews.filter((x) => x.title_id !== t.id);
-    if (v === "yes") { await saveSwipe(t, "watched", null, { review: true }); S.reviews.unshift(r); st[t.id] = {}; store.set("rev-" + S.user.id, JSON.stringify(st)); }
-    if (v === "up" || v === "down") await saveSwipe(t, "watched", v === "up");
+    if (v === "yes") { await saveSwipe(t, "watched", null, { review: true, unrated: true }); S.reviews.unshift(r); st[t.id] = {}; store.set("rev-" + S.user.id, JSON.stringify(st)); }
+    if (SEEN[v]) await saveSwipe(t, "watched", SEEN[v].liked);
     renderMatches();
   });
 }
@@ -3603,7 +3626,7 @@ async function usherCall(name, a) {
     if (name === "add_to_list") {
       // (Dec 16 2026, owner: "add them to my wants" was answered "added" and nothing was saved) several at once, saved at
       // once (each has an undo on screen), and the answer says exactly what was saved and what wasn't
-      const kind = { want: "want", maybe: "maybe", watched_liked: "liked", watched_disliked: "disliked", not_interested: "no" }[a.list] || "want";
+      const kind = { want: "want", maybe: "maybe", watched_liked: "liked", watched_meh: "meh", watched_disliked: "disliked", not_interested: "no" }[a.list] || "want";
       const ids = [...new Set([...(a.ids || []), ...(a.id ? [a.id] : [])].map(fromShort).filter(Boolean))].slice(0, 12);
       const onWall = (nm) => { const k = norm(nm).join(" "); if (!k) return null; for (const id of U.fun?.all() || []) { const t = S.titles.get(id) || U.fun.titles.get(id); if (t && norm(t.title).join(" ") === k) return t; } return null; };
       const byName = await Promise.all((a.names || []).slice(0, 6).map((n) => { const nm = typeof n === "string" ? n : n?.title; return onWall(nm) || findByName(typeof n === "string" ? { title: n } : n).catch(() => null); }));
@@ -3653,7 +3676,7 @@ const nameYear = (t) => t ? `${t.title}${t.year ? ` (${t.year})` : ""}` : null;
 function tasteFor(media) {
   const mine = [...S.swipes.values()].filter((x) => x.titles?.media_type === media);
   const pick = (f, n) => mine.filter(f).slice(0, n).map((x) => nameYear(x.titles)).filter(Boolean);
-  return { loved: pick((x) => x.status === "watched" && x.liked === true, 15), wants: pick((x) => x.status === "want", 15), disliked: pick((x) => x.status === "no" || (x.status === "watched" && x.liked === false), 10) };
+  return { loved: pick((x) => verdictOf(x) === "liked", 15), wants: pick((x) => x.status === "want", 15), meh: pick((x) => verdictOf(x) === "meh", 10), disliked: pick((x) => x.status === "no" || verdictOf(x) === "disliked", 10) };
 }
 async function showPicks(picks) {
   const full = (await Promise.all(picks.map(async (c) => { const t = await ensureTitle(c.id); return t ? { t, c } : null; }))).filter(Boolean);
@@ -3971,7 +3994,7 @@ async function withPlots(titles) {
   } catch { /* titles without plots still get questions from their names */ }
   return titles;
 }
-const tasteForQs = () => { if (U.mode === "night") return {}; try { const t = tasteFor(U.brief.media); return { loved: t.loved, disliked: t.disliked }; } catch { return {}; } };
+const tasteForQs = () => { if (U.mode === "night") return {}; try { const t = tasteFor(U.brief.media); return { loved: t.loved, meh: t.meh, disliked: t.disliked }; } catch { return {}; } };
 const toQs = (list) => (list || []).map((q) => ({ question: q.question, answers: q.answers, level: q.level, source: q.source, tags: new Map(Object.entries(q.tags || {})) }));
 async function writeQuestions(set, base, { quiet = false } = {}) {
   try {
@@ -4652,9 +4675,9 @@ function renderQ() {
 // straight into the library, by a tap (poster menu, Info) or by voice (add_to_list), at any point: it's saved at once
 // with an undo, a small mark shows on the poster, a film they've seen moves back on the wall (it can still come back),
 // what they thought of it becomes part of the wish, and Usher is told in a line it needn't answer.
-const LIB = { want: ["want", null, "Want"], maybe: ["maybe", null, "Maybe"], liked: ["watched", true, "Seen, liked"], disliked: ["watched", false, "Seen, didn't like"], no: ["no", null, "Not for me"] };
-const LIB_BTNS = [["liked", "👍 Seen"], ["disliked", "👎 Seen"], ["want", "♥ Want"]];
-const LIB_MARK = { want: "♥", maybe: "?", liked: "👍", disliked: "👎", no: "✕" };
+const LIB = { want: ["want", null, "Want"], maybe: ["maybe", null, "Maybe"], ...Object.fromEntries(G.SEEN_KEYS.map((k) => [k, ["watched", SEEN[k].liked, SEEN[k].label]])), no: ["no", null, "Not for me"] };
+const LIB_BTNS = [...G.SEEN_KEYS.map((k) => [k, seenLabel(k)]), ["want", "♥ Want"]];
+const LIB_MARK = { want: "♥", maybe: "?", ...Object.fromEntries(G.SEEN_KEYS.map((k) => [k, SEEN[k].icon])), no: "✕" };
 async function libMark(id, kind, via = "tap", { quiet = false } = {}) {
   const map = LIB[kind]; if (!map) return { error: `Unknown list ${kind}.` };
   let t = await ensureTitle(id);
@@ -4664,30 +4687,30 @@ async function libMark(id, kind, via = "tap", { quiet = false } = {}) {
   (U.libMarks ||= new Map()).set(t.id, kind);
   showLibMark(t.id);
   logStep("library", `${t.title} → ${label}`, [], via);
-  if (U.fun && (kind === "liked" || kind === "disliked" || kind === "no")) {
+  if (U.fun && (SEEN[kind] || kind === "no")) {
     U.fun.keep([], [], [t.id]);   // seen it / not for them: moves back on the wall, dimmed
-    if (kind !== "no") { B.applyPatch(U.brief, { note: `Has seen ${t.title}: ${liked ? "liked it" : "didn't like it"}` }); saveBrief(); renderBrief(); }
+    if (kind !== "no") { B.applyPatch(U.brief, { note: `${t.title}: ${SEEN[kind].label}` }); saveBrief(); renderBrief(); }
     paintWall(); nightWall();
   }
   if (status === "want" || status === "maybe") { U.short?.add(t.id); renderShort?.(); }
   flip($("library"), renderLibrary);
   buzz("select");
   if (!quiet) toastUndo(`${t.title} → ${label}`, async () => {
-    if (prev) await saveSwipe(t, prev.status, prev.liked);
+    if (prev) await saveSwipe(t, prev.status, prev.liked, { unrated: prev.unrated });
     else { S.swipes.delete(t.id); await sb.from("swipes").delete().eq("user_id", S.user.id).eq("title_id", t.id); }
     if (prevMark) U.libMarks.set(t.id, prevMark); else U.libMarks.delete(t.id);
     showLibMark(t.id); flip($("library"), renderLibrary);
     U.talk?.nudge(`(App: ${t.title} was taken off ${label} again, undone. Say nothing about it.)`);
   });
-  if (via !== "voice") U.talk?.nudge(`(App: they put ${t.title} [${shortId(t.id)}] on ${label} in their library themselves; it's saved${kind === "liked" || kind === "disliked" ? " and it moved back on the wall" : ""}. Don't reply to this, or say "Got it" at most, and never ask about it.)`);
+  if (via !== "voice") U.talk?.nudge(`(App: they put ${t.title} [${shortId(t.id)}] on ${label} in their library themselves; it's saved${SEEN[kind] ? " and it moved back on the wall" : ""}. Don't reply to this, or say "Got it" at most, and never ask about it.)`);
   return { ok: true, title: t.title, list: label };
 }
 // (Dec 16 2026, owner: "it can put them in, but it needs to have the ability to take them out too… back to swipe, not
 // interested, whatever") Usher can look in their own library and move any title in it: to another list, or out of it
 // altogether so it comes back in the swipe deck. Only their own swipes; nobody else's lists change.
-const LIB_NAME = { want: "Want", maybe: "Maybe", liked: "Seen, liked", disliked: "Seen, didn't like", seen: "Seen", no: "Not interested" };
-const listOf = (s) => !s ? null : s.status === "watched" ? (s.liked === true ? "liked" : s.liked === false ? "disliked" : "seen") : LIB_NAME[s.status] ? s.status : null;
-const LIST_ARG = { want: "want", maybe: "maybe", watched_liked: "liked", watched_disliked: "disliked", watched: "seen", not_interested: "no" };
+const LIB_NAME = { want: "Want", maybe: "Maybe", liked: SEEN.liked.label, meh: SEEN.meh.label, disliked: SEEN.disliked.label, unrated: G.UNRATED.label, no: "Not for me" };
+const listOf = (s) => !s ? null : s.status === "watched" ? verdictOf(s) : LIB_NAME[s.status] ? s.status : null;
+const LIST_ARG = { want: "want", maybe: "maybe", watched_liked: "liked", watched_meh: "meh", watched_disliked: "disliked", watched: "seen", not_interested: "no" };
 function libRows() { return [...S.swipes.values()].filter((x) => x.titles?.id && listOf(x)); }
 function libByName(name) {   // their own library first: the exact title, then one whose title holds all the words said
   const k = norm(name).join(" "); if (!k) return [];
@@ -5098,6 +5121,7 @@ function lfShowGuess(id, auto) {
   const aka = c.aka?.length ? ` Also known as: ${c.aka.join(", ")}.` : "";
   uSayNow(`(App: on screen now, the best guess: ${c.title} (${c.year ?? "?"}) [${shortId(c.id)}].${aka} Why it fits: ${c.why || "it matches what they said"}. Say ONE short line, like "Could it be ${c.title}${c.aka?.length ? `, also called ${c.aka[0]}` : ""}?", nothing more. Don't tell the plot. Call verdict only when they clearly say yes or no; a title that is one of its other names means yes.)`);
 }
+const SEEN_KEYS_SAID = () => G.SEEN_KEYS.map((k) => `"${SEEN[k].label}"`).join(", ");
 async function lfVerdict(it, note = "", via = "tap") {
   const r = U.lf, id = U.lfGuess, c = id && r?.cand(id); if (!c) return { error: "No guess is on screen right now." };
   U.lastLfVia = via;
@@ -5105,7 +5129,7 @@ async function lfVerdict(it, note = "", via = "tap") {
     r.markFound(id); U.lfView = "found"; renderQ(); logStep("found", `${c.title} (${c.year ?? "?"})`, [], via);
     buzz("select");
     ensureTitle(id).catch(() => {});   // in the app, ready for the library buttons
-    return { ok: true, id: shortId(id), say_after: `Say one happy line that it's ${c.title}. They can mark it on screen (seen and liked, didn't like, or want to rewatch), or ask you to save or move it, or anything else in their library.` };
+    return { ok: true, id: shortId(id), say_after: `Say one happy line that it's ${c.title}. They can mark it on screen (${SEEN_KEYS_SAID()}, or Want to rewatch), or ask you to save or move it, or anything else in their library.` };
   }
   r.ruleOut(id, note); U.lfGuess = null; logStep("not it", c.title, [], via);
   if (note) { lfSearch(); return { ok: true, say_after: "Say \"Got it\" at most; the app searches again." }; }
@@ -5158,7 +5182,7 @@ function renderLF() {
     if (view === "found" && found) {
       mid.innerHTML = `<div class="lf-big found"><div class="lf-pic">${lfPoster(found, "w342")}</div><div class="lf-info"><span class="lf-tag">Found it</span>
         <b>${esc(found.title)}</b>${found.aka?.length ? `<span class="lf-aka">Also known as ${esc(found.aka.slice(0, 2).join(", "))}</span>` : ""}<span class="muted small">${found.year ?? ""}${found.genres?.length ? " · " + esc(found.genres.slice(0, 2).join(", ")) : ""}</span>
-        <div class="lf-lib">${[["liked", "👍 Seen"], ["disliked", "👎 Seen"], ["want", "♥ Want to rewatch"]].map(([k, l]) => `<button class="btn btn-dark sm" data-k="${k}">${l}</button>`).join("")}</div>
+        <div class="lf-lib">${[...G.SEEN_KEYS.map((k) => [k, seenLabel(k)]), ["want", "♥ Want to rewatch"]].map(([k, l]) => `<button class="btn btn-dark sm" data-k="${k}">${l}</button>`).join("")}</div>
         <button class="lf-link" data-act="info">More about it</button></div></div>`;
     } else if (view === "guess" && U.lfGuess && r.cand(U.lfGuess)) {
       const c = r.cand(U.lfGuess);
@@ -5574,12 +5598,12 @@ document.addEventListener("touchstart", () => {}, { passive: true }); // lets :a
     const t = S.titles.get(el.dataset.id); if (!t) return;
     buzz("confirm"); skipClickUntil = Date.now() + 600;
     const me = S.swipes.get(t.id);
-    const now = !me ? null : me.status === "watched" ? (me.liked === false ? "disliked" : "liked") : me.status;
+    const now = !me ? null : me.status === "watched" ? verdictOf(me) : me.status;
     const opt = (k, label) => k === now ? "" : `<button class="qm-row" data-l="${k}">${label}</button>`;
     sheet(`<div class="qm-head">${t.poster_path ? `<img src="${poster(t.poster_path, "w185")}" alt="">` : ""}<div><b>${esc(t.title)}</b><div class="muted small">${esc([...new Set([t.year, fmtLen(t)].filter(Boolean).map(String))].join(" · "))}</div></div></div>
       <div class="qm">
         <button class="qm-row" data-l="trailer">▶ Watch trailer</button><button class="qm-row" data-l="info">ⓘ Details</button>
-        ${opt("want", "♥ Move to Want")}${opt("maybe", "? Move to Maybe")}${opt("liked", "👍 Seen it, liked it")}${opt("disliked", "👎 Seen it, didn't like it")}${opt("no", "✕ Not for me")}
+        ${opt("want", "♥ Move to Want")}${opt("maybe", "? Move to Maybe")}${G.SEEN_KEYS.map((k) => opt(k, seenLabel(k))).join("")}${opt("no", "✕ Not for me")}
       </div>`, (v) => v === "trailer" ? playTrailer(t) : v === "info" ? titleSheet(t) : moveTitle(t, v));
   }
   const cancel = () => { if (hold) { clearTimeout(hold.t); hold.el.classList.remove("holding"); hold = null; } };

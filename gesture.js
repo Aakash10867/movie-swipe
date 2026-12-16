@@ -16,8 +16,31 @@ export function seenVerdict(dx, dy, th = 0) {
   return Math.abs(deg) <= MEH_DEG ? "meh" : deg > 0 ? "liked" : "nope";
 }
 
-// verdict → the stored `liked` value (true / false / null = seen, no opinion)
+// verdict → the stored `liked` value (true / false / null = seen, meh)
 export const VERDICT_LIKED = { liked: true, nope: false, meh: null };
+
+// (Dec 16 2026, owner: "wording needs to be the exact same everywhere") the ONE set of words and marks for the three
+// seen-it answers. Every screen, menu, chip, rating question, card label and Usher reads them from here.
+// Stored as status "watched" + liked true / null / false; unrated = "We watched it" before anyone rated it (not meh).
+export const SEEN = {
+  liked: { icon: "👍", label: "Seen, liked it", liked: true },
+  meh: { icon: "😐", label: "Seen, meh", liked: null },
+  disliked: { icon: "👎", label: "Seen, didn't like it", liked: false },
+};
+export const UNRATED = { icon: "👁", label: "Seen, not rated yet" };
+export const SEEN_KEYS = ["liked", "meh", "disliked"];
+// a swipe row → "liked" | "meh" | "disliked" | "unrated" | null (not seen)
+export function verdictOf(s) {
+  if (!s || s.status !== "watched") return null;
+  return s.liked === true ? "liked" : s.liked === false ? "disliked" : s.unrated ? "unrated" : "meh";
+}
+// "👍 Seen, liked it" (icon = false → "Seen, liked it"); "" when not a seen answer
+export function seenLabel(v, icon = true) {
+  const x = SEEN[v] || (v === "unrated" ? UNRATED : null);
+  return x ? (icon ? x.icon + " " : "") + x.label : "";
+}
+// the part after "Seen, " ("liked it" / "meh" / "didn't like it"), for the SEEN stamp on a card
+export const seenWord = (v) => (SEEN[v]?.label || "").replace(/^Seen, /, "");
 
 // ---------- throws (Tinder-style): a quick short flick counts, and the card leaves at the finger's speed ----------
 export const COMMIT = 100;        // px: a slow drag this far counts as a swipe

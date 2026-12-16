@@ -35,7 +35,8 @@ function weightOf(s) {
   const fade = Math.pow(0.5, Math.max(0, (Date.now() - new Date(s.updated_at || Date.now()).getTime()) / 864e5) / 90);
   if (s.status === "want") return [1 * fade, 0];
   if (s.status === "maybe") return [0.5 * fade, 0];
-  if (s.status === "watched") return s.liked === false ? [0, 1 * fade] : s.liked ? [1 * fade, 0] : [0.3 * fade, 0];
+  // "Seen, meh" (and not rated yet) is neutral: it was just OK, so it says nothing about the topic
+  if (s.status === "watched") return s.liked === false ? [0, 1 * fade] : s.liked ? [1 * fade, 0] : [0, 0];
   if (s.status === "no") return [0, 0.5 * fade];
   return [0, 0];
 }

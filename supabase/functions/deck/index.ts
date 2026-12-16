@@ -5,6 +5,7 @@ import * as Mix from "./mix.js";
 import { castOf, certOf, isMature, keywordsOf, partsOf, seasonsOf, type Part } from "./meta.ts";
 import { betaSample, dot, embed, fingerprintText, kmeans, mmrPick, parseVec, sampleIslands, scoreAll, unit } from "./rank.ts";
 import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
+import { seenLine } from "../_shared/seen.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -187,7 +188,7 @@ async function roomContext(admin: any, roomId: string) {
   const nameOf = (uid: string) => (profs ?? []).find((p: any) => p.id === uid)?.name ?? "someone";
   const prefText = ids.map((id: string) => describePrefs(nameOf(id), prefs[id] ?? {}, (profs ?? []).find((p: any) => p.id === id)?.note)).filter(Boolean).join("\n");
   const { data: swipes } = await admin.from("swipes")
-    .select("user_id,title_id,status,liked,titles(title,year,media_type,genres,original_language,runtime,votes,rating)").in("user_id", ids)
+    .select("user_id,title_id,status,liked,unrated,titles(title,year,media_type,genres,original_language,runtime,votes,rating)").in("user_id", ids)
     .order("updated_at", { ascending: false }).limit(400);
   return { room, ids, prefs, nameOf, prefText, swipes: swipes ?? [] };
 }
@@ -229,9 +230,11 @@ async function tasteContext(admin: any, roomId: string, ids: string[], media: "m
       .not("titles.embedding", "is", null).order("added_at", { ascending: false }).limit(40),
     admin.from("room_deck").select("title_id,source,mood_tag").eq("room_id", roomId),
   ]);
+  // "Seen, liked it" pulls like Want; "Seen, meh" (and not rated yet) is neutral; "Seen, didn't like it" pushes away twice as hard as a left swipe
   const loved = (pos ?? []).filter((s: any) => s.status !== "watched" || s.liked === true)
     .map((s: any) => ({ uid: s.user_id as string, id: s.title_id as string, v: parseVec(s.titles.embedding) })).filter((x: any) => x.v) as { uid: string; id: string; v: number[] }[];
   const noVecs = (nos ?? []).map((s: any) => parseVec(s.titles.embedding)).filter(Boolean) as number[][];
+  for (const s of pos ?? []) if (s.status === "watched" && s.liked === false) { const v = parseVec(s.titles.embedding); if (v) noVecs.push(v, v); }
   // answers to the once-a-day taste question ("Aakash has been loving titles like X. Good for a movie night?"), key taste:<title id>
   const { data: tq } = await admin.from("user_prefs").select("user_id,key,answer").in("user_id", ids).like("key", "taste:%").not("answer", "is", null);
   if (tq?.length) {
@@ -705,7 +708,7 @@ async function balancedRefill(admin: any, roomId: string, media: "movie" | "tv",
     nearby: { share: Math.round(taste.nearbyShare * 100) / 100, picked: all.filter((c) => c.arm === "nearby").length, arms: taste.arms, islands: taste.islands.length },
     embedded: everyone.filter((c) => c.vec).length };
 }
-const label = (s: any) => s.status === "watched" ? (s.liked === false ? "watched, disliked" : s.liked ? "watched, LOVED" : "watched") : s.status === "no" ? "not interested" : s.status === "want" ? "wants to watch" : "maybe";
+const label = (s: any) => s.status === "watched" ? seenLine(s) : s.status === "no" ? "not interested" : s.status === "want" ? "wants to watch" : "maybe";
 
 // Keeps stored titles current: fills the new detail columns for older titles, and re-checks running series weekly
 // (that's what spots a new season). Called by a daily cron with the x-cron secret; each call does up to `n` titles.
@@ -877,7 +880,7 @@ ${room?.learned_summary || "(nothing yet)"}
 Their history so far (most recent first):
 ${history || "(nothing yet)"}
 
-How to read the history: everything here is a light hint, not a rule. "Not interested" and "disliked" lean away from that kind of thing; "wants", "maybe" and "loved" lean towards it. People don't want the same kind of entertainment every day — keep plenty of variety and room for happy surprises.
+How to read the history: everything here is a light hint, not a rule. "Not interested" and "Seen, didn't like it" lean away from that kind of thing; "wants", "maybe" and "Seen, liked it" lean towards it; "Seen, meh" means it was just OK (neither towards nor away). People don't want the same kind of entertainment every day — keep plenty of variety and room for happy surprises.
 ${custom ? `Their own category for tonight, in their words: "${mood}". Make nearly all picks clearly fit this, interpreting it generously and creatively.\n` : mood ? `Tonight's mood: ${mood}. Make most picks fit this mood.\n` : ""}
 Suggest ${count + 6} ${kind} as a deliberate mix:
 - ${nFit} with kind "fit": likely to suit all of them.
@@ -984,7 +987,7 @@ Swipes (most recent first):
 ${history}
 
 Write 3-5 short plain-English bullet points (max 90 words total). Mention clear patterns per person where they differ, shared likes, and clear dislikes.
-Be careful: "maybe" is mildly positive, one swipe is not a pattern, and people like variety — don't over-generalise.
+Be careful: "maybe" is mildly positive, "Seen, meh" is neutral (it was just OK), one swipe is not a pattern, and people like variety — don't over-generalise.
 Return JSON: {"summary": string} with bullets separated by newlines, each starting with "• ".`;
       const g = await gemini(prompt, "summary");
       const summary = String(g.summary ?? "").trim();
