@@ -1949,10 +1949,11 @@ const simAhead = new Map();
 let aheadT = null;
 // The same moment also readies the card's ▶ Trailer and ⓘ: the trailer's link and picture, who made it and who's in it,
 // the blurred backdrop, and the first few faces (about 150-250 KB a card, mostly pictures). The YouTube player itself
-// only loads on the tap; loading it for every card would cost far more.
+// loads only once a card has stayed on top for 2 seconds (readyPlayerSoon, with the trailers below).
 const infoAhead = new Set();
 function loadAhead(t) {
   clearTimeout(aheadT);
+  readyPlayerSoon(t);
   if (!t || t.qcard || !/^(movie|tv):\d+$/.test(String(t.id)) || (simAhead.has(t.id) && infoAhead.has(t.id))) return;
   aheadT = setTimeout(() => {
     if (SIM || S.deck[0]?.id !== t.id || navigator.onLine === false) return;
@@ -2507,8 +2508,13 @@ function askLiked(t) {
 }
 
 // ---------- trailers: TMDB's best YouTube video, played in a sheet; YouTube search if TMDB has none ----------
-// The link is usually ready before the tap (loadAhead, below), so the sheet opens on the trailer's own picture and
-// the player starts once the slide-up has finished (loading it mid-slide makes the slide stutter).
+// The link is usually ready before the tap (loadAhead, above), so the sheet opens on the trailer's own picture.
+// One YouTube player lives outside the sheet for the whole session (#yt-dock, built here so an older index.html works).
+// When a swipe card has stayed on top for 2 seconds, that card's trailer is loaded into it with no video yet: YouTube's
+// page and player code are in, so a tap only has to start the video. While open, the player sits exactly over the
+// sheet's picture box and follows it (an iframe moved into the sheet would load again from zero). With no ready player,
+// the tap loads it as before, once the slide-up has finished (loading mid-slide makes the slide stutter).
+// Later step, not built: also fetch the first seconds of video during those 2 seconds (more data per card).
 const trailers = new Map(), trailerKnown = new Map(); // title id → promise of { key, name } | null / the answer once in
 function trailerFor(t) {
   if (!trailers.has(t.id)) trailers.set(t.id, fn({ action: "trailer", tmdb_id: t.tmdb_id, media_type: t.media_type })
@@ -2523,18 +2529,90 @@ function warmYouTube() { // open the connections early, once a session
     const l = document.createElement("link"); l.rel = "preconnect"; l.href = h; l.crossOrigin = ""; document.head.appendChild(l);
   }
 }
+const YT = "https://www.youtube-nocookie.com";
+// the player: key = its trailer, ready = YouTube's player answered, wantPlay = play as soon as it's ready, shown = over the sheet
+const PL = { el: null, frame: null, key: null, ready: false, wantPlay: false, shown: false, raf: 0, poll: 0, dwell: null };
+function playerDock() {
+  if (PL.el) return PL.el;
+  const d = document.createElement("div"); d.id = "yt-dock";
+  // hidden = see-through, untouchable and still on screen (players off screen or display:none are held back by the phone)
+  d.style.cssText = "position:fixed;left:0;top:0;width:320px;height:180px;opacity:0;pointer-events:none;z-index:29;border-radius:12px;overflow:hidden;background:#000;transform-origin:0 0";
+  const f = document.createElement("iframe");
+  f.title = "Trailer"; f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen"; f.allowFullscreen = true;
+  f.style.cssText = "width:100%;height:100%;border:0;display:block";
+  f.onload = () => { if (PL.key) playerListen(); };
+  d.appendChild(f); document.body.appendChild(d);
+  PL.el = d; PL.frame = f;
+  return d;
+}
+const playerSay = (func, args = []) => { try { PL.frame?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args }), YT); } catch {} };
+// YouTube's player only talks back once told someone is listening; say so until it answers
+function playerListen() {
+  clearInterval(PL.poll); let n = 0;
+  const hi = () => { try { PL.frame?.contentWindow?.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), YT); } catch {} };
+  hi(); PL.poll = setInterval(() => { if (PL.ready || ++n > 40) clearInterval(PL.poll); else hi(); }, 250);
+}
+window.addEventListener("message", (e) => {
+  if (e.origin !== YT || !PL.frame || e.source !== PL.frame.contentWindow) return;
+  let m; try { m = typeof e.data === "string" ? JSON.parse(e.data) : e.data; } catch { return; }
+  if (!m || !/^(onReady|initialDelivery|infoDelivery)$/.test(m.event)) return;
+  if (!PL.ready) { PL.ready = true; clearInterval(PL.poll); if (PL.wantPlay) { PL.wantPlay = false; playerSay("playVideo"); } }
+});
+// load a trailer into the player; autoplay = start by itself once in (used when nothing was readied ahead)
+function playerLoad(key, autoplay) {
+  playerDock();
+  PL.key = key; PL.ready = false; PL.wantPlay = false; clearInterval(PL.poll);
+  PL.frame.src = `${YT}/embed/${encodeURIComponent(key)}?enablejsapi=1&playsinline=1&rel=0${autoplay ? "&autoplay=1" : ""}&origin=${encodeURIComponent(location.origin)}`;
+}
+// after 2 seconds with this card on top of the deck, load its trailer's player (no video yet)
+function readyPlayerSoon(t) {
+  clearTimeout(PL.dwell);
+  if (!t || t.qcard || !/^(movie|tv):\d+$/.test(String(t.id))) return;
+  PL.dwell = setTimeout(() => {
+    const still = () => !SIM && S.deck[0]?.id === t.id && !$("tab-swipe").classList.contains("hidden") && !document.hidden;
+    if (!still() || navigator.onLine === false || navigator.connection?.saveData || PL.shown) return;
+    trailerFor(t).then((v) => { if (v && v.key !== PL.key && still() && !PL.shown) { warmYouTube(); playerLoad(v.key, false); } });
+  }, 2000);
+}
+// keep the player over the sheet's picture box, frame by frame (it moves with the slide, a drag and the sheet's scroll)
+function playerFollow() {
+  cancelAnimationFrame(PL.raf);
+  const step = () => {
+    if (!PL.shown) return;
+    const box = $("sheet-body").querySelector(".trailer-box");
+    if (!box || !sheetIsOpen()) return playerHide();
+    const r = box.getBoundingClientRect(), s = PL.el.style;
+    s.width = r.width + "px"; s.height = r.height + "px"; s.transform = `translate(${r.left}px,${r.top}px)`;
+    PL.raf = requestAnimationFrame(step);
+  };
+  step();
+}
+function playerShow() {
+  PL.shown = true; const s = PL.el.style;
+  s.opacity = "1"; s.pointerEvents = "auto"; playerFollow();
+}
+// out of sight and stopped; the trailer stays loaded, so opening it again starts straight away too
+function playerHide() {
+  if (!PL.el || !PL.shown) return;
+  PL.shown = false; PL.wantPlay = false; cancelAnimationFrame(PL.raf);
+  const s = PL.el.style; s.opacity = "0"; s.pointerEvents = "none"; s.transform = ""; s.width = "320px"; s.height = "180px";
+  playerSay("pauseVideo"); playerSay("seekTo", [0, true]);
+}
 async function playTrailer(t) {
   if (!t) return;
   const search = `https://www.youtube.com/results?search_query=${encodeURIComponent(`${t.title} ${t.year || ""} ${t.media_type === "tv" ? "series" : ""} trailer`)}`;
   const p = trailerFor(t), known = trailerKnown.get(t.id), tok = ++trailerTok;
-  warmYouTube();
+  warmYouTube(); clearTimeout(PL.dwell);
   const opened = sheet(`<h3 style="margin:0">▶ ${esc(t.title)} <span class="muted">${t.year || ""}</span></h3><div class="trailer-box"${known ? ` style="background-image:url(${ytThumb(known.key)})"` : ""}><i class="tb-wait"></i></div>`, () => {});
   const body = $("sheet-body");
+  const box0 = body.querySelector(".trailer-box");
+  // readied ahead: it rides up with the sheet and plays once the slide has landed
+  if (known && PL.key === known.key) { playerShow(); opened.then(() => { if (tok !== trailerTok || !PL.shown) return; if (PL.ready) playerSay("playVideo"); else PL.wantPlay = true; }); }
   const [v] = await Promise.all([p, opened]);
-  const el = body.querySelector(".trailer-box"); if (!el || !sheetIsOpen() || tok !== trailerTok) return;
+  const el = body.querySelector(".trailer-box"); if (!el || el !== box0 || !sheetIsOpen() || tok !== trailerTok) return;
   if (!v) { el.outerHTML = `<div class="muted small">No trailer listed for this one.</div><a class="btn btn-dark" href="${search}" target="_blank" rel="noopener">Search YouTube ↗</a>`; return; }
   el.style.backgroundImage = `url(${ytThumb(v.key)})`;
-  el.insertAdjacentHTML("beforeend", `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(v.key)}?autoplay=1&playsinline=1&rel=0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>`);
+  if (!PL.shown) { playerLoad(v.key, true); playerShow(); }
   el.insertAdjacentHTML("afterend", `<a class="btn btn-dark" href="https://www.youtube.com/watch?v=${encodeURIComponent(v.key)}" target="_blank" rel="noopener">Open in YouTube ↗</a>`);
 }
 
@@ -2573,7 +2651,7 @@ function closeSheet(o = {}) {
   const wrap = $("sheet"), body = $("sheet-body"), dim = sheetDim();
   if (wrap.classList.contains("hidden")) return Promise.resolve();
   if (SH.state === "closing") return SH.closing;
-  body.querySelector("iframe")?.remove(); // stop the trailer at once
+  body.querySelector("iframe")?.remove(); playerHide(); // stop the trailer at once
   flyBack();
   const tok = ++SH.tok, from = o.from ?? Mv.slideOf(body), dimFrom = +getComputedStyle(dim).opacity;
   sheetStop(); SH.state = "closing";
