@@ -2702,22 +2702,30 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------- undo the last swipe (Tinder's rewind): one step back, offered for 3 seconds ----------
-// (Dec 19 2026) The card you just swiped shrinks into the deck's top-left corner (like the iPhone's screenshot thumbnail):
-// its poster, a dot in the colour of your answer and a yellow back arrow, with a yellow ring that runs out in 3 s.
-// The next swipe swaps it straight away; tapping it brings the card back on top. Top left keeps it clear of the
-// card's ▶ Trailer row, the MAYBE label and where down swipes start. Built in JS, so an older cached index.html still works.
+// (Dec 19 2026) The card you just swiped shrinks down to the bottom-left corner, over the Swipe tab (like the iPhone's
+// screenshot thumbnail): its poster, a dot in the colour of your answer and a yellow back arrow, with a yellow ring that
+// runs out in 3 s. The next swipe swaps it straight away; tapping it brings the card back on top. It straddles the card's
+// bottom edge and the tab bar, so it covers only the tab you're already on and stays clear of ▶ Trailer, ⓘ, MAYBE and
+// where down swipes start. It lives on <body> (the swipe tab clips anything below the card), placed from the deck's
+// bottom-left corner each time. Built in JS, so an older cached index.html still works.
 const RW_MS = 3000, RW_DOT = { no: ["no", "✕"], want: ["want", "♥"], watched: ["seen", "✓"], maybe: ["maybe", "?"] };
-for (const id of ["btn-undo", "sim-undo"]) { const b = $(id); if (b) { b.className = "rewind hidden"; b.textContent = ""; b.title = ""; b.setAttribute("aria-label", "Undo last swipe"); } }
+for (const id of ["btn-undo", "sim-undo"]) {
+  const b = $(id); if (!b) continue;
+  b._wrap = b.closest(".deck-wrap"); b.className = "rewind hidden"; b.textContent = ""; b.title = ""; b.setAttribute("aria-label", "Undo last swipe");
+  document.body.appendChild(b);
+}
 function showRewind(b, t, status, onEnd) {
   if (!b || !t) return;
   clearTimeout(b._rw); b.getAnimations().forEach((a) => a.cancel());
   const [dot, sym] = RW_DOT[status] || RW_DOT.no;
+  const r = (b._wrap || $("deck-wrap")).getBoundingClientRect();
+  b.style.left = Math.round(r.left + 4) + "px"; b.style.top = Math.round(r.bottom - 12) + "px";
   b.innerHTML = `<span class="rw-p"${t.poster_path ? ` style="background-image:url(${poster(t.poster_path, "w342")})"` : ""}>${t.poster_path ? "" : `<em>${esc(t.title)}</em>`}</span>`
-    + `<svg class="rw-ring" viewBox="0 0 62 82" aria-hidden="true"><rect class="rw-track" x="2" y="2" width="58" height="78" rx="12"/><rect class="rw-left" x="2" y="2" width="58" height="78" rx="12" pathLength="100" style="animation-duration:${RW_MS}ms"/></svg>`
+    + `<svg class="rw-ring" viewBox="0 0 54 72" aria-hidden="true"><rect class="rw-track" x="2" y="2" width="50" height="68" rx="11"/><rect class="rw-left" x="2" y="2" width="50" height="68" rx="11" pathLength="100" style="animation-duration:${RW_MS}ms"/></svg>`
     + `<i class="rw-dot d-${dot}" aria-hidden="true">${sym}</i><b class="rw-go" aria-hidden="true">↶</b>`;
   b.classList.remove("hidden", "rw-out");
   if (RM.matches) b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150 });
-  else b.animate([{ transform: "translate(110px, 170px) scale(2.6) rotate(-8deg)", opacity: 0 }, { opacity: 1, offset: 0.3 }, { transform: "none", opacity: 1 }], { duration: 380, easing: "cubic-bezier(.2,.8,.2,1)" });
+  else b.animate([{ transform: "translate(120px, -260px) scale(2.6) rotate(-8deg)", opacity: 0 }, { opacity: 1, offset: 0.3 }, { transform: "none", opacity: 1 }], { duration: 380, easing: "cubic-bezier(.2,.8,.2,1)" });
   b._rw = setTimeout(() => { b.classList.add("rw-out"); b._rw = setTimeout(() => { hideRewind(b); onEnd?.(); }, 220); }, RW_MS);
 }
 function hideRewind(b) { if (!b) return; clearTimeout(b._rw); b.classList.add("hidden"); b.classList.remove("rw-out"); }
@@ -2770,7 +2778,7 @@ function coach(el) {
   const key = "coached-" + S.user.id; if (store.get(key)) return;
   store.set(key, "1");
   const w = $("deck-wrap"), tip = document.createElement("div"); tip.className = "coach";
-  tip.innerHTML = `<b>Swipe any of 4 ways</b>→ want · ← nope · ↑ seen it · ↓ maybe<br><span class="small">Seen it? Lean ↗ ${seenLabel("liked")} · ↑ ${seenLabel("meh")} · ↖ ${seenLabel("disliked")}</span><br><span class="muted small">Tap the card for more. Changed your mind? Tap the little card that pops up top left.</span><br><button class="btn btn-red sm">Got it</button>`;
+  tip.innerHTML = `<b>Swipe any of 4 ways</b>→ want · ← nope · ↑ seen it · ↓ maybe<br><span class="small">Seen it? Lean ↗ ${seenLabel("liked")} · ↑ ${seenLabel("meh")} · ↖ ${seenLabel("disliked")}</span><br><span class="muted small">Tap the card for more. Changed your mind? Tap the little card that pops up at the bottom.</span><br><button class="btn btn-red sm">Got it</button>`;
   w.appendChild(tip);
   const timers = [], stop = () => { timers.forEach(clearTimeout); legendDir(null); tip.remove(); };
   tip.querySelector("button").onclick = stop; el.addEventListener("pointerdown", stop, { once: true });
@@ -3637,6 +3645,7 @@ $("btn-recap").onclick = async () => {
 
 // ---------- tabs & media ----------
 function showTab(name) {
+  if (name !== "swipe") { hideRewind($("btn-undo")); hideRewind($("sim-undo")); }
   const was = TABS.find((t) => !$("tab-" + t).classList.contains("hidden"));
   // the Room tab's pages: tapping Room again goes back to the room page; leaving the tab closes them quietly
   if (RP.page) { if (name === "room" && was === "room") rpBack(); else if (name !== "room") rpBack({ instant: true }); }
@@ -3798,7 +3807,7 @@ $("media-seg").querySelectorAll("button").forEach((b) => b.onclick = () => {
   $("media-seg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
   buzz("select");
   startDeckSwitch(b.dataset.media === "tv" ? 1 : -1, b.dataset.media === "tv" ? "📺 Series" : "🎬 Films");
-  S.media = b.dataset.media; S.refilling = false; loadDeck(); renderMatches(); renderLibrary();
+  hideRewind($("btn-undo")); S.media = b.dataset.media; S.refilling = false; loadDeck(); renderMatches(); renderLibrary();
   if (SR.q) runSearch(SR.q); else if (!$("tab-search").classList.contains("hidden")) searchStart();
 });
 
