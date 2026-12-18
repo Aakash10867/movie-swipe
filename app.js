@@ -2324,13 +2324,13 @@ function tvDrag(card) {
 // you back to the main deck, which stays exactly where you left it. Swipes count like any swipe (matches included);
 // a left swipe on a title you'd already answered just moves on, so "not tonight" never undoes a match.
 // a phone can hold an older cached index.html while app.js always loads fresh, so build the deck's markup if it's missing
-if (!$("sim")) $("deck-wrap").insertAdjacentHTML("afterend", `<div class="sim hidden" id="sim"><div class="sim-head"><button class="sim-x" id="sim-close" aria-label="Back to your deck">✕</button><div class="sim-t"><span class="muted small">More like</span><b id="sim-title"></b></div><div class="sim-n" id="sim-count"></div></div><div class="sim-bar"><i id="sim-prog"></i></div><div class="deck-wrap sim-wrap no-legend"><div class="deck" id="simdeck"></div><button id="sim-undo" class="undo-pill hidden" title="Undo last swipe">↶ Undo</button></div></div>`);
-var SIM = null, simUndoT = null;
+if (!$("sim")) $("deck-wrap").insertAdjacentHTML("afterend", `<div class="sim hidden" id="sim"><div class="sim-head"><button class="sim-x" id="sim-close" aria-label="Back to your deck">✕</button><div class="sim-t"><span class="muted small">More like</span><b id="sim-title"></b></div><div class="sim-n" id="sim-count"></div></div><div class="sim-bar"><i id="sim-prog"></i></div><div class="deck-wrap sim-wrap no-legend"><div class="deck" id="simdeck"></div><button id="sim-undo" class="rewind hidden" aria-label="Undo last swipe"></button></div></div>`);
+var SIM = null;
 const SAID = { want: "Want", maybe: "Maybe", no: "Not tonight" };
 const saidOf = (x) => !x ? "" : x.status === "watched" ? seenLabel(verdictOf(x), false) : SAID[x.status] || "";
 async function openSimilar(t) {
   const tok = {}; SIM = { src: t, list: null, i: 0, hist: [], tok };
-  clearTimeout(simUndoT); $("sim-undo").classList.add("hidden");
+  hideRewind($("sim-undo"));
   $("tab-swipe").classList.add("sim-on"); $("sim").classList.remove("hidden");
   $("sim-title").textContent = t.title; $("sim-count").textContent = ""; $("sim-prog").style.width = "0%";
   $("simdeck").innerHTML = `<div class="empty"><div class="sk sk-card" aria-hidden="true"></div><div>Finding titles like <b>${esc(t.title)}</b>…</div></div>`;
@@ -2442,12 +2442,11 @@ function simDecide(t, status, liked = null) {
     if (S.deck.some((x) => x.id === t.id)) { S.deck = S.deck.filter((x) => x.id !== t.id); saveSnap(); }
     S.session.swipes++; if (S.session.swipes % 20 === 0) maybeLearn();
   }
-  const b = $("sim-undo"); b.classList.remove("hidden"); b.style.animation = "none"; void b.offsetWidth; b.style.animation = "";
-  clearTimeout(simUndoT); simUndoT = setTimeout(() => b.classList.add("hidden"), 8000);
+  showRewind($("sim-undo"), t, status);
   renderSim();
 }
 async function simUndo() {
-  clearTimeout(simUndoT); $("sim-undo").classList.add("hidden");
+  hideRewind($("sim-undo"));
   const u = SIM?.hist.pop(); if (!u) return;
   SIM.i = Math.max(0, SIM.i - 1); renderSim();
   const el = $("simdeck").querySelector(".card:not(.back)");
@@ -2459,8 +2458,8 @@ async function simUndo() {
 }
 function closeSimilar() {
   if (!SIM) return;
-  SIM = null; clearTimeout(simUndoT);
-  $("sim").classList.add("hidden"); $("tab-swipe").classList.remove("sim-on"); $("simdeck").innerHTML = ""; $("sim-undo").classList.add("hidden");
+  SIM = null; hideRewind($("sim-undo"));
+  $("sim").classList.add("hidden"); $("tab-swipe").classList.remove("sim-on"); $("simdeck").innerHTML = "";
   renderDeck(); moveChipPill(false);
 }
 $("sim-close").onclick = () => closeSimilar();
@@ -2702,17 +2701,34 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault(); fling(el, dir, top);
 });
 
-// ---------- undo the last swipe (Tinder's rewind): one step back, offered for a few seconds ----------
-let undoT;
+// ---------- undo the last swipe (Tinder's rewind): one step back, offered for 3 seconds ----------
+// (Dec 19 2026) The card you just swiped shrinks into the deck's top-left corner (like the iPhone's screenshot thumbnail):
+// its poster, a dot in the colour of your answer and a yellow back arrow, with a yellow ring that runs out in 3 s.
+// The next swipe swaps it straight away; tapping it brings the card back on top. Top left keeps it clear of the
+// card's ▶ Trailer row, the MAYBE label and where down swipes start. Built in JS, so an older cached index.html still works.
+const RW_MS = 3000, RW_DOT = { no: ["no", "✕"], want: ["want", "♥"], watched: ["seen", "✓"], maybe: ["maybe", "?"] };
+for (const id of ["btn-undo", "sim-undo"]) { const b = $(id); if (b) { b.className = "rewind hidden"; b.textContent = ""; b.title = ""; b.setAttribute("aria-label", "Undo last swipe"); } }
+function showRewind(b, t, status, onEnd) {
+  if (!b || !t) return;
+  clearTimeout(b._rw); b.getAnimations().forEach((a) => a.cancel());
+  const [dot, sym] = RW_DOT[status] || RW_DOT.no;
+  b.innerHTML = `<span class="rw-p"${t.poster_path ? ` style="background-image:url(${poster(t.poster_path, "w342")})"` : ""}>${t.poster_path ? "" : `<em>${esc(t.title)}</em>`}</span>`
+    + `<svg class="rw-ring" viewBox="0 0 62 82" aria-hidden="true"><rect class="rw-track" x="2" y="2" width="58" height="78" rx="12"/><rect class="rw-left" x="2" y="2" width="58" height="78" rx="12" pathLength="100" style="animation-duration:${RW_MS}ms"/></svg>`
+    + `<i class="rw-dot d-${dot}" aria-hidden="true">${sym}</i><b class="rw-go" aria-hidden="true">↶</b>`;
+  b.classList.remove("hidden", "rw-out");
+  if (RM.matches) b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150 });
+  else b.animate([{ transform: "translate(110px, 170px) scale(2.6) rotate(-8deg)", opacity: 0 }, { opacity: 1, offset: 0.3 }, { transform: "none", opacity: 1 }], { duration: 380, easing: "cubic-bezier(.2,.8,.2,1)" });
+  b._rw = setTimeout(() => { b.classList.add("rw-out"); b._rw = setTimeout(() => { hideRewind(b); onEnd?.(); }, 220); }, RW_MS);
+}
+function hideRewind(b) { if (!b) return; clearTimeout(b._rw); b.classList.add("hidden"); b.classList.remove("rw-out"); }
 function offerUndo() {
-  const b = $("btn-undo"); b.classList.remove("hidden");
-  b.style.animation = "none"; void b.offsetWidth; b.style.animation = "";
-  clearTimeout(undoT); undoT = setTimeout(() => { b.classList.add("hidden"); S.lastSwipe = null; }, 8000);
+  const u = S.lastSwipe;
+  showRewind($("btn-undo"), u?.t, u?.status, () => { if (S.lastSwipe === u) S.lastSwipe = null; });
 }
 $("btn-undo").onclick = () => undoSwipe();
 $("btn-replay-tips").onclick = () => replayTips();
 async function undoSwipe() {
-  const u = S.lastSwipe; clearTimeout(undoT); $("btn-undo").classList.add("hidden");
+  const u = S.lastSwipe; hideRewind($("btn-undo"));
   if (!u || u.media !== S.media) { S.lastSwipe = null; return; }
   S.lastSwipe = null; u.undone = true;
   const t = u.t, id = t.id;
@@ -2754,7 +2770,7 @@ function coach(el) {
   const key = "coached-" + S.user.id; if (store.get(key)) return;
   store.set(key, "1");
   const w = $("deck-wrap"), tip = document.createElement("div"); tip.className = "coach";
-  tip.innerHTML = `<b>Swipe any of 4 ways</b>→ want · ← nope · ↑ seen it · ↓ maybe<br><span class="small">Seen it? Lean ↗ ${seenLabel("liked")} · ↑ ${seenLabel("meh")} · ↖ ${seenLabel("disliked")}</span><br><span class="muted small">Tap the card for more. Changed your mind? Undo appears below.</span><br><button class="btn btn-red sm">Got it</button>`;
+  tip.innerHTML = `<b>Swipe any of 4 ways</b>→ want · ← nope · ↑ seen it · ↓ maybe<br><span class="small">Seen it? Lean ↗ ${seenLabel("liked")} · ↑ ${seenLabel("meh")} · ↖ ${seenLabel("disliked")}</span><br><span class="muted small">Tap the card for more. Changed your mind? Tap the little card that pops up top left.</span><br><button class="btn btn-red sm">Got it</button>`;
   w.appendChild(tip);
   const timers = [], stop = () => { timers.forEach(clearTimeout); legendDir(null); tip.remove(); };
   tip.querySelector("button").onclick = stop; el.addEventListener("pointerdown", stop, { once: true });
@@ -6882,7 +6898,7 @@ document.querySelectorAll(".bottom button").forEach((b) => {
 // bar; not on posters or the swipe card, which press in instead. On touch it waits a moment, so starting a scroll
 // doesn't flash every row the finger passes.
 (function ripple() {
-  const SEL = ".btn, .mbtn, .see, .chips button, .seg button, .mrow, .qm-row, .bottom button, .usher-btn, .card .pill, .card .info-btn, .sim-x, .u-x, .room-btn, .rs-row, .u-mode, .q-opts button, .q-row, .q-pc, .q-chip, .u-pmenu button, .q-type button, .undo-pill, .toast .undo, .person-pill, .vb button, .kick";
+  const SEL = ".btn, .mbtn, .see, .chips button, .seg button, .mrow, .qm-row, .bottom button, .usher-btn, .card .pill, .card .info-btn, .sim-x, .u-x, .room-btn, .rs-row, .u-mode, .q-opts button, .q-row, .q-pc, .q-chip, .u-pmenu button, .q-type button, .toast .undo, .person-pill, .vb button, .kick";
   let cur = null;
   function host(el) {
     const h = el.matches(".bottom button") ? el.querySelector(".ic") || el : el;
