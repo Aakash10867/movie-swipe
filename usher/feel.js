@@ -2,14 +2,17 @@
 //
 // Philosophy (owner, Dec 18-19 2026, "Usher × Feel" plan, "Build with your picks"):
 //   - Feeling is a soft target, never a firm limit: it moves titles forward or back, it never cuts one.
-//   - Each saved feel (titles.feel) has a remembered spot on the map, dot = [heavy, intense] on 1-9 scales
-//     (heavy: Paddington 2 = 1 ... Grave of the Fireflies = 9; intense: Lost in Translation = 1 ... Mad Max: Fury Road = 9),
+//   - Each saved feel (titles.feel) has a remembered spot on the map, dot = [heavy, intense] on 1-9 scales. Since Dec 19
+//     (v2 axes, "Switch the map") heavy means dark (Bright 1, Paddington 2 ... Dark 9, Grave of the Fireflies) and
+//     intense means energy (Chill 1, Lost in Translation ... Wild 9, Mad Max: Fury Road): two separate scales. f.funny
+//     (1-9) is a third, hidden one for "Laughs or serious?".
 //     and up to 6 feeling tiles with a strength 1-3. Since Dec 19 the tiles are free words; f.base keeps the strength of
 //     each of the 30 base words behind them, which is what the questions here use.
 //   - Feeling questions join the story questions in the same shape (question, answers, tags), but only once a story
 //     question has been answered, only when most titles up front are scored, and they win only when story questions stop
 //     telling the titles apart. Kinds: a pair of feelings ("Cozy or thrilling tonight?"), the ending ("How should it leave
-//     you?"), the ride ("Steady or a rollercoaster?"), and a tap on the map ("Where should it leave you?", at most once).
+//     you?"), the ride ("Steady or a rollercoaster?"), laughs ("Laughs or serious?") and a tap on the map ("Where should
+//     it leave you?", at most once).
 //   - Just me: the map question only when it helps (the titles up front are spread far apart on the map).
 //   - Movie night: everyone places a ring on their own phone first; titles in the overlap come first, then any ring
 //     (like Spotify Blend: "maximize the joy", everyone is represented). No overlap: "Meet halfway" first, then "One from each".
@@ -138,6 +141,16 @@ export function rideQuestion(feels) {
   }
   return { key: "feel:ride", question: "Steady or a rollercoaster?", answers: ["🛶 Steady", "🎢 A rollercoaster"], tags, source: "feel" };
 }
+/** Laughs or serious, from the hidden funny score; only when the titles up front differ on it. */
+export function funnyQuestion(top, feels) {
+  const fs = top.map((id) => num(feels.get(id)?.funny)).filter((v) => v != null);
+  if (fs.length < 4 || fs.length < top.length * SCORED_SHARE) return null;
+  const hi = fs.filter((v) => v >= 6).length, lo = fs.filter((v) => v <= 3).length;
+  if (hi < 2 || lo < 2) return null;
+  const tags = new Map();
+  for (const [id, f] of feels) { const v = num(f?.funny); if (v == null) continue; tags.set(id, v >= 6 ? [0] : v <= 3 ? [1] : [0, 1]); }
+  return { key: "feel:funny", question: "Laughs or serious?", answers: ["😂 Laughs", "🎭 Serious"], tags, source: "feel" };
+}
 /** The feeling questions worth considering for the titles up front now (none when too few are scored). */
 export function questionsFor(top, feels, asked = new Set()) {
   if (scored(top, feels) < SCORED_SHARE) return [];
@@ -145,6 +158,7 @@ export function questionsFor(top, feels, asked = new Set()) {
   const out = [];
   if (!asked.has("feel:ending")) out.push(endingQuestion(feels));
   if (!asked.has("feel:ride")) out.push(rideQuestion(feels));
+  if (!asked.has("feel:funny")) { const q = funnyQuestion(top, feels); if (q) out.push(q); }
   const p = pairQuestion(top, feels, skip); if (p && !asked.has(p.key)) out.push(p);
   return out;
 }
@@ -187,10 +201,10 @@ export function pickEach(ranked, spots, feels, n = 3) {
   for (const id of ranked) { if (out.length >= n) break; if (!out.includes(id)) out.push(id); }
   return out;
 }
-/** A spot in a few words: "light and calm", "heavy and intense", "in between". */
+/** A spot in a few words, in the map's own words: "bright and chill", "dark and wild", "in between". */
 export function spotWords(p) {
   if (!p) return "";
-  const h = p[0] < 4 ? "light" : p[0] > 6 ? "heavy" : "", i = p[1] < 4 ? "calm" : p[1] > 6 ? "intense" : "";
+  const h = p[0] < 4 ? "bright" : p[0] > 6 ? "dark" : "", i = p[1] < 4 ? "chill" : p[1] > 6 ? "wild" : "";
   return h && i ? `${h} and ${i}` : h || i || "in between";
 }
 

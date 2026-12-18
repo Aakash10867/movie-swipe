@@ -2108,7 +2108,8 @@ function cardActs(box, topOf, opt = {}) {
 cardActs($("deck"), () => S.deck[0]);
 
 // ---------- How it feels (Dec 19 2026) ----------
-// A map of how watching it feels: across from calm to intense, down from light to heavy. A small ring where it starts, a
+// A map of how watching it feels: across from chill to wild (pace), down from bright to dark (mood); since Dec 19 the two
+// are separate scales (the first map, light-heavy x calm-intense, moved together). A small ring where it starts, a
 // trail through its strongest stretch, and a bright dot where it leaves you (40% the strongest moment, 40% the ending,
 // 20% overall: the peak-end rule). Every other title is a faint dot behind it. Under the map, 3 to 6 feelings in the
 // title's own words (since Dec 19), each with a 3-step bar. Scored by the feel function (a writer and a checker; the map
@@ -2153,7 +2154,7 @@ function feelFetch(t) {
   })().finally(() => FEEL.fly.delete(t.id)));
   return FEEL.fly.get(t.id);
 }
-// every scored title's dot, [intense, heavy], kept for 10 minutes
+// every scored title's dot, [wild, dark], kept for 10 minutes
 function feelDots() {
   if (!FEEL.dotsP || Date.now() - FEEL.dotsAt > 600000) {
     FEEL.dotsAt = Date.now();
@@ -2176,7 +2177,7 @@ function feelScale(dots) {
 let feelUid = 0;
 async function feelView(body, t) {
   const tok = body._fk = {};
-  body.innerHTML = `<div class="fm"><div class="fm-bg"></div><svg class="fm-svg" aria-hidden="true"></svg><span class="fm-ax fm-l">Light</span><span class="fm-ax fm-h">Heavy</span><span class="fm-ax fm-c">Calm</span><span class="fm-ax fm-i">Intense</span></div><div class="ftiles">${'<div class="ft sk"></div>'.repeat(6)}</div>`;
+  body.innerHTML = `<div class="fm"><div class="fm-bg"></div><svg class="fm-svg" aria-hidden="true"></svg><span class="fm-ax fm-l">Bright</span><span class="fm-ax fm-h">Dark</span><span class="fm-ax fm-c">Chill</span><span class="fm-ax fm-i">Wild</span></div><div class="ftiles">${'<div class="ft sk"></div>'.repeat(6)}</div>`;
   const fm = body.querySelector(".fm"), svg = fm.querySelector("svg");
   const W = Math.round(fm.clientWidth || 320), H = Math.round(W * 0.6);
   fm.style.height = H + "px"; svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
@@ -4894,7 +4895,7 @@ async function applyFeelWish(fun) {
   if (U.fun !== fun) return;
   fun.setFeel(t); paintWall(); nightWall();
 }
-// the map: across calm to intense, down light to heavy (the same as the Feel button), drawn 100 x 60
+// the map: across chill to wild, down bright to dark (the same as the Feel button), drawn 100 x 60
 const RING_C = ["#ffffff", "#ff5c8a", "#2ec4b6", "#f6b73c", "#5b8def"];
 const padXY = (p) => [4 + (p[1] - 1) / 8 * 92, 4 + (p[0] - 1) / 8 * 52];
 function feelPad({ dots = [], rings = [], pick = null, nums = [], cls = "" } = {}) {
@@ -4904,7 +4905,7 @@ function feelPad({ dots = [], rings = [], pick = null, nums = [], cls = "" } = {
     <g class="fm-dots">${dots.map((p) => { const [x, y] = padXY(p); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r=".9"/>`; }).join("")}</g>
     ${rings.map((g) => ring(g.p, g.c, g.dash)).join("")}${pick ? ring(pick, "#ffffff") + (() => { const [x, y] = padXY(pick); return `<circle class="fm-pin" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.6"/>`; })() : ""}
     ${nums.map((n) => { const [x, y] = padXY(n.p); return `<g class="fm-num"><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2"/><text x="${x.toFixed(1)}" y="${(y + 1.2).toFixed(1)}">${esc(n.t)}</text></g>`; }).join("")}
-  </svg><span class="fm-ax fm-l">Light</span><span class="fm-ax fm-h">Heavy</span><span class="fm-ax fm-c">Calm</span><span class="fm-ax fm-i">Intense</span></div>`;
+  </svg><span class="fm-ax fm-l">Bright</span><span class="fm-ax fm-h">Dark</span><span class="fm-ax fm-c">Chill</span><span class="fm-ax fm-i">Wild</span></div>`;
 }
 function padSpot(el, e) {
   const b = el.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * 100, y = (e.clientY - b.top) / b.height * 60;

@@ -6,7 +6,11 @@
 //     The test showed B says yes to almost every word, so it is used only to drop hard words and clearly wrong ones.
 //     On screen: words rated 2+ that pass, most distinctive first (words already common in the catalogue go later),
 //     at most 6, never fewer than 3 (base words fill in). Hidden: base levels for Usher's questions and the check films.
-//   - The map learns from side-by-side calls ("which is heavier? which is more intense?"): each scored title is compared
+//   - v2 axes (Dec 19, owner "Switch the map"): across is energy (chill to fast), down is dark (bright to dark), separate
+//     scales that move together at 0.05 in a test where the first pair (heavy, intense) moved together at 0.77. Plus a
+//     hidden funny score (1-9) for Usher. Field names stay heavy / intense in code and data. feel.axes = 2 marks a title
+//     on the new axes; older ones are moved by remapRound (spots and funny only, the words stay).
+//   - The map learns from side-by-side calls ("which is darker? which is faster?"): each scored title is compared
 //     with 3 near titles and 3 random ones, every pair asked twice with A and B swapped (the "more intense" call flipped
 //     1 time in 5 in the test, so calls that contradict each other are dropped). Every night all dots are refitted
 //     (Bradley-Terry, the title's own placement as the prior): in the test this matched held-out calls 87% / 80% against
@@ -16,12 +20,12 @@
 //   soon  { ids }        a card sat on top of the deck for 2 s: these join the fast lane, scored within a minute
 //   tick  (cron, x-cron) every minute: the fast lane (any time), the first fill (1-7 AM IST, held until the owner's OK) and
 //                        the map's side-by-side calls and refit (1-7 AM IST, every 10 minutes while titles need them)
-//   admin (x-cron)       {ids} score now; rescore: every older feel back on the fast lane; pairs {calls}; refit
+//   admin (x-cron)       {ids} score now; rescore: every older feel back on the fast lane; pairs {calls}; refit; remap {calls}
 // Queue: public.feel_queue (waiting -> one -> done, aside after 3 failures). Calls: public.feel_calls (cap + auto pause).
 // Settings: server_keys('feel') = { backfill: bool, paused_until }. The first fill stays off until the 20-title check.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { gfetch, GEMINI_KEYS, firstGood } from "../_shared/gemini.ts";
-import { AXES, CHECKS, FAM_TEXT, FAMILIES, FAMILY_OF, WORDS, type Check } from "./vocab.ts";
+import { AXES, AXES_V, CHECKS, FAM_TEXT, FAMILIES, FAMILY_OF, WORDS, type Check } from "./vocab.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -52,11 +56,12 @@ function line(n: number, t: T | Check) {
     t.cert ? `rated ${t.cert}` : "", t.keywords?.length ? `keywords: ${t.keywords.slice(0, 12).join(", ")}` : "",
     t.overview ? `about: ${t.overview.slice(0, 450)}` : ""].filter(Boolean).join(" | ");
 }
-const MAP_TEXT = `Two map scales, 1 to 9, pinned to reference films (place a title by comparing it with them, never by guessing a number):
-heavy (1 light, 9 heavy): ${AXES.heavy}
-intense (1 calm, 9 intense): ${AXES.intense}
-Give four spots: "start" (how the opening feels), "peak" (the strongest stretch), "end" (how the ending leaves you), "overall". For a series, Season 1 only, from the first episode to how the season leaves you.`;
-const SPOTS = `"start":{"heavy":3,"intense":4},"peak":{"heavy":6,"intense":7},"end":{"heavy":5,"intense":5},"overall":{"heavy":4,"intense":5}`;
+const MAP_TEXT = `Two map scales, 1 to 9, pinned to reference films (place a title by comparing it with the pins, never by guessing a number). The two are separate: judge each on its own.
+- ${AXES.heavy}
+- ${AXES.intense}
+Give four spots: "start" (how the opening feels), "peak" (the strongest stretch), "end" (how the ending leaves you), "overall". For a series, Season 1 only, from the first episode to how the season leaves you.
+Also give "funny", 1 to 9, for the whole watch: ${AXES.funny}`;
+const SPOTS = `"start":{"dark":3,"energy":4},"peak":{"dark":6,"energy":7},"end":{"dark":5,"energy":5},"overall":{"dark":4,"energy":5},"funny":3`;
 function writePrompt(items: (T | Check)[], common: string[]) {
   return `You describe how films and series FEEL to sit through, for a movie-night app. People pick what to watch from this, so be precise and true.
 
@@ -91,14 +96,26 @@ ${items.map((x, i) => `${line(i + 1, x.t)}\n   words: ${x.words.join(", ")}`).jo
 JSON only: {"titles":[{"n":1,"known":"well","words":[{"word":"Bubbly","level":2,"plain":true}],${SPOTS}}]}`;
 }
 function pairsPrompt(pairs: [Pick<T, "title" | "year" | "media_type">, Pick<T, "title" | "year" | "media_type">][]) {
-  return `For a movie-night app, compare how pairs of films and series FEEL to sit through.
-heavy = how emotionally heavy it is (light and easy vs sad, dark, draining). intense = how gripping and high-energy it is (calm vs edge of your seat).
-For each pair, answer which is heavier (A, B or same) and which is more intense (A, B or same), for the whole watch. Answer "same" only when they are truly close.
+  return `For a movie-night app, compare how pairs of films and series FEEL to sit through, for the whole watch.
+darker = which leaves you in a darker mood (sad, grim, bleak) rather than a bright, happy one. Colour only, not speed.
+faster = which has more pace and adrenaline (pulse-pounding rather than slow and chill). Speed only, not colour.
+For each pair answer A, B or same for each. Answer "same" only when they are truly close.
 
 Pairs:
 ${pairs.map(([a, b], i) => `${i + 1}. A: ${nameOf(a)}   B: ${nameOf(b)}`).join("\n")}
 
-JSON only: {"pairs":[{"n":1,"heavy":"A","intense":"same"}]}`;
+JSON only: {"pairs":[{"n":1,"darker":"A","faster":"same"}]}`;
+}
+// v2 axes for a title already scored on the first map: only its spots and funny, from the same scales as the writer
+function remapPrompt(items: T[]) {
+  return `You place films and series on a map of how they FEEL to sit through, for a movie-night app. Be precise and true.
+
+${MAP_TEXT}
+
+Titles:
+${items.map((t, i) => line(i + 1, t)).join("\n")}
+
+JSON only: {"titles":[{"n":1,${SPOTS}}]}`;
 }
 
 // ---------- one Gemini call ----------
@@ -147,13 +164,13 @@ const nOf = (x: any, i: number) => (Number(x?.n) || i + 1) - 1;
 
 // ---------- cleaning and combining answers ----------
 const clamp9 = (x: unknown) => { const v = Number(x); return Number.isFinite(v) ? Math.min(9, Math.max(1, v)) : null; };
-type Spot = [number, number]; // [heavy, intense]
+type Spot = [number, number]; // [heavy, intense]: since the v2 axes, [dark, energy]
 type Spots = { start: Spot; peak: Spot; end: Spot; overall: Spot };
 type Word = { word: string; level: number; emoji: string | null; family: string; base: string | null };
-type PassA = { known: "well" | "blurb"; spots: Spots; words: Word[] };
-type PassB = { known: "well" | "blurb"; spots: Spots | null; rate: Record<string, [number, boolean]> };
+type PassA = { known: "well" | "blurb"; spots: Spots; words: Word[]; funny?: number | null; axes?: number };
+type PassB = { known: "well" | "blurb"; spots: Spots | null; rate: Record<string, [number, boolean]>; funny?: number | null; axes?: number };
 function spotsOf(a: any): Spots | null {
-  const spot = (s: any): Spot | null => { const h = clamp9(s?.heavy), i = clamp9(s?.intense); return h == null || i == null ? null : [h, i]; };
+  const spot = (s: any): Spot | null => { const h = clamp9(s?.dark ?? s?.heavy), i = clamp9(s?.energy ?? s?.intense); return h == null || i == null ? null : [h, i]; };
   const start = spot(a?.start), peak = spot(a?.peak), end = spot(a?.end);
   const overall = spot(a?.overall) ?? (start && peak && end ? [(start[0] + peak[0] + end[0]) / 3, (start[1] + peak[1] + end[1]) / 3] as Spot : null);
   return start && peak && end && overall ? { start, peak, end, overall } : null;
@@ -178,7 +195,7 @@ function cleanA(a: any): PassA | null {
     const family = String(x?.family ?? "").toLowerCase().trim();
     words.push({ word, level, emoji: oneEmoji(x?.emoji), family: family in FAMILIES ? family : base ? FAMILY_OF[base] : "mind", base });
   }
-  return words.length ? { known: a.known === "blurb" ? "blurb" : "well", spots, words } : null;
+  return words.length ? { known: a.known === "blurb" ? "blurb" : "well", spots, words, funny: clamp9(a.funny), axes: AXES_V } : null;
 }
 // a rating as a number, a numeric string or a word ("very", "clearly", "a touch", "not")
 function levelOf(v: unknown): number | null {
@@ -198,8 +215,9 @@ function cleanB(b: any): PassB | null {
   }
   // a checker that calls every word untrue has misread the task: keep its map spots, ignore its ratings
   const vals = Object.values(rate);
-  if (vals.length >= 3 && vals.every((r) => r[0] === 0)) return { known: b.known === "blurb" ? "blurb" : "well", spots: spotsOf(b), rate: {} };
-  return Object.keys(rate).length ? { known: b.known === "blurb" ? "blurb" : "well", spots: spotsOf(b), rate } : null;
+  const more = { funny: clamp9(b.funny), axes: AXES_V };
+  if (vals.length >= 3 && vals.every((r) => r[0] === 0)) return { known: b.known === "blurb" ? "blurb" : "well", spots: spotsOf(b), rate: {}, ...more };
+  return Object.keys(rate).length ? { known: b.known === "blurb" ? "blurb" : "well", spots: spotsOf(b), rate, ...more } : null;
 }
 const r1 = (x: number) => Math.round(x * 10) / 10;
 const avg = (a: Spot, b: Spot): Spot => [r1((a[0] + b[0]) / 2), r1((a[1] + b[1]) / 2)];
@@ -235,10 +253,14 @@ function combine(a: PassA | null, b: PassB | null, common: Common) {
   // hidden base levels for Usher and the check films: the strongest true word behind each base word
   const base: Record<string, number> = {};
   for (const w of a.words) if (w.base && trueB(w)) base[w.base] = Math.max(base[w.base] ?? 0, w.level);
-  const sp = (k: keyof Spots) => b?.spots ? avg(a.spots[k], b.spots[k]) : a.spots[k].map(r1) as Spot;
+  // passes saved before the v2 axes (a queue row half done at the switch) never mix with new ones
+  const bOk = !!b?.spots && (b.axes ?? 1) === (a.axes ?? 1);
+  const sp = (k: keyof Spots) => bOk ? avg(a.spots[k], b!.spots![k]) : a.spots[k].map(r1) as Spot;
   const start = sp("start"), peak = sp("peak"), end = sp("end"), overall = sp("overall");
   const map = { start, peak, end, dot: dotOf(peak, end, overall) };
+  const fs = [a.funny, bOk ? b!.funny : null].filter((x): x is number => x != null);
   return { map, place: map, tiles: shown.map((w) => [w.word, w.level, w.emoji, w.family, w.base]), base,
+    ...(fs.length ? { funny: r1(fs.reduce((x, y) => x + y, 0) / fs.length) } : {}), ...((a.axes ?? 1) === AXES_V ? { axes: AXES_V } : {}),
     conf: low ? "blurb" : "well", ...(partial ? { partial: true } : {}) };
 }
 // the hidden check film rides along with the writer: off means the batch is redone once
@@ -345,7 +367,7 @@ async function scoredTitles(): Promise<Pt[]> {
   const out: Pt[] = [];
   for (let from = 0; ; from += 1000) {
     const { data } = await admin.from("titles").select("id,title,year,media_type,feel").eq("feel_v", FEEL_V).range(from, from + 999);
-    for (const t of data ?? []) if (t.feel?.place?.dot) out.push({ ...t, place: t.feel.place, map: t.feel.map } as Pt);
+    for (const t of data ?? []) if (t.feel?.place?.dot && t.feel.axes === AXES_V) out.push({ ...t, place: t.feel.place, map: t.feel.map } as Pt);
     if ((data ?? []).length < 1000) break;
   }
   return out;
@@ -386,7 +408,7 @@ async function pairRound(maxCalls = PAIR_CALLS): Promise<number> {
       try { ({ model, out } = await call("pairs", pairsPrompt(asked), "pairs", asked.length, "pairs", flip ? PASSES.B : PASSES.A)); }
       catch (e) { if (e instanceof Paced) return saved; continue; }
       const norm = (v: unknown) => { const s = String(v ?? "").trim().toLowerCase(); const c = s === "a" ? "a" : s === "b" ? "b" : s.startsWith("same") ? "s" : null; return c && flip && c !== "s" ? (c === "a" ? "b" : "a") : c; };
-      const rows = out.map((x, j) => { const p = chunk[nOf(x, j)]; const h = norm(x?.heavy), n = norm(x?.intense); return p && h && n ? { a: p[0].id, b: p[1].id, heavy: h, intense: n, ask: flip ? 2 : 1, model } : null; }).filter(Boolean);
+      const rows = out.map((x, j) => { const p = chunk[nOf(x, j)]; const h = norm(x?.darker ?? x?.heavy), n = norm(x?.faster ?? x?.intense); return p && h && n ? { a: p[0].id, b: p[1].id, heavy: h, intense: n, ask: flip ? 2 : 1, model } : null; }).filter(Boolean);
       if (rows.length) { const { error } = await admin.from("feel_pairs").insert(rows as any[]); if (!error) saved += rows.length; }
     }
   }
@@ -432,10 +454,35 @@ async function refit(): Promise<number> {
   return rows.length;
 }
 
+// ---------- the switch to the v2 axes (Dec 19) ----------
+// A title scored on the first map keeps its words and gets new spots and a funny score: 16 titles per call, calls side by
+// side. Its side-by-side answers were on the old questions, so feel_pairs was emptied at the switch.
+const REMAP_N = 16;
+async function remapRound(calls = 1): Promise<number> {
+  const { data } = await admin.from("titles").select(TCOLS).eq("feel_v", FEEL_V).is("feel->axes", null).order("id").limit(REMAP_N * calls);
+  const ts = (data ?? []) as any[]; if (!ts.length) return 0;
+  const chunks: any[][] = []; for (let i = 0; i < ts.length; i += REMAP_N) chunks.push(ts.slice(i, i + REMAP_N));
+  let done = 0;
+  await Promise.all(chunks.map(async (ch) => {
+    let out: any[];
+    try { ({ out } = await call("A", remapPrompt(ch as T[]), "remap", ch.length)); } catch { return; }
+    const rows: any[] = [];
+    out.forEach((x, i) => {
+      const t = ch[nOf(x, i)], sp = spotsOf(x); if (!t || !sp) return;
+      const r = (s: Spot) => s.map(r1) as Spot;
+      const map = { start: r(sp.start), peak: r(sp.peak), end: r(sp.end), dot: dotOf(r(sp.peak), r(sp.end), r(sp.overall)) };
+      const funny = clamp9(x?.funny);
+      rows.push({ id: t.id, set: { map, place: map, axes: AXES_V, ...(funny != null ? { funny: r1(funny) } : {}) } });
+    });
+    if (rows.length) { const { data: n } = await admin.rpc("feel_remap", { rows }); done += Number(n) || 0; }
+  }));
+  return done;
+}
+
 // auto pause: more than 1 call in 10 failing within 15 minutes stops background work for 30 minutes
 async function breaker(cfg: any) {
   if (cfg.paused_until && Date.parse(cfg.paused_until) > Date.now()) return true;
-  const recent = await callsSince(15 * 60_000, ["fast", "night", "aside", "pairs"]);
+  const recent = await callsSince(15 * 60_000, ["fast", "night", "aside", "pairs", "remap"]);
   const bad = recent.filter((c: any) => !c.ok).length;
   if (recent.length >= 10 && bad / recent.length > 0.1) {
     await setSettings({ ...cfg, paused_until: new Date(Date.now() + 30 * 60_000).toISOString() });
@@ -453,6 +500,8 @@ async function tick() {
   const out: Record<string, number> = {};
   const fast = (await admin.rpc("feel_claim", { p_lane: "fast", p_n: BATCH })).data ?? [];
   if (fast.length) out.fast = await runBatch(fast, "fast");
+  // titles still on the first map move to the v2 axes, one call a minute at any hour until none are left
+  out.remap = await remapRound(1);
   const h = istHour();
   if (cfg.backfill && h >= 1 && h < 7) {
     const aside = (await admin.rpc("feel_claim", { p_lane: "slow", p_n: 1, p_aside: true })).data ?? [];
@@ -519,7 +568,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const body = await req.json();
-    if (["tick", "admin", "rescore", "pairs", "refit"].includes(body.action)) {
+    if (["tick", "admin", "rescore", "pairs", "refit", "remap"].includes(body.action)) {
       const { data: sec } = await admin.from("server_keys").select("value").eq("name", "cron").maybeSingle();
       if (!sec?.value?.secret || req.headers.get("x-cron") !== sec.value.secret) return json({ error: "forbidden" }, 403);
       if (body.action === "tick") return json(await tick());
@@ -533,6 +582,7 @@ Deno.serve(async (req) => {
       }
       if (body.action === "pairs") { const pairs = await pairRound(body.calls ?? PAIR_CALLS); return json({ pairs, moved: await refit() }); }
       if (body.action === "refit") return json({ moved: await refit() });
+      if (body.action === "remap") return json({ remapped: await remapRound(Math.min(6, body.calls ?? 3)) });
       // admin: score these titles now as one batch (the 20-title check)
       const ids = (body.ids ?? []).slice(0, BATCH).map(String);
       await admin.from("feel_queue").upsert(ids.map((title_id: string) => ({ title_id })), { onConflict: "title_id", ignoreDuplicates: true });

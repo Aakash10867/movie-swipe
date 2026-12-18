@@ -20,7 +20,7 @@ assert.ok(FE.fit(feels.get("movie:1"), { spot: [2, 2], want: ["Cozy"] }) < 0, "a
 assert.equal(FE.cleanTarget({ heavy: null, intense: null, want: ["Nope"] }), null, "nothing about feeling: no target");
 assert.deepEqual(FE.cleanTarget({ heavy: 3, want: ["Cozy", "x"] }).spot, [3, null]);
 assert.ok(FE.overlap([[3, 3], [4, 4]]) && !FE.overlap([[2, 2], [8, 8]]));
-assert.equal(FE.spotWords([2, 8]), "light and intense");
+assert.equal(FE.spotWords([2, 8]), "bright and wild");
 const pq = FE.pairQuestion(ts.map((t) => t.id), feels);
 assert.ok(pq && /tonight\?$/.test(pq.question) && pq.answers.length === 3, "a pair of feelings that splits them: " + pq?.question);
 
@@ -70,7 +70,7 @@ assert.ok(q?.map, "the map question comes when it helps");
 f.answerSpot(q.id, [5, 2]);
 assert.ok(f.alive().every((id) => flat.get(id).map.dot[1] < 5), "outside the ring moves back");
 assert.equal(f.all().length, 40, "and nothing is cut");
-assert.ok(f.answers().some((a) => a.includes("calm")));
+assert.ok(f.answers().some((a) => a.includes("chill")));
 f.back(); assert.equal(f.mapStep().spots.size, 0, "back clears the ring");
 // all on one spot: the map doesn't help, so it isn't asked
 const same = new Map(ts.map((t) => [t.id, { v: 1, map: { dot: [5, 5], start: [5, 5], peak: [5, 5.5], end: [5, 5] }, tiles: [["Epic", 3]] }]));
@@ -106,3 +106,14 @@ assert.equal(lw.like, "gone girl"); assert.equal(lw.shift, "lighter");
 assert.equal(FE.readWish("a film about a chef who opens a restaurant"), null, "no feeling words: no target");
 assert.ok(FE.readWish("I want a good cry").want.includes("Sad"));
 console.log("usher-feel wish: ok");
+
+// v2 axes: laughs or serious from the hidden funny score
+{
+  const fz = new Map([["a", { funny: 8 }], ["b", { funny: 7 }], ["c", { funny: 2 }], ["d", { funny: 1 }], ["e", { funny: 5 }]]);
+  const q = FE.funnyQuestion(["a", "b", "c", "d", "e"], fz);
+  assert.equal(q.key, "feel:funny");
+  assert.deepEqual(q.tags.get("a"), [0]); assert.deepEqual(q.tags.get("d"), [1]); assert.deepEqual(q.tags.get("e"), [0, 1]);
+  assert.equal(FE.funnyQuestion(["a", "b", "e"], fz), null); // too few
+  const flat = new Map([["a", { funny: 8 }], ["b", { funny: 7 }], ["c", { funny: 9 }], ["d", { funny: 6 }]]);
+  assert.equal(FE.funnyQuestion(["a", "b", "c", "d"], flat), null); // nothing to tell apart
+}
