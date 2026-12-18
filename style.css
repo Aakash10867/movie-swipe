@@ -1256,3 +1256,29 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .up-map { margin: 10px 2px 2px; }
 .up-map .fm.upad { margin: 0; }
 #j-q .fm.upad { margin: 8px 0; }
+
+/* ---------- new matches (Dec 19 2026): the red pill with the new posters' faces, the New chip, the glow, the floating pill ---------- */
+.newpill { display: inline-flex; align-items: center; gap: 8px; height: 32px; margin-left: 10px; padding: 0 13px 0 8px; border: 0; border-radius: 999px;
+  background: var(--red); color: #fff; font: inherit; font-size: 14px; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  transition: background-color .2s, color .2s, transform .28s cubic-bezier(.3,1.5,.5,1); }
+.newpill:active { transform: scale(.95); }
+.newpill b, .m-sub .newpill b { color: inherit; font-weight: 700; }
+.newpill.on { background: var(--text); color: #000; }
+.np-faces { display: flex; flex: none; }
+.np-faces i { width: 17px; height: 24px; border-radius: 4px; overflow: hidden; background: var(--panel2); flex: none;
+  box-shadow: 0 0 0 2px var(--red); margin-left: -6px; transition: box-shadow .2s; }
+.np-faces i:first-child { margin-left: 0; }
+.newpill.on .np-faces i { box-shadow: 0 0 0 2px var(--text); }
+.np-faces img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.newpill.float { position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top, 0px) + 64px); margin: 0; z-index: 40;
+  height: 36px; padding: 0 14px 0 12px; box-shadow: 0 8px 26px rgba(0,0,0,.6); }
+.newpill.float:active { transform: translateX(-50%) scale(.95); }
+.chips.mchips button.newchip.on { background: var(--red); border-color: var(--red); color: #fff; }
+.chips.mchips button.newchip.on::before { display: none; }
+.chips.mchips button.newchip .n { color: rgba(255,255,255,.75); }
+.newchip .ndot { width: 7px; height: 7px; border-radius: 50%; background: #fff; flex: none; }
+.mtile.glow .mpost { box-shadow: 0 0 0 2.5px var(--red), 0 0 18px rgba(229,9,20,.45); animation: newglow 1.4s ease-out 1; }
+@keyframes newglow { 0% { box-shadow: 0 0 0 2.5px var(--red), 0 0 0 rgba(229,9,20,0); } 35% { box-shadow: 0 0 0 2.5px var(--red), 0 0 30px rgba(229,9,20,.8); } 100% { box-shadow: 0 0 0 2.5px var(--red), 0 0 18px rgba(229,9,20,.45); } }
+#media-seg button.newdot { position: relative; }
+#media-seg button.newdot::after { content: ""; position: absolute; top: 3px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
+@media (prefers-reduced-motion: reduce) { .mtile.glow .mpost { animation: none; } .newpill { transition: none; } }

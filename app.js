@@ -3317,6 +3317,60 @@ function updateBadge() {
   const n = fresh(x.perfect), quiet = fresh(x.good) + fresh(x.maybe) + (S.reviews?.length || 0);
   const b = $("match-badge");
   b.textContent = n || ""; b.classList.toggle("dot", !n && quiet > 0); b.classList.toggle("hidden", !n && !quiet);
+  liveNew(); mediaDots();
+}
+// ---------- new matches (Dec 19 2026, owner: "when I click that one new match, it does not show anything") ----------
+// A match stays new until its card is opened or you leave the Matches page (or the app) after seeing it; a redraw (a
+// mood chip, See all, a sync) no longer wipes it. "N new" is a red pill with the new posters' faces (X's new-posts pill):
+// tap it and a red New chip shows only the new ones, glowing, in their own sections (WhatsApp's Unread filter); tap again
+// for everything, new ones first in each section. A match that lands while you're scrolled down floats the same pill in
+// at the top. The Films/Series switch gets a red dot on the side with new matches waiting. Same for every member.
+S.mNewOnly = false; S.mVisit = new Set(); S.mShown = null;
+document.addEventListener("visibilitychange", () => { if (document.hidden && onMatches()) markVisitSeen(); });
+function firstWatchPool(x, media) { return [...x.perfect, ...x.good, ...x.maybe].filter((m) => m.t.media_type === media && !seenBy(m.t).length); }
+function newIdsFor(media, x = tiers()) { return firstWatchPool(x, media).map((m) => m.t.id).filter((id) => !S.seenMatches.has(id)); }
+function saveSeenMatches() { store.set("seenMatches", JSON.stringify([...S.seenMatches])); }
+function onMatches() { return !$("tab-matches")?.classList.contains("hidden"); }
+// leaving the page (or the app): what was on screen as new counts as seen
+function markVisitSeen() {
+  if (!S.mVisit.size) return;
+  S.mVisit.forEach((id) => S.seenMatches.add(id)); S.mVisit.clear(); saveSeenMatches();
+}
+// opening one card: just that one is seen; its tag and the pill's count update in place (the page isn't redrawn under the card)
+function seeMatch(id, el) {
+  if (S.seenMatches.has(id)) return;
+  S.seenMatches.add(id); saveSeenMatches();
+  el?.querySelector(".newtag")?.remove();
+  const left = [...(S.mShown || [])].filter((k) => !S.seenMatches.has(k)), pill = $("m-newpill");
+  if (pill) { if (left.length || S.mNewOnly) pill.querySelector("b").textContent = `${left.length} new`; else pill.remove(); }
+  updateBadge();
+}
+function newFaces(ts) { return `<span class="np-faces">${ts.slice(0, 3).map((t) => `<i>${t.poster_path ? `<img src="${poster(t.poster_path, "w92")}" alt="">` : ""}</i>`).join("")}</span>`; }
+function mediaDots() {
+  const on = onMatches() && !!S.mShown, x = on ? tiers() : null;
+  $("media-seg")?.querySelectorAll("button").forEach((b) => b.classList.toggle("newdot", !!on && b.dataset.media !== S.media && newIdsFor(b.dataset.media, x).length > 0));
+}
+// a match that lands while the page is open: at the top it just joins; further down the pill floats in
+function liveNew() {
+  if (!onMatches() || !S.mShown || swipesPending()) return;
+  const x = tiers(), ids = newIdsFor(S.media, x).filter((id) => !S.mShown.has(id));
+  if (!ids.length) return;
+  const sc = $("tab-matches"), tv = $("tv"), busy = (tv && !tv.classList.contains("hidden")) || sheetIsOpen();
+  if (sc.scrollTop < 60 && !busy) { hideFloat(); return flip(sc, renderMatches); }
+  showFloat(ids.map((id) => S.titles.get(id)).filter(Boolean));
+}
+function showFloat(ts) {
+  let f = $("m-float");
+  const fresh = !f;
+  if (!f) { f = document.createElement("button"); f.id = "m-float"; f.className = "newpill float"; document.body.appendChild(f); }
+  f.innerHTML = `<svg viewBox="0 0 12 14" width="11" height="13" aria-hidden="true"><path d="M6 13V2M1.5 6.5 6 2l4.5 4.5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>${newFaces(ts)}<b>${ts.length} new</b>`;
+  f.onclick = () => { buzz("select"); hideFloat(); S.mNewOnly = true; const sc = $("tab-matches"); flip(sc, renderMatches); sc.scrollTo({ top: 0, behavior: calm() ? "auto" : "smooth" }); };
+  if (fresh) { buzz("light"); if (!calm()) f.animate([{ opacity: 0, transform: "translate(-50%, -18px) scale(.9)" }, { opacity: 1, transform: "translate(-50%, 0) scale(1)" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" }); }
+}
+function hideFloat() {
+  const f = $("m-float"); if (!f) return;
+  f.id = ""; if (calm()) return f.remove();
+  f.animate([{ opacity: 1 }, { opacity: 0, transform: "translate(-50%, -12px) scale(.94)" }], { duration: 180, easing: "ease-in" }).onfinish = () => f.remove();
 }
 const MARK = { perfect: "💞", good: "👍", maybe: "🤔", rewatch: "🔁" };
 function tile(t, tag, opt = {}) {
@@ -3352,7 +3406,7 @@ const seenBy = (t) => S.members.filter((m) => swipeOf(m.id, t.id)?.status === "w
 const fmtLen = (t) => t.media_type === "tv" ? (t.seasons ? `${t.seasons} season${t.seasons > 1 ? "s" : ""}` : t.year ? String(t.year) : "")
   : t.runtime ? (t.runtime >= 60 ? `${Math.floor(t.runtime / 60)}h ${t.runtime % 60}m` : `${t.runtime}m`) : t.year ? String(t.year) : "";
 function mtile(t, opt = {}) {
-  return `<div class="mtile" data-id="${esc(t.id)}"><div class="mpost">${t.poster_path ? `<img loading="lazy" src="${poster(t.poster_path, "w342")}" alt="">` : ""}${opt.isNew ? `<span class="newtag">NEW</span>` : ""}</div>
+  return `<div class="mtile${opt.glow ? " glow" : ""}" data-id="${esc(t.id)}"><div class="mpost">${t.poster_path ? `<img loading="lazy" src="${poster(t.poster_path, "w342")}" alt="">` : ""}${opt.isNew ? `<span class="newtag">NEW</span>` : ""}</div>
     <div class="mt">${esc(t.title)}</div><div class="mi">${esc(opt.info ?? fmtLen(t))}</div></div>`;
 }
 S.tonightMood = validMoodLoose(store.get("mmood") || "any");
@@ -3370,7 +3424,6 @@ function renderMatches() {
   const x = tiers(), only = (a) => a.filter((m) => m.t.media_type === S.media);
   const all = [...x.perfect, ...x.good, ...x.maybe];
   const isNew = new Set(all.filter((m) => !S.seenMatches.has(m.t.id)).map((m) => m.t.id));
-  all.forEach((m) => S.seenMatches.add(m.t.id)); store.set("seenMatches", JSON.stringify([...S.seenMatches]));
   const firstWatch = (a) => only(a).filter((m) => !seenBy(m.t).length);
   const SECS = [
     { key: "perfect", name: two ? "Both want it" : "Everyone wants it", sub: two ? "You both said yes" : "Everyone said yes", list: firstWatch(x.perfect) },
@@ -3386,32 +3439,49 @@ function renderMatches() {
       info: two ? null : (t) => "Waiting on " + (x.vote.find((m) => m.t.id === t.id)?.waiting || []).map(nameOf).join(", ") },
   ];
   const pool = SECS.flatMap((c) => c.list);
+  const newPool = pool.filter((m) => isNew.has(m.t.id)), newOnly = S.mNewOnly = S.mNewOnly && newPool.length > 0;
+  S.mShown = new Set(newPool.map((m) => m.t.id));
+  if (onMatches()) newPool.forEach((m) => S.mVisit.add(m.t.id));
   const mood = S.tonightMood = validMood(S.tonightMood);
   const lims = moodParts(mood).filter((k) => LIMIT_MOODS.has(k)), kinds = moodKinds(mood);
   const count = (k) => pool.filter((m) => LIMIT_MOODS.has(k) ? fitsMood(m.t, [...kinds, ...lims, k].join("+")) : fitsMood(m.t, [k, ...lims].join("+"))).length;
-  const pick = (list) => list.filter((m) => fitsMood(m.t, mood)).map((m, i) => ({ m, i, h: moodHits(m.t, mood).length })).sort((a, b) => b.h - a.h || a.i - b.i).map((o) => o.m);
+  // new ones first in each section; with the New chip on, only the new ones (whatever the mood)
+  const pick = (list) => newOnly ? list.filter((m) => isNew.has(m.t.id))
+    : list.filter((m) => fitsMood(m.t, mood)).map((m, i) => ({ m, i, h: moodHits(m.t, mood).length, n: isNew.has(m.t.id) ? 1 : 0 })).sort((a, b) => b.n - a.n || b.h - a.h || a.i - b.i).map((o) => o.m);
   const shown = pool.filter((m) => fitsMood(m.t, mood)).length;
-  const fresh = pool.filter((m) => isNew.has(m.t.id)).length, noun = S.media === "movie" ? "film" : "series";
-  $("m-sub").innerHTML = pool.length ? `${pool.length} to pick from${fresh ? `<span class="dot-sep">·</span><i class="rdot"></i><b>${fresh} new</b>` : ""}` : "";
+  const fresh = newPool.length, noun = S.media === "movie" ? "film" : "series";
+  $("m-sub").innerHTML = pool.length ? `<span>${pool.length} to pick from</span>${fresh ? `<button class="newpill${newOnly ? " on" : ""}" id="m-newpill" aria-pressed="${newOnly}">${newFaces(newPool.map((m) => m.t))}<b>${fresh} new</b></button>` : ""}` : "";
+  const newToggle = () => {
+    S.mNewOnly = !S.mNewOnly; buzz("select"); hideFloat();
+    const sc = $("tab-matches"); flip(sc, renderMatches);
+    if (S.mNewOnly && sc.scrollTop > 0) sc.scrollTo({ top: 0, behavior: calm() ? "auto" : "smooth" });
+    $("m-chips").scrollTo({ left: 0, behavior: calm() ? "auto" : "smooth" });
+  };
+  $("m-newpill")?.addEventListener("click", newToggle);
   const chips = $("m-chips");
-  chips.innerHTML = pool.length ? moodChipsHTML(mood, { count, hideEmpty: true }) : "";
+  chips.innerHTML = !pool.length ? "" : newOnly
+    ? `<button class="clr" data-newoff="1" aria-label="Show all">✕</button><button class="newchip on" data-newoff="1"><i class="ndot"></i>New <span class="n">${fresh}</span></button>` + moodChipsHTML("any", { count, hideEmpty: true }).replace(/^<button class="on" data-mood="any">Any<\/button>/, "")
+    : moodChipsHTML(mood, { count, hideEmpty: true });
+  chips.querySelectorAll("[data-newoff]").forEach((b) => b.onclick = newToggle);
   chips.querySelectorAll("[data-mood]").forEach((b) => b.onclick = () => {
-    S.tonightMood = togglePart(S.tonightMood, b.dataset.mood); store.set("mmood", S.tonightMood);
+    if (S.mNewOnly) { S.mNewOnly = false; S.tonightMood = b.dataset.mood; } // a mood picked from the New view starts fresh
+    else S.tonightMood = togglePart(S.tonightMood, b.dataset.mood);
+    store.set("mmood", S.tonightMood);
     buzz("select");
     flip($("tab-matches"), renderMatches); $("m-chips").scrollTo({ left: 0, behavior: calm() ? "auto" : "smooth" });
   });
-  const sum = $("m-sum"); sum.classList.toggle("hidden", mood === "any" || !pool.length);
+  const sum = $("m-sum"); sum.classList.toggle("hidden", mood === "any" || !pool.length || newOnly);
   sum.innerHTML = `<b>${esc(moodLabel(mood))}</b><span> · ${shown} ${noun}${shown === 1 || S.media === "tv" ? "" : "s"}</span>`;
   const seeAll = (key, n, lim) => n > lim ? `<button class="see${S.mOpen.has(key) ? " open" : ""}" data-open="${key}">${S.mOpen.has(key) ? "Show less" : "See all"}<i class="see-ar"><svg viewBox="0 0 8 12" width="7" height="11" aria-hidden="true"><path d="M1.5 1.5 6 6l-4.5 4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg></i></button>` : "";
   let html = "";
   for (const c of SECS) {
     const list = pick(c.list); if (!list.length) continue;
-    const vis = S.mOpen.has(c.key) ? list : list.slice(0, 4);
-    html += `<section class="msec"><div class="msec-h"><b>${c.name}</b><span class="n">${list.length}</span>${seeAll(c.key, list.length, 4)}</div><div class="msec-s">${c.sub}</div>
-      <div class="mgrid">${vis.map((m) => mtile(m.t, { isNew: isNew.has(m.t.id) })).join("")}</div>${S.mOpen.has(c.key) && list.length > 4 ? `<button class="mbtn sm see-end" data-open="${c.key}">Show less</button>` : ""}</section>`;
+    const vis = S.mOpen.has(c.key) || newOnly ? list : list.slice(0, 4);
+    html += `<section class="msec"><div class="msec-h"><b>${c.name}</b><span class="n">${list.length}</span>${newOnly ? "" : seeAll(c.key, list.length, 4)}</div><div class="msec-s">${c.sub}</div>
+      <div class="mgrid">${vis.map((m) => mtile(m.t, { isNew: isNew.has(m.t.id), glow: newOnly })).join("")}</div>${!newOnly && S.mOpen.has(c.key) && list.length > 4 ? `<button class="mbtn sm see-end" data-open="${c.key}">Show less</button>` : ""}</section>`;
   }
   if (!html && pool.length) html = `<div class="m-empty">Nothing you agree on fits <b>${esc(moodLabel(mood))}</b> yet.<button class="mbtn sm" id="m-swipe-mood">Swipe ${moodKinds(mood).length > 1 ? "these moods" : "this mood"}</button></div>`;
-  const rows = ROWS.map((r) => ({ ...r, list: pick(r.list) })).filter((r) => r.list.length);
+  const rows = newOnly ? [] : ROWS.map((r) => ({ ...r, list: pick(r.list) })).filter((r) => r.list.length);
   if (rows.length) {
     html += `<div class="mmore-h">${pool.length ? "More in this room" : `Nothing new to pick from yet`}</div><div class="mgroup">` + rows.map((r) => {
       const open = S.mOpen.has(r.key), vis = S.mOpen.has(r.key + "+") ? r.list : r.list.slice(0, 12);
@@ -3421,7 +3491,7 @@ function renderMatches() {
   }
   $("matches").innerHTML = html || `<div class="none empty"><div class="em-ic">♥</div><b>No matches yet</b><span>When the room agrees on a ${S.media === "movie" ? "film" : "series"}, it shows up here.</span><button class="mbtn sm" id="m-go">Go to Swipe</button></div>`;
   $("m-go")?.addEventListener("click", () => showTab("swipe"));
-  $("matches").querySelectorAll(".mtile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id), { from: el }));
+  $("matches").querySelectorAll(".mtile").forEach((el) => el.onclick = () => { seeMatch(el.dataset.id, el); titleSheet(S.titles.get(el.dataset.id), { from: el }); });
   $("matches").querySelectorAll("[data-open]").forEach((b) => b.onclick = () => toggleOpen(b.dataset.open));
   const sm = $("m-swipe-mood"); if (sm) sm.onclick = () => { showTab("swipe"); selectMood(mood); };
   renderReviews(); updateBadge();
@@ -3716,6 +3786,7 @@ $("btn-recap").onclick = async () => {
 function showTab(name) {
   if (name !== "swipe") { hideRewind($("btn-undo")); hideRewind($("sim-undo")); }
   const was = TABS.find((t) => !$("tab-" + t).classList.contains("hidden"));
+  if (was === "matches" && name !== "matches") { markVisitSeen(); S.mNewOnly = false; hideFloat(); updateBadge(); }
   // the Room tab's pages: tapping Room again goes back to the room page; leaving the tab closes them quietly
   if (RP.page) { if (name === "room" && was === "room") rpBack(); else if (name !== "room") rpBack({ instant: true }); }
   if (name === "room") renderRoomPage();
@@ -3729,6 +3800,7 @@ function showTab(name) {
   if (name === "matches") renderMatches();
   if (name === "library") renderLibrary();
   if (name === "search") openSearchTab();
+  mediaDots();
 }
 // tapping the tab you're already on takes that page back to the top (as Instagram, YouTube and the App Store do)
 document.querySelectorAll(".bottom button").forEach((b) => b.onclick = () => {
