@@ -180,13 +180,25 @@ function cleanA(a: any): PassA | null {
   }
   return words.length ? { known: a.known === "blurb" ? "blurb" : "well", spots, words } : null;
 }
+// a rating as a number, a numeric string or a word ("very", "clearly", "a touch", "not")
+function levelOf(v: unknown): number | null {
+  if (typeof v === "number" && isFinite(v)) return Math.max(0, Math.min(3, Math.round(v)));
+  const s = String(v ?? "").toLowerCase().trim(); if (!s) return null;
+  if (/^\d+(\.\d+)?$/.test(s)) return Math.max(0, Math.min(3, Math.round(Number(s))));
+  if (/very|strong/.test(s)) return 3; if (/clear/.test(s)) return 2; if (/touch|slight|bit|little/.test(s)) return 1; if (/^not|none|false|no$/.test(s)) return 0;
+  return null;
+}
 function cleanB(b: any): PassB | null {
   if (!b || typeof b !== "object") return null;
   const rate: Record<string, [number, boolean]> = {};
   for (const x of Array.isArray(b.words) ? b.words : []) {
     const w = String(x?.word ?? "").toLowerCase().trim(); if (!w) continue;
-    rate[w] = [Math.max(0, Math.min(3, Math.round(Number(x?.level) || 0))), x?.plain !== false && x?.plain !== "false"];
+    const lv = levelOf(x?.level ?? x?.rating ?? x?.score); if (lv == null) continue;
+    rate[w] = [lv, x?.plain !== false && x?.plain !== "false"];
   }
+  // a checker that calls every word untrue has misread the task: keep its map spots, ignore its ratings
+  const vals = Object.values(rate);
+  if (vals.length >= 3 && vals.every((r) => r[0] === 0)) return { known: b.known === "blurb" ? "blurb" : "well", spots: spotsOf(b), rate: {} };
   return Object.keys(rate).length ? { known: b.known === "blurb" ? "blurb" : "well", spots: spotsOf(b), rate } : null;
 }
 const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -217,6 +229,8 @@ function combine(a: PassA | null, b: PassB | null, common: Common) {
       shown.push({ word: w.base!, level: w.level, emoji: null, family: FAMILY_OF[w.base!], base: w.base });
     }
     for (const w of a.words) { if (shown.length >= MIN_TILES) break; if (!have.has(w.word.toLowerCase()) && okB(w)) { have.add(w.word.toLowerCase()); shown.push(w); } }
+    // never an empty card: if the checker turned down nearly everything, the writer's strongest words stand
+    for (const w of [...a.words].sort((x, y) => y.level - x.level)) { if (shown.length >= MIN_TILES) break; if (!have.has(w.word.toLowerCase())) { have.add(w.word.toLowerCase()); shown.push(w); } }
   }
   // hidden base levels for Usher and the check films: the strongest true word behind each base word
   const base: Record<string, number> = {};
