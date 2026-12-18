@@ -512,3 +512,36 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke execute on function public.my_waiting() from public, anon;
 grant execute on function public.my_waiting() to authenticated;
+
+-- (Dec 19 2026) send only what changed: server stamp on every swipe write + 60-day list of deleted swipes,
+-- so the app asks for changes since its last sync instead of re-downloading every swipe on each open.
+alter table public.swipes add column if not exists synced_at timestamptz default clock_timestamp();
+create index if not exists swipes_user_synced on public.swipes (user_id, synced_at);
+create table if not exists public.swipe_gone (
+  user_id uuid not null, title_id text not null, gone_at timestamptz not null default clock_timestamp(),
+  primary key (user_id, title_id)
+);
+create index if not exists swipe_gone_user_at on public.swipe_gone (user_id, gone_at);
+alter table public.swipe_gone enable row level security;
+create policy "see own and roommates gone swipes" on public.swipe_gone for select using ((user_id = auth.uid()) or shares_room(user_id));
+revoke insert, update, delete, truncate, references, trigger on public.swipe_gone from anon, authenticated;
+revoke all on public.swipe_gone from anon;
+create or replace function public.swipes_stamp() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  new.synced_at := clock_timestamp();
+  if tg_op = 'INSERT' then delete from public.swipe_gone where user_id = new.user_id and title_id = new.title_id; end if;
+  return new;
+end $$;
+create trigger swipes_stamp before insert or update on public.swipes for each row execute function public.swipes_stamp();
+create or replace function public.swipes_gone_log() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.swipe_gone (user_id, title_id, gone_at) values (old.user_id, old.title_id, clock_timestamp())
+  on conflict (user_id, title_id) do update set gone_at = excluded.gone_at;
+  return old;
+end $$;
+create trigger swipes_gone_log after delete on public.swipes for each row execute function public.swipes_gone_log();
+revoke all on function public.swipes_stamp() from public, anon, authenticated;
+revoke all on function public.swipes_gone_log() from public, anon, authenticated;
+-- daily clean-ups (3 AM IST): cron run history older than 3 days, deleted-swipe list older than 60 days
+select cron.schedule('cron-history-trim', '30 21 * * *', $$ delete from cron.job_run_details where end_time < now() - interval '3 days' $$);
+select cron.schedule('swipe-gone-trim', '35 21 * * *', $$ delete from public.swipe_gone where gone_at < now() - interval '60 days' $$);

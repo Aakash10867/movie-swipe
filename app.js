@@ -1182,10 +1182,12 @@ const strip = ({ titles, ...row }) => row;
 function saveSwipeCache() {
   const rid = S.swipesRoom;
   if (!S.user || S.previewUser || !rid || rid !== S.room?.id) return;
-  const sig = rid + "|" + swipeSig(); if (S.savedSig === sig) return; S.savedSig = sig; // nothing new since the last save
+  const sync = S.sync?.rid === rid ? S.sync : {}; // the cursor belongs to one room; never save another room's
+  const sig = rid + "|" + swipeSig() + "|" + sync.cursor; if (S.savedSig === sig) return; S.savedSig = sig; // nothing new since the last save
   const rows = [...[...S.swipes.values()].map(strip), ...[...S.others.values()].flat().map(strip)];
   const titles = []; for (const r of rows) { const t = S.titles.get(r.title_id); if (t) titles.push(t); }
-  idb.set("swipes:" + rid, { uid: S.user.id, ts: Date.now(), members: S.members.map(({ id, name, avatar }) => ({ id, name, avatar })), rows, titles });
+  idb.set("swipes:" + rid, { uid: S.user.id, ts: Date.now(), members: S.members.map(({ id, name, avatar }) => ({ id, name, avatar })), rows, titles,
+    cursor: sync.cursor || null, full: sync.full || null, memberIds: sync.memberIds || [] });
 }
 // draw from the saved copy; true if there was one for this room and account
 async function applySwipeCache(rid, uid) {
@@ -1200,7 +1202,7 @@ async function applySwipeCache(rid, uid) {
 }
 const swipeSig = () => { let n = 0, max = ""; for (const s of S.swipes.values()) { n++; if (s.updated_at > max) max = s.updated_at; } for (const a of S.others.values()) for (const s of a) { n++; if (s.updated_at > max) max = s.updated_at; } return n + "|" + max; };
 // fill S.swipes (mine) and S.others from rows; swipes made on this phone that the server doesn't have yet stay on top
-function applySwipes(data, fromServer) {
+function applySwipes(data, fromServer, phone) {
   S.swipes.clear(); S.others.clear(); S.titles = S.titles || new Map();
   for (const s of data || []) {
     if (s.titles) S.titles.set(s.title_id, s.titles);
@@ -1212,7 +1214,7 @@ function applySwipes(data, fromServer) {
   const box = outbox(), resend = [];
   for (const [id, s] of Object.entries(box)) {
     const db = S.swipes.get(id);
-    if (db && new Date(db.updated_at) >= new Date(s.updated_at)) { if (fromServer) delete box[id]; continue; } // server already has it (or newer)
+    if (db && !phone?.has(S.user.id + "|" + id) && new Date(db.updated_at) >= new Date(s.updated_at)) { if (fromServer) delete box[id]; continue; } // server already has it (or newer)
     S.swipes.set(id, s); if (fromServer) { S.localSwipes.set(id, s); resend.push(s); }
   }
   if (fromServer) { saveOutbox(box); for (const s of resend) sendSwipe(s); }
@@ -1224,17 +1226,60 @@ function repaintLists(force) {
   if (on("matches") && (force || waiting === "matches")) flip($("tab-matches"), renderMatches);
   if (on("library") && (force || waiting === "library")) flip($("library"), renderLibrary);
 }
+// (Dec 19 2026, owner: "fix 2 seems temporary") Send only what changed, the way chat apps sync. The phone keeps the
+// room's swipes (saved copy above) with a cursor: the server's own time of the newest change it has seen. Each open asks
+// only for swipes added or changed since then (the server stamps synced_at on every write) and for ones deleted since then
+// (swipe_gone, kept 60 days), so what an open downloads depends on what changed, not on how many swipes exist.
+// A full read still happens on a new phone, the first open after this change, for a new member's swipes, once a week
+// (so film details stay fresh) and whenever the quick read fails.
+const SYNC_OVERLAP = 2 * 60e3, FULL_EVERY = 7 * 864e5;
+const stamp = (v) => (v ? Date.parse(v) || 0 : 0);
+const swipesWithTitles = (o) => sb.from("swipes").select(`*, titles(${TCOLS})`, o);
+async function swipeDelta(c, ids) {
+  const known = new Set(c.memberIds || []), since = new Date(stamp(c.cursor) - SYNC_OVERLAP).toISOString();
+  const old = ids.filter((id) => known.has(id)), added = ids.filter((id) => !known.has(id)), none = { data: [], error: null };
+  const [ch, gone, more] = await Promise.all([
+    old.length ? allRows((o) => swipesWithTitles(o).in("user_id", old).gt("synced_at", since).order("synced_at")) : none,
+    old.length ? allRows((o) => sb.from("swipe_gone").select("user_id,title_id,gone_at", o).in("user_id", old).gt("gone_at", since).order("gone_at")) : none,
+    added.length ? allRows((o) => swipesWithTitles(o).in("user_id", added).order("user_id").order("title_id")) : none,
+  ]);
+  const error = ch.error || gone.error || more.error; if (error) return { error };
+  const key = (r) => r.user_id + "|" + r.title_id, rows = new Map(), films = new Map((c.titles || []).map((t) => [t.id, t]));
+  for (const r of c.rows) if (ids.includes(r.user_id)) rows.set(key(r), { ...r, titles: films.get(r.title_id) || S.titles.get(r.title_id) || null });
+  for (const g of gone.data) { const r = rows.get(key(g)); if (r && stamp(r.synced_at) <= stamp(g.gone_at)) rows.delete(key(g)); }
+  const phone = new Set(rows.keys()); // still this phone's copy, so they can't confirm an unsent swipe (applySwipes' outbox check)
+  for (const r of [...ch.data, ...more.data]) { rows.set(key(r), r); phone.delete(key(r)); }
+  // a film this phone never saved (rare): fetch just those, so every row still has its film
+  const lost = [...rows.values()].filter((r) => !r.titles).map((r) => r.title_id);
+  for (let i = 0; i < lost.length; i += 150) {
+    const { data, error } = await sb.from("titles").select(TCOLS).in("id", lost.slice(i, i + 150)); if (error) return { error };
+    const got = new Map(data.map((t) => [t.id, t])); for (const r of rows.values()) if (!r.titles) r.titles = got.get(r.title_id) || null;
+  }
+  let cursor = stamp(c.cursor);
+  for (const r of ch.data) cursor = Math.max(cursor, stamp(r.synced_at));
+  for (const g of gone.data) cursor = Math.max(cursor, stamp(g.gone_at));
+  for (const r of more.data) cursor = Math.max(cursor, stamp(r.synced_at));
+  return { rows: [...rows.values()], cursor: new Date(cursor).toISOString(), full: c.full, phone, error: null, changed: ch.data.length + gone.data.length + more.data.length };
+}
 async function loadSwipes() {
   const ids = S.members.map((m) => m.id), rid = S.room?.id, before = S.swipesRoom === rid ? swipeSig() : null;
-  const { data, error } = await allRows((o) => sb.from("swipes").select(`*, titles(${TCOLS})`, o).in("user_id", ids).order("user_id").order("title_id"), S.swipeGuess || 0);
+  const c = S.user && !S.previewUser && rid ? await idb.get("swipes:" + rid) : null;
+  let got = c?.rows && c.cursor && c.full && c.uid === S.user.id && Date.now() - c.full < FULL_EVERY ? await swipeDelta(c, ids) : null;
+  if (!got || got.error) {
+    const r = await allRows((o) => swipesWithTitles(o).in("user_id", ids).order("user_id").order("title_id"), S.swipeGuess || 0);
+    let cursor = 0; for (const s of r.data || []) cursor = Math.max(cursor, stamp(s.synced_at));
+    got = { rows: r.data, error: r.error, cursor: cursor ? new Date(cursor).toISOString() : null, full: Date.now() };
+  }
+  const { rows: data, error } = got;
   if (error) {
     // offline or the server failed: keep the saved copy on screen rather than wiping it
     if (S.swipesRoom === rid) return toast("Couldn't refresh your swipes. Showing the saved ones.", 3500);
     toast("Couldn't load your swipes. " + friendly(error), 4000);
   }
   if (S.room?.id !== rid) return; // switched rooms while this was loading
-  applySwipes(data, !error);
+  applySwipes(data, !error, got.phone);
   S.swipeGuess = (data || []).length; S.swipesRoom = rid; S.swipesFrom = "server";
+  if (!error) S.sync = { rid, cursor: got.cursor, full: got.full, memberIds: ids };
   updateBadge();
   // (Dec 16 2026, owner: Matches was empty on the first tap after opening, full after switching tabs) a tab opened before
   // the swipes arrived showed a placeholder; paint it now. A tab drawn from the saved copy only moves if something changed.
