@@ -940,7 +940,8 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .u-q .q-tools:empty { display: none; }
 .u-q .q-many { background: none; border: 0; color: var(--blue); font-weight: 700; font-size: 13px; padding: 4px 2px; }
 .u-q .q-done { margin-left: auto; }
-.u-q .q-done[disabled] { opacity: .45; }
+.u-q .q-done { background: linear-gradient(135deg, #ff4f7b, #8b5cf6); color: #fff; }   /* (Dec 19 2026) was the browser's white button with white text */
+.u-q .q-done[disabled] { background: #2a2a2a; color: var(--muted); opacity: 1; }
 .u-q .q-type { display: flex; gap: 8px; align-items: center; margin: 0; }
 .u-q .q-type input { flex: 1; min-width: 0; background: var(--panel2); border: 1px solid #33333b; color: var(--text); border-radius: 999px;
   padding: 10px 14px; font-size: 16px; font-family: inherit; }

@@ -4764,7 +4764,7 @@ async function usherCall(name, a) {
     if (["update_brief", "answer", "add_to_list", "move_in_library", "recommend"].includes(name)) U.voiceActAt = Date.now();
     if (name === "update_brief") return await uUpdateBrief(a);
     if (name === "answer") return await funAnswer(a.option, "voice");
-    if (name === "recommend") return U.wall === "filling" ? { error: "The wall is still filling. Wait for the app message." } : U.fun ? (U.final ? { ok: true, final: true, note: "Usher's picks are already on screen and stay as they are." } : await funFinish(U.fun.open()?.offer ? offerPicks(U.fun.open()) : null)) : await uRecommend(a);
+    if (name === "recommend") return U.wall === "filling" ? { error: "The wall is still filling. Wait for the app message." } : U.fun ? (U.final ? { ok: true, final: true, note: `Usher's picks are already on screen and stay as they are: ${[...U.final.picks, U.final.surprise].filter(Boolean).map((id) => tOf(id)?.title).filter(Boolean).join(", ")}. Don't call recommend again.` } : await funFinish(U.fun.open()?.offer ? offerPicks(U.fun.open()) : null)) : await uRecommend(a);
     if (name === "show_titles") {
       const ids = (a.ids || []).map(fromShort).filter(Boolean);
       const ts = (await Promise.all([...ids.map(ensureTitle), ...(a.names || []).slice(0, 6).map(findByName)])).filter(Boolean).slice(0, 6);
@@ -5369,8 +5369,8 @@ function funNext() {
   if (hushed()) return "Say \"Got it\" or nothing at all: the next question is on their screen (they tap, type or say the answer). Don't read it out, don't ask anything, don't tell them to type.";
   const name = (id) => S.titles.get(id)?.title || U.fun.titles.get(id)?.title;
   if (q.offer) {
-    const p = offerPicks(q), top = p.picks.map(name).filter(Boolean);
-    return `Say this out loud now: the top 3 clearly lead (${top.join(", ")}), shown big on screen with a 4th as a surprise (${name(p.surprise) || "none"}). They most likely haven't seen these, so for each say in a few words what it is (its story and feel), never only its name, and never ask them to compare or judge films by name; then ask in one short sentence if they're happy with these or want to keep going (buttons "These look good" / "Keep going"). Don't push. If they say keep going, show others or anything like it, call answer with "Keep going"; if they're happy, call answer with "These look good".`;
+    const p = offerPicks(q), top = p.picks.map(name).filter(Boolean), sur = name(p.surprise), all = top.length + (sur ? 1 : 0);
+    return `Say this out loud now: Usher's top ${top.length === 1 ? "pick" : top.length} (${top.join(", ")}) ${top.length === 1 ? "is" : "are"} on screen now, shown big${sur ? `, with one more as a surprise (${sur})` : ""}. ${ONLY_THESE(all)} They most likely haven't seen these, so for each say in a few words what it is (its story and feel), never only its name, and never ask them to compare or judge films by name; then ask in one short sentence if they're happy with these or want to keep going (buttons "These look good" / "Keep going"). Don't push. If they say keep going, show others or anything like it, call answer with "Keep going"; if they're happy, call answer with "These look good".`;
   }
   if (q.open && q.waiting) return "Say ONE short line now that you're looking at what's left (like \"Let me see what tells these apart…\"). Don't ask a question yet: the app sends the next question in a few seconds.";
   if (q.open && q.about) return `They wanted to keep going past ${q.about.map(name).filter(Boolean).join(", ")}. Ask now, out loud, in one short sentence, what isn't quite right about those (too heavy? not the right story?). Pass what they say to update_brief; those titles move behind the others.`;
@@ -5496,7 +5496,7 @@ async function afterLimits(fun) {
   if (fun.alive().length < 3) await findMore(fun);
   if (U.fun !== fun || U.final) return;
   const q = fun.open();
-  if (q?.offer) { q.top = fun.alive().slice(0, 3); delete q.shown; }
+  if (q?.offer && !q.shown) q.top = fun.alive().slice(0, 3);   // (Dec 19 2026) once on screen (and said), the offered 4 stay as they are
   else if (q?.pivot && Object.values(q.ids || {}).some((id) => !ok(id))) { const p = makePivot(); if (p) fun.swapLast(p); }
   paintWall(); renderQ(); nightWall();
 }
@@ -5567,12 +5567,16 @@ async function funFinish(lock = null) {
   U.final = U.fun.finish();
   if (lock) U.final = { ...U.final, picks: [...lock.picks], surprise: lock.surprise, surpriseCut: false };
   const ids = [...U.final.picks, U.final.surprise].filter(Boolean);
-  const full = (await Promise.all(ids.map(ensureTitle))).filter(Boolean);
+  // (Dec 19 2026, owner: it kept saying it was waiting for the picks to load while they were on screen) the picks show at
+  // once and Usher is told exactly those, from the titles the wall already has; a title that came from outside the app
+  // is added to it in the background (it no longer holds the answer back)
   paintWall(); renderQ(); nightWall();
+  const full = ids.map(tOf).filter(Boolean);
+  for (const id of ids) if (!S.titles.get(id) || S.titles.get(id).fresh) ensureTitle(id).catch(() => {});
   const why = U.fun.answers().map((x) => x.split(" → ")[1]).join(", ");
   return { ok: true, final: true, of: U.fun.all().length,
     picks: full.map((t) => ({ ...briefT(t), why: U.why.get(t.id) || why || "high on your list", ...(t.id === U.final.surprise ? { surprise: true } : {}) })),
-    say: "These are Usher's picks, shown big on screen: the best 3 and a 4th as a surprise. Say a few words on each, out loud, on why it fits what they asked for; call the 4th the surprise. Then ask which one. If they'd rather keep going (they can say so or tap Keep going), that's fine: what they say next goes into update_brief and the wall comes back." };
+    say: `These are Usher's picks, on screen now. ${ONLY_THESE(full.length)} Say a few words on each, out loud, on why it fits what they asked for; call the one marked surprise the surprise. Then ask which one. If they'd rather keep going (they can say so or tap Keep going), that's fine: what they say next goes into update_brief and the wall comes back.` };
 }
 // their own words mid-way: the picker reads the titles up front (and the best of the rest) and says which fit and which
 // clearly clash; fits move up, clashes move back, nothing is removed. One shorter try if the first doesn't answer.
@@ -5852,7 +5856,9 @@ $("u-ask").onclick = async () => {   // "Just pick": stop asking
   const o = U.fun.open(), r = await funFinish(o?.offer ? offerPicks(o) : null);
   uSayNow(picksLine(`they tapped "Just pick"`, r));
 };
-const picksLine = (what, r) => `(App: ${what}. Usher's picks are on screen: ${r.picks.map((p) => `${p.title} [${p.id}]${p.surprise ? " (surprise)" : ""}: ${p.why}`).join("; ")}. Say a few words on each now, out loud, call the last one the surprise, then ask which one. ${ASK_WANTS(r.picks)} They can tap Keep going to carry on.)`;
+// (Dec 19 2026) Usher names only what's on screen, and never says it's waiting for picks that are already there
+const ONLY_THESE = (n) => `Exactly ${n} ${n === 1 ? "film is" : "films are"} on screen, already loaded: talk about only ${n === 1 ? "that one" : `these ${n}`} and never name any other film. Never say you're waiting for anything to load.`;
+const picksLine = (what, r) => `(App: ${what}. Usher's picks are on screen now: ${r.picks.map((p) => `${p.title} [${p.id}]${p.surprise ? " (surprise)" : ""}: ${p.why}`).join("; ")}. ${ONLY_THESE(r.picks.length)} Say a few words on each now, out loud, call the last one the surprise, then ask which one. ${ASK_WANTS(r.picks)} They can tap Keep going to carry on.)`;
 // (Dec 16 2026, owner: "at the end it should ask on its own") Usher offers once to put the picks on their Want list
 const ASK_WANTS = (picks) => { const left = (picks || []).filter((p) => !["want", "watched"].includes(S.swipes.get(fromShort(p.id))?.status));
   return left.length ? `After that, ask once, in a few words, whether to add ${left.length > 1 ? "them" : "it"} to their Want list; if they say yes, call add_to_list with ids [${left.map((p) => p.id).join(", ")}] and list "want".` : ""; };
@@ -6173,9 +6179,12 @@ function paintWall() {
 // they're offered: the wall can keep moving behind them, and "These look good" keeps exactly these
 function offerPicks(q) {
   if (!q.shown) {
-    const ok = (id) => id && U.fun.limits(U.fun.titles.get(id));
-    const top = [...(q.top || []).filter(ok), ...U.fun.alive()].filter((id, i, a) => a.indexOf(id) === i).slice(0, 3), rest = U.fun.all().filter((id) => !top.includes(id));
-    q.shown = { picks: top, surprise: rest[0] || null };
+    // (Dec 19 2026, owner: "it loaded only two movies, but it was naming four") with fewer than 3 up front the offer
+    // showed 1 film and a surprise while Usher was told "the top 3": the picks are filled from the rest of the wall in
+    // order (the best of what's behind), and only titles the app can show go on screen
+    const ok = (id) => id && U.fun.titles.get(id) && U.fun.limits(U.fun.titles.get(id)) && !!tOf(id)?.title;
+    const order = [...(q.top || []), ...U.fun.all()].filter((id, i, a) => ok(id) && a.indexOf(id) === i);
+    q.shown = { picks: order.slice(0, 3), surprise: order[3] || null };
   }
   return { picks: [...q.shown.picks], surprise: q.shown.surprise, offer: true };
 }
@@ -6193,7 +6202,8 @@ function renderPicks(grid, count, final, keep, good = null) {
   const ids = [...(final.picks || []), final.surprise].filter(Boolean), key = (final.offer ? "o:" : "f:") + ids.join(",");
   if (!box) { box = document.createElement("div"); box.className = "u-picks"; parent.prepend(box); }
   const n = grid.querySelectorAll(".wt:not(.hide)").length || grid.children.length;
-  if (count) count.innerHTML = `<b>${final.offer ? "Usher's top 3 so far" : "Usher's picks"}</b> <span class="muted">from ${n}</span>`;
+  const np = (final.picks || []).filter(Boolean).length, title = final.offer ? `Usher's top ${np === 3 ? 3 : np === 1 ? "pick" : np} so far` : "Usher's picks";
+  if (count) count.innerHTML = `<b>${title}</b> <span class="muted">from ${n}</span>`;
   if (box.dataset.key === key) { body?.classList.toggle("picks-on", !box.classList.contains("mini")); return; }
   box.dataset.key = key; box.classList.remove("mini"); grid.classList.add("folded"); body?.classList.add("picks-on");
   const card = (id, i) => {
@@ -6201,8 +6211,7 @@ function renderPicks(grid, count, final, keep, good = null) {
     return `<button class="up-card${sur ? " sur" : ""}" data-id="${esc(id)}"><span class="up-img"><img src="${t.poster_path ? poster(t.poster_path, "w342") : ""}" alt=""><span class="up-n">${sur ? "✨ Surprise" : i + 1}</span></span>
       <span class="up-t">${esc(t.title || "")}${t.year ? ` <span class="muted">${t.year}</span>` : ""}</span>${why ? `<span class="up-w">${esc(why)}</span>` : ""}</button>`;
   };
-  const title = final.offer ? "Usher's top 3 so far" : "Usher's picks";
-  box.innerHTML = `<div class="up-head"><b>🎬 ${title}</b><span class="muted small">${final.offer ? "say or tap what you think" : "3 picks + a surprise"}</span></div>
+  box.innerHTML = `<div class="up-head"><b>🎬 ${title}</b><span class="muted small">${final.offer ? "say or tap what you think" : `${np} pick${np === 1 ? "" : "s"}${final.surprise ? " + a surprise" : ""}`}</span></div>
     <div class="up-grid">${ids.map(card).join("")}</div>${grid.id === "u-wall" && !final.offer ? picksMap(ids, final.surprise) : ""}
     <div class="up-actions">${good ? `<button class="btn sm up-good">Looks good</button>` : ""}${keep ? `<button class="btn btn-dark sm up-keep">Keep going</button>` : ""}<button class="btn btn-dark sm up-fold">All ${n}</button></div>
     <button class="up-back">🎬 Back to ${esc(title.replace("Usher's ", "the "))}</button>`;
