@@ -1782,25 +1782,25 @@ function extraHTML(t, opt = {}) {
 }
 
 // ---------- deck UI ----------
-function cardHTML(t) {
+function cardHTML(t, opt = {}) {
   const waiting = !S.swipes.has(t.id) && (S.others.get(t.id) || []).some((o) => o.user_id !== S.user.id);
   const len = t.media_type === "tv" && t.seasons ? `${t.seasons} season${t.seasons > 1 ? "s" : ""}` : t.runtime ? (t.media_type === "movie" ? `${Math.floor(t.runtime / 60)}h ${t.runtime % 60}m` : `${t.runtime}m eps`) : "";
   const cinema = t.source === "theatres" && t.added_at && daysAgo(t.added_at) < 30;
   // one tag at most, most useful first
-  const tag = t._prev ? ["prev", `↺ You said ${t._prev}`] : t.season ? ["gold", `📺 ${t.season}`] : t.back?.both ? ["gold", "🤔 You both said maybe"] : t.today ? ["wait", `✨ Today's 5 · ${t.today}`] : waiting ? ["wait", "⏳ Waiting on you"]
+  let tag = t._prev ? ["prev", `↺ You said ${t._prev}`] : t.season ? ["gold", `📺 ${t.season}`] : t.back?.both ? ["gold", "🤔 You both said maybe"] : t.today ? ["wait", `✨ Today's 5 · ${t.today}`] : waiting ? ["wait", "⏳ Waiting on you"]
     : t.source === "sequel" ? ["", "➡️ Next in the series"] : cinema ? ["", /soon/.test(t.reason || "") ? "🗓️ In cinemas soon" : "🎟️ In cinemas"]
     : t.back ? ["", "↺ Back again"] : t.source === "calibration" ? ["", "🎯 Calibration"] : t.source === "new" ? ["", "🆕 New"] : t.source === "nearby" ? ["", "🧭 Near your likes"]
     : t.source === "throwback" ? ["", "🎞️ Throwback"] : t.wildcard || t.source === "explore" || t.source === "different" ? ["", "🃏 Wildcard"]
     : catMode() && moodKinds(S.mood).length > 1 && moodHits(t, S.mood).length ? ["", moodHits(t, S.mood).map(moodName).join(" · ")] : null;
+  if (opt.page) tag = null;
   return `<div class="shade"></div>
-    <div class="stamp want">WANT</div><div class="stamp no">NOPE</div><div class="stamp seen"><small>SEEN</small><span>${esc(G.seenWord("meh").toUpperCase())}</span></div><div class="stamp maybe">MAYBE</div>
+    ${opt.page ? "" : `<div class="stamp want">WANT</div><div class="stamp no">NOPE</div><div class="stamp seen"><small>SEEN</small><span>${esc(G.seenWord("meh").toUpperCase())}</span></div><div class="stamp maybe">MAYBE</div>`}
     <div class="info">
       ${tag ? `<div class="kind ${tag[0]}">${tag[1]}</div>` : ""}
       <div class="t">${esc(t.title)}</div>
       <div class="meta">${t.year ? `<span>${t.year}</span>` : ""}${t.rating ? `<span class="star">★ ${t.rating}</span>` : ""}${len ? `<span>${len}</span>` : ""}${t.genres?.length ? `<span>${esc(t.genres.slice(0, 2).join(" · "))}</span>` : ""}</div>
       ${t.overview ? `<div class="ov">${esc(t.overview)}</div>` : ""}
-      <div class="more"></div>
-      <div class="card-acts"><div class="pills"><button class="pill trailer" data-exp="trailer">▶ Trailer</button><button class="pill" data-exp="sim">🔗 More like this</button></div><button class="info-btn" data-exp="info" aria-label="Details">ⓘ</button></div>
+      ${actsHTML(opt)}
     </div>`;
 }
 // ⓘ opens the card in place (Tinder-style): full story, why, where to watch, and who made it and who's in it (IMDb-style
@@ -1819,22 +1819,6 @@ const titleTop = (card) => card.querySelector(".t")?.getBoundingClientRect().top
 function spinIcon(btn, txt) {
   btn.textContent = txt;
   if (!RM.matches) anim(btn, { rotate: [txt === "✕" ? -90 : 90, 0], scale: [0.6, 1] }, SPRING_OPEN);
-}
-function fillDetails(card, t) {
-  const more = card.querySelector(".more"); if (more.dataset.done) return;
-  more.dataset.done = 1;
-  const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
-  if (t.backdrop_path) card.querySelector(".shade").style.setProperty("--bd", `url(${backdrop(t.backdrop_path)})`);
-  more.innerHTML = `${t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="why">✨ ${esc(t.reason)}</div>` : ""}
-    ${extraHTML(t, { credits: false })}
-    ${prov ? `<div class="prov">📺 ${esc(prov)}</div>` : ""}
-    <div class="people"><div class="muted small sec-l">🎭 Cast &amp; crew</div><div class="faces">${SK_FACES}</div></div>`;
-  loadCredits(t).then((c) => {
-    const box = more.querySelector(".people"); if (!box) return;
-    box.innerHTML = peopleHTML(t, c) || "";
-    const faces = [...box.querySelectorAll(".face")].slice(0, 5);
-    anim(faces, RM.matches ? { opacity: [0, 1] } : { opacity: [0, 1], scale: [0.9, 1], y: [8, 0] }, RM.matches ? { duration: 0.15 } : { ...SPRING_OPEN, step: 0.035 });
-  }).catch((err) => { console.error(err); const box = more.querySelector(".people"); if (box) box.innerHTML = `<div class="muted small">Couldn't load the cast. Tap ✕ and ⓘ to retry.</div>`; more.dataset.done = ""; });
 }
 // director/creator, writers and the top cast with photos, from TMDB (one small call per title, kept for the session)
 const creditsCache = new Map();
@@ -1868,42 +1852,408 @@ async function personSheet(d) {
     grid.querySelectorAll(".tile").forEach((el) => el.onclick = async () => { el.style.opacity = ".5"; const t = await ensureTitle(el.dataset.id); el.style.opacity = ""; if (t) titleSheet(t); else toast("Couldn't open that one"); });
   } catch (e) { if (grid.isConnected) grid.innerHTML = `<div class="muted small">Couldn't load their titles. ${esc(friendly(e))}.</div>`; }
 }
-function openDetails(card, t) {
-  const info = card.querySelector(".info"), more = card.querySelector(".more");
-  card._tok = (card._tok || 0) + 1;
-  const first = titleTop(card);
-  card.classList.add("expanded"); fillDetails(card, t); info.scrollTop = 0;
-  spinIcon(card.querySelector(".info-btn"), "✕");
+// ---------- the card's buttons: ▶ Trailer, Feel, More like this, ⓘ (Dec 19 2026, YouTube Music's player sheet) ----------
+// The row of buttons stays put. Trailer, Feel or ⓘ slides the poster, title and buttons up as one block: the poster shrinks
+// to a sharp band that fades into a dark tint of its own colours, the tapped button lights up white and its panel rises
+// under a grab bar. Drag the grab bar (or the band and title) down, or tap the lit button, to close; another button swaps
+// the panel in place. The deck waits while a card is open. "More like this" still opens its own deck (openSimilar).
+// The same card opens a title on every other page too (openViewer, further down), so every page looks and works the same.
+const FEEL_ICON = `<svg class="fi" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.2" cy="11.8" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.8 10.6C6.6 5.6 9.6 4.4 11.4 4.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="13" cy="5" r="2.3" fill="currentColor"/></svg>`;
+const actsHTML = (opt = {}) => `<div class="card-acts"><div class="pills"><button class="pill trailer" data-exp="trailer">▶ Trailer</button><button class="pill feel" data-exp="feel">${FEEL_ICON}Feel</button>${opt.noSim ? "" : `<button class="pill" data-exp="sim">More like this</button>`}</div><button class="info-btn" data-exp="info" aria-label="Details">ⓘ</button></div>`;
+// a deep shade of the poster's own colours (its lower half), for the open card's background
+const tintCache = new Map();
+function tintOf(path) {
+  if (!path) return Promise.resolve(null);
+  if (!tintCache.has(path)) tintCache.set(path, new Promise((res) => {
+    const i = new Image(); i.crossOrigin = "anonymous"; i.decoding = "async";
+    i.onload = () => {
+      try {
+        const c = document.createElement("canvas"); c.width = 8; c.height = 12;
+        const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(i, 0, 0, 8, 12);
+        const d = x.getImageData(0, 6, 8, 6).data; let r = 0, g = 0, b = 0, n = 0;
+        for (let k = 0; k < d.length; k += 4) { r += d[k]; g += d[k + 1]; b += d[k + 2]; n++; }
+        r /= n; g /= n; b /= n; const s = 62 / Math.max(r, g, b, 1);
+        res(`rgb(${Math.round(r * s + 8)},${Math.round(g * s + 8)},${Math.round(b * s + 10)})`);
+      } catch { res(null); }
+    };
+    i.onerror = () => res(null); i.src = poster(path, "w92");
+  }));
+  return tintCache.get(path);
+}
+const gbBand = (card) => Math.round(Math.min(214, card.clientHeight * 0.36));
+function gbLit(card, kind) {
+  if (kind) card.dataset.lit = kind; else delete card.dataset.lit;
+  card.querySelectorAll(".card-acts [data-exp]").forEach((b) => b.classList.toggle("lit", b.dataset.exp === kind));
+}
+// place the title on the band's faded lower edge and the panel under the buttons
+function gbLayout(card) {
+  const info = card.querySelector(".info"), panel = card.querySelector(".gb-panel"); if (!info) return;
+  const head = info.querySelector(".t").offsetHeight + info.querySelector(".meta").offsetHeight + 8;
+  info.style.top = Math.max(8, gbBand(card) - head) + "px";
+  if (panel) panel.style.top = info.offsetTop + info.offsetHeight + "px";
+}
+function gbOpen(card, t, kind) {
+  if (!card || !t) return;
+  if (card.classList.contains("opened")) return gbSwitch(card, t, kind);
+  const info = card.querySelector(".info"); if (!info) return;
+  card._tok = (card._tok || 0) + 1; card._t = t;
   buzz("select");
-  if (RM.matches) return anim(info, { opacity: [0.4, 1] }, { duration: 0.15 });
-  const dy = first - titleTop(card);
-  anim(info, { y: [dy, 0] }, SPRING_OPEN);
-  anim(more.children, { opacity: [0, 1], y: [14, 0] }, { ...SPRING_OPEN, step: 0.04, startDelay: 0.07 });
+  const H = card.clientHeight, first = info.getBoundingClientRect().top;
+  card.classList.remove("gb-closing");
+  let cover = card.querySelector(".gb-cover");
+  if (!cover) { cover = document.createElement("div"); cover.className = "gb-cover"; card.prepend(cover); }
+  cover.style.backgroundImage = card.style.backgroundImage;
+  tintOf(t.poster_path).then((c) => { if (c) card.style.setProperty("--tint", c); });
+  const panel = document.createElement("div"); panel.className = "gb-panel";
+  panel.innerHTML = `<div class="gb-bar" aria-hidden="true"><i></i></div><div class="gb-body"></div>`;
+  card.appendChild(panel);
+  card.classList.add("opened"); gbLit(card, kind); gbLayout(card);
+  const band = gbBand(card); cover.style.height = band + "px";
+  gbDrag(card);
+  gbFill(card, t, kind);
+  if (calm()) return;
+  anim(cover, { height: [H, band] }, SPRING_OPEN).then(() => { cover.style.height = band + "px"; });
+  anim(info, { y: [first - info.getBoundingClientRect().top, 0] }, SPRING_OPEN);
+  anim(panel, { opacity: [0, 1], y: [48, 0] }, { ...SPRING_OPEN, startDelay: 0.05 });
 }
-async function closeDetails(card) {
-  const info = card.querySelector(".info"), more = card.querySelector(".more"), tok = card._tok = (card._tok || 0) + 1;
-  spinIcon(card.querySelector(".info-btn"), "ⓘ");
-  if (!RM.matches) await anim(more.children, { opacity: [1, 0] }, { duration: 0.09 }); // details step back first
-  if (card._tok !== tok) return; // tapped again mid-close
-  const first = titleTop(card);
-  card.classList.remove("expanded"); info.scrollTop = 0;
-  if (RM.matches) return;
-  anim(info, { y: [first - titleTop(card), 0] }, SPRING_CLOSE);
+async function gbSwitch(card, t, kind) {
+  const body = card.querySelector(".gb-body"); if (!body) return;
+  const tok = card._tok = (card._tok || 0) + 1;
+  buzz("select"); gbLit(card, kind);
+  if (!calm()) await anim(body, { opacity: [1, 0] }, { duration: 0.08 });
+  if (card._tok !== tok) return;
+  gbFill(card, t, kind);
+  if (!calm()) anim(body, { opacity: [0, 1], y: [10, 0] }, SPRING_OPEN);
 }
-function cardActs(box, topOf) {
+async function gbClose(card, from = 0) {
+  if (!card?.classList.contains("opened")) return;
+  const tok = card._tok = (card._tok || 0) + 1;
+  const info = card.querySelector(".info"), cover = card.querySelector(".gb-cover"), panel = card.querySelector(".gb-panel");
+  if (PL.box && card.contains(PL.box)) playerHide();
+  gbLit(card, null);
+  if (panel && !calm()) await anim(panel, { opacity: [1, 0], y: [from, from + 40] }, { duration: 0.14 });
+  if (card._tok !== tok) return;
+  const first = info.getBoundingClientRect().top, H = card.clientHeight, band = cover?.offsetHeight || 0;
+  panel?.remove(); card.classList.remove("opened"); info.style.top = "";
+  if (calm() || !cover) { cover?.remove(); return; }
+  card.classList.add("gb-closing");
+  anim(info, { y: [first - info.getBoundingClientRect().top, 0] }, SPRING_CLOSE);
+  await anim(cover, { height: [band, H] }, SPRING_CLOSE);
+  if (card._tok === tok) { cover.remove(); card.classList.remove("gb-closing"); }
+}
+// drag the grab bar, the band or the title down to close (the panel itself scrolls)
+function gbDrag(card) {
+  if (card._gbd) return; card._gbd = 1;
+  let d = null;
+  card.addEventListener("pointerdown", (e) => {
+    if (!card.classList.contains("opened") || e.target.closest("button, a, .gb-body")) return;
+    const panel = card.querySelector(".gb-panel"); if (!panel) return;
+    d = { y0: e.clientY, pts: [{ y: e.clientY, t: performance.now() }], panel, on: false, dy: 0 };
+    try { card.setPointerCapture(e.pointerId); } catch {}
+  });
+  card.addEventListener("pointermove", (e) => {
+    if (!d) return; d.dy = e.clientY - d.y0;
+    d.pts.push({ y: e.clientY, t: performance.now() }); if (d.pts.length > 8) d.pts.shift();
+    if (!d.on && Math.abs(d.dy) > 5) d.on = true;
+    if (d.on) d.panel.style.transform = `translateY(${d.dy > 0 ? d.dy : d.dy * 0.15}px)`;
+  });
+  const end = () => {
+    if (!d) return; const x = d; d = null; if (!x.on) return;
+    const a = x.pts[0], b = x.pts[x.pts.length - 1], v = (b.y - a.y) / Math.max(1, b.t - a.t) * 1000;
+    if (x.dy > 80 || (x.dy > 20 && v > 600)) { x.panel.style.transform = ""; return gbClose(card, Math.max(0, x.dy)); }
+    x.panel.style.transition = "transform .32s cubic-bezier(.3,1.3,.5,1)"; x.panel.style.transform = "";
+    setTimeout(() => { x.panel.style.transition = ""; }, 340);
+  };
+  card.addEventListener("pointerup", end); card.addEventListener("pointercancel", end);
+}
+function gbFill(card, t, kind) {
+  const body = card.querySelector(".gb-body"); if (!body) return;
+  body.scrollTop = 0; body.dataset.kind = kind; body._fk = null;
+  if (PL.box && card.contains(PL.box) && kind !== "trailer") playerHide();
+  if (kind === "trailer") return gbTrailer(card, t, body);
+  if (kind === "feel") return feelView(body, t);
+  return gbInfo(card, t, body);
+}
+// the trailer plays wide in the panel, under the grab bar (the one YouTube player, moved over the panel's box)
+function gbTrailer(card, t, body) {
+  const known = trailerKnown.get(t.id), tok = ++trailerTok;
+  warmYouTube(); clearTimeout(PL.dwell);
+  body.innerHTML = `<div class="trailer-box"${known ? ` style="background-image:url(${ytThumb(known.key)})"` : ""}><i class="tb-wait"></i></div>`;
+  const box = body.querySelector(".trailer-box");
+  PL.box = box; PL.inSheet = false; PL.z = 29;
+  const live = () => tok === trailerTok && box.isConnected && card.dataset.lit === "trailer";
+  if (known && PL.key === known.key) {
+    playerShow();
+    setTimeout(() => { if (!live() || !PL.shown) return; if (PL.ready) playerSay("playVideo"); else PL.wantPlay = true; }, calm() ? 0 : 340);
+  }
+  trailerFor(t).then((v) => {
+    if (!live()) return;
+    if (!v) {
+      const search = `https://www.youtube.com/results?search_query=${encodeURIComponent(`${t.title} ${t.year || ""} ${t.media_type === "tv" ? "series" : ""} trailer`)}`;
+      box.outerHTML = `<div class="gb-none"><div>No trailer listed for this one.</div><a class="btn btn-dark sm" href="${search}" target="_blank" rel="noopener">Search YouTube ↗</a></div>`;
+      return;
+    }
+    box.style.backgroundImage = `url(${ytThumb(v.key)})`;
+    if (!PL.shown || PL.key !== v.key) { playerLoad(v.key, true); playerShow(); }
+    box.insertAdjacentHTML("afterend", `<a class="gb-yt" href="https://www.youtube.com/watch?v=${encodeURIComponent(v.key)}" target="_blank" rel="noopener">Open in YouTube ↗</a>`);
+  });
+}
+// ⓘ: the full story on top, then only what the card face doesn't already show. On other pages, also where everyone has it
+// and the buttons to move it.
+function gbInfo(card, t, body) {
+  const page = !!card.closest(".tv");
+  const why = t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="why">✨ ${esc(t.reason)}</div>` : "";
+  const facts = [t.cert ? `<span class="cert">${esc(t.cert)}</span>` : ""];
+  if (t.media_type === "tv" && t.seasons) {
+    const st = t.show_status === "Ended" || t.show_status === "Canceled" ? "Ended" : t.next_air ? `Next episode ${fmtDay(t.next_air)}` : t.show_status === "Returning Series" ? "Still running" : "";
+    facts.push(st);
+  }
+  if (t.collection_name && t.collection_part) facts.push(`Part ${t.collection_part} of ${esc(t.collection_name)}`);
+  const genres = (t.genres || []).slice(2), cats = (S.customMoods || []).filter((m) => S.labels?.get(t.id)?.has(m.id));
+  const aff = likedBy(t), from = topicLabels(t);
+  let mine = "";
+  if (page) {
+    const me = S.swipes.get(t.id);
+    const blind = !me || verdictOf(me) === "meh" || verdictOf(me) === "unrated";
+    const others = blind ? [] : (S.others.get(t.id) || []).map((o) => `<span>${esc(nameOf(o.user_id))}: ${esc(o.status === "watched" ? seenLabel(verdictOf(o)) : MOVED[o.status] || o.status)}</span>`);
+    mine = `${others.length ? `<div class="gb-others">${others.join("")}</div>` : ""}
+      <div class="gb-moves"><button class="btn btn-dark sm" data-l="want">♥ Want</button><button class="btn btn-dark sm" data-l="maybe">? Maybe</button>${seenBtns()}<button class="btn btn-dark sm" data-l="no">✕ Not for me</button>${me ? `<button class="btn btn-dark sm" data-l="del">↺ Back to deck</button>` : ""}</div>`;
+  }
+  body.innerHTML = `${t.overview ? `<p class="gb-ov">${esc(t.overview)}</p>` : ""}${why}
+    ${facts.filter(Boolean).length ? `<div class="facts">${facts.filter(Boolean).join(" ")}</div>` : ""}
+    ${genres.length || cats.length ? `<div class="tagrow">${genres.map((g) => `<span class="gtag">${esc(g)}</span>`).join("")}${cats.map((m) => `<button class="ctag" data-jump="c:${m.id}">🏷 ${esc(m.label)}</button>`).join("")}</div>` : ""}
+    ${aff ? `<div class="credits">${esc(aff)}</div>` : ""}${from.length ? `<div class="credits">🏷️ ${esc(from.join(", "))}</div>` : ""}
+    ${mine}
+    <div class="people"><div class="faces">${SK_FACES}</div></div>`;
+  body.querySelectorAll(".gb-moves [data-l]").forEach((b) => b.onclick = async () => { const v = b.dataset.l; await closeViewer(); moveTitle(t, v); });
+  if (!calm()) anim([...body.children].slice(0, 6), { opacity: [0, 1], y: [12, 0] }, { ...SPRING_OPEN, step: 0.035, startDelay: 0.08 });
+  loadCredits(t).then((c) => {
+    const box = body.querySelector(".people"); if (!box || !box.isConnected) return;
+    box.innerHTML = peopleHTML(t, c) || "";
+    const faces = [...box.querySelectorAll(".face")].slice(0, 5);
+    if (!calm()) anim(faces, { opacity: [0, 1], scale: [0.9, 1], y: [8, 0] }, { ...SPRING_OPEN, step: 0.035 });
+  }).catch(() => { const box = body.querySelector(".people"); if (box) box.innerHTML = ""; });
+}
+function cardActs(box, topOf, opt = {}) {
   box.addEventListener("click", (e) => {
     const face = e.target.closest(".face[data-person]");
     if (face) { e.stopPropagation(); return personSheet(face.dataset); }
     const b = e.target.closest("[data-exp]"); if (!b) return;
     e.stopPropagation();
-    const card = b.closest(".card"), t = topOf(); if (!card || !t || card.classList.contains("back")) return;
-    if (b.dataset.exp === "trailer") return playTrailer(t);
-    if (b.dataset.exp === "sim") return openSimilar(t);
-    if (card.classList.contains("expanded")) { if (b.dataset.exp === "info") closeDetails(card); return; }
-    openDetails(card, t);
+    const card = b.closest(".card"), t = card && topOf(card); if (!card || !t || card.classList.contains("back")) return;
+    const k = b.dataset.exp;
+    if (k === "sim") { if (card.classList.contains("opened")) gbClose(card); return (opt.sim || openSimilar)(t); }
+    if (card.dataset.lit === k) return gbClose(card);
+    gbOpen(card, t, k);
   });
 }
 cardActs($("deck"), () => S.deck[0]);
+
+// ---------- How it feels (Dec 19 2026) ----------
+// A map of how watching it feels: across from calm to intense, down from light to heavy. A small ring where it starts, a
+// trail through its strongest stretch, and a bright dot where it leaves you (40% the strongest moment, 40% the ending,
+// 20% overall: the peak-end rule). Every other title is a faint dot behind it. Under the map, up to 6 feelings, each with
+// a 3-step bar. Scored by the feel function (two AI passes that must agree); a title not scored yet is scored on the tap.
+const FEEL_FAM = { joy: "#f6b73c", love: "#ff5c8a", sad: "#5b8def", fear: "#a06cf0", rush: "#ff7a45", mind: "#2ec4b6" };
+const FEEL_WORDS = {
+  Funny: ["joy", "😂"], Witty: ["joy", "😏"], Joyful: ["joy", "😄"], Cozy: ["joy", "☕"], Uplifting: ["joy", "🌤️"], Heartwarming: ["joy", "🥹"],
+  Romantic: ["love", "💞"], Tender: ["love", "🤍"], Steamy: ["love", "🔥"], Yearning: ["love", "🌙"],
+  Sad: ["sad", "😢"], Bittersweet: ["sad", "🥲"], Heartbreaking: ["sad", "💔"], Nostalgic: ["sad", "📼"], Bleak: ["sad", "🌫️"], Dark: ["sad", "🖤"],
+  Tense: ["fear", "😬"], Suspenseful: ["fear", "⏳"], Scary: ["fear", "😱"], Eerie: ["fear", "👁️"], Disturbing: ["fear", "😵"],
+  Thrilling: ["rush", "⚡"], Epic: ["rush", "🏔️"], Wild: ["rush", "🎢"], Gritty: ["rush", "🪨"],
+  Dreamy: ["mind", "☁️"], Mysterious: ["mind", "🔍"], "Thought-provoking": ["mind", "💭"], Quirky: ["mind", "🙃"], Surreal: ["mind", "🌀"],
+};
+const FEEL = { got: new Map(), fly: new Map(), asked: new Set(), dotsP: null, dotsAt: 0 };
+const feelId = (id) => /^(movie|tv):\d+$/.test(String(id));
+// read saved feels for these titles; answers the ones with none yet
+async function feelRead(ids) {
+  ids = [...new Set(ids)].filter((id) => feelId(id) && !FEEL.got.has(id));
+  if (!ids.length) return [];
+  const { data, error } = await sb.from("titles").select("id,feel").in("id", ids);
+  if (error) return [];
+  for (const r of data || []) if (r.feel?.map) FEEL.got.set(r.id, r.feel);
+  return ids.filter((id) => !FEEL.got.has(id));
+}
+// a card has sat on top for 2 seconds: the next few without a feel get scored within a minute
+function feelSoon() {
+  const ids = S.deck.slice(0, 5).filter((x) => !x.qcard).map((x) => x.id);
+  feelRead(ids).then((miss) => {
+    miss = miss.filter((id) => !FEEL.asked.has(id)); if (!miss.length) return;
+    miss.forEach((id) => FEEL.asked.add(id));
+    fn({ action: "soon", ids: miss }, "feel").catch(() => miss.forEach((id) => FEEL.asked.delete(id)));
+  }).catch(() => {});
+}
+function feelFetch(t) {
+  if (FEEL.got.has(t.id)) return Promise.resolve(FEEL.got.get(t.id));
+  if (!FEEL.fly.has(t.id)) FEEL.fly.set(t.id, (async () => {
+    await feelRead([t.id]).catch(() => {});
+    if (FEEL.got.has(t.id)) return FEEL.got.get(t.id);
+    const r = await Promise.race([fn({ action: "now", title_id: t.id }, "feel"), new Promise((_, no) => setTimeout(() => no(new Error("slow")), 45000))]);
+    if (r?.feel?.map) { FEEL.got.set(t.id, r.feel); FEEL.dotsP?.then((d) => d.push([r.feel.map.dot[1], r.feel.map.dot[0]])); return r.feel; }
+    return null;
+  })().finally(() => FEEL.fly.delete(t.id)));
+  return FEEL.fly.get(t.id);
+}
+// every scored title's dot, [intense, heavy], kept for 10 minutes
+function feelDots() {
+  if (!FEEL.dotsP || Date.now() - FEEL.dotsAt > 600000) {
+    FEEL.dotsAt = Date.now();
+    FEEL.dotsP = sb.rpc("feel_dots").then(({ data }) => (Array.isArray(data) ? data : [])).catch(() => []);
+  }
+  return FEEL.dotsP;
+}
+// where a value sits on the map (0-1). With enough titles scored, by its rank among them, so the map is used evenly.
+function feelScale(dots) {
+  const lin = (v) => 0.07 + 0.86 * Math.min(1, Math.max(0, (v - 1) / 8));
+  if (dots.length < 200) return { x: lin, y: lin };
+  const xs = dots.map((d) => +d[0]).sort((a, b) => a - b), ys = dots.map((d) => +d[1]).sort((a, b) => a - b);
+  const rank = (a, v) => {
+    let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < v) lo = m + 1; else hi = m; }
+    let lo2 = lo, hi2 = a.length; while (lo2 < hi2) { const m = (lo2 + hi2) >> 1; if (a[m] <= v) lo2 = m + 1; else hi2 = m; }
+    return 0.07 + 0.86 * ((lo + lo2) / 2) / a.length;
+  };
+  return { x: (v) => rank(xs, v), y: (v) => rank(ys, v) };
+}
+let feelUid = 0;
+async function feelView(body, t) {
+  const tok = body._fk = {};
+  body.innerHTML = `<div class="fm"><div class="fm-bg"></div><svg class="fm-svg" aria-hidden="true"></svg><span class="fm-ax fm-l">Light</span><span class="fm-ax fm-h">Heavy</span><span class="fm-ax fm-c">Calm</span><span class="fm-ax fm-i">Intense</span></div><div class="ftiles">${'<div class="ft sk"></div>'.repeat(6)}</div>`;
+  const fm = body.querySelector(".fm"), svg = fm.querySelector("svg");
+  const W = Math.round(fm.clientWidth || 320), H = Math.round(W * 0.6);
+  fm.style.height = H + "px"; svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const known = FEEL.got.get(t.id);
+  let dots = [];
+  const drawDots = (d) => { dots = d; svg.insertAdjacentHTML("afterbegin", `<g class="fm-dots">${(() => { const sc = feelScale(d); return d.map((p) => `<circle cx="${(sc.x(+p[0]) * W).toFixed(1)}" cy="${(sc.y(+p[1]) * H).toFixed(1)}" r="1.7"/>`).join(""); })()}</g>`); };
+  if (!known) svg.insertAdjacentHTML("beforeend", `<circle class="fm-pulse" cx="${W / 2}" cy="${H / 2}" r="9"/>`);
+  const dotsP = feelDots().then((d) => { if (body._fk === tok) drawDots(d); return d; });
+  let f = known;
+  if (!f) { try { f = await feelFetch(t); } catch { f = null; } }
+  await Promise.race([dotsP, new Promise((r) => setTimeout(r, 2500))]);
+  if (body._fk !== tok || !body.isConnected) return;
+  svg.querySelector(".fm-pulse")?.remove();
+  const tilesEl = body.querySelector(".ftiles");
+  if (!f) {
+    tilesEl.innerHTML = "";
+    fm.insertAdjacentHTML("beforeend", `<button class="fm-retry" aria-label="Try again">↻</button>`);
+    fm.querySelector(".fm-retry").onclick = (e) => { e.stopPropagation(); feelView(body, t); };
+    return;
+  }
+  const sc = feelScale(dots), P = (s) => [sc.x(+s[1]) * W, sc.y(+s[0]) * H];
+  const S0 = P(f.map.start), K = P(f.map.peak), D = P(f.map.dot);
+  const clamp = (v, m) => Math.min(m, Math.max(0, v));
+  const C = [clamp(2 * K[0] - (S0[0] + D[0]) / 2, W), clamp(2 * K[1] - (S0[1] + D[1]) / 2, H)];
+  const id = "fg" + ++feelUid;
+  svg.insertAdjacentHTML("beforeend", `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${S0[0]}" y1="${S0[1]}" x2="${D[0]}" y2="${D[1]}"><stop offset="0" stop-color="#fff" stop-opacity=".18"/><stop offset="1" stop-color="#fff" stop-opacity=".95"/></linearGradient></defs>
+    <circle class="fm-start" cx="${S0[0].toFixed(1)}" cy="${S0[1].toFixed(1)}" r="4.5"/>
+    <path class="fm-trail" d="M${S0[0].toFixed(1)} ${S0[1].toFixed(1)} Q${C[0].toFixed(1)} ${C[1].toFixed(1)} ${D[0].toFixed(1)} ${D[1].toFixed(1)}" stroke="url(#${id})"/>
+    <circle class="fm-halo" cx="${D[0].toFixed(1)}" cy="${D[1].toFixed(1)}" r="13"/><circle class="fm-dot" cx="${D[0].toFixed(1)}" cy="${D[1].toFixed(1)}" r="6"/>`);
+  const tiles = (f.tiles || []).slice(0, 6);
+  tilesEl.innerHTML = tiles.map(([w, lv]) => {
+    const [fam, emo] = FEEL_WORDS[w] || ["mind", "•"];
+    return `<div class="ft" style="--c:${FEEL_FAM[fam]}"><span class="fe">${emo}</span><b>${esc(w)}</b><i class="fb">${[1, 2, 3].map((k) => `<u${k <= lv ? ' class="on"' : ""}></u>`).join("")}</i></div>`;
+  }).join("");
+  if (!tiles.length) tilesEl.remove();
+  if (calm()) return;
+  // the trail draws in from the start ring, the dot lands, then the feelings pop in one after another
+  const path = svg.querySelector(".fm-trail"), len = path.getTotalLength?.() || 200;
+  path.animate([{ strokeDasharray: `${len}`, strokeDashoffset: `${len}` }, { strokeDasharray: `${len}`, strokeDashoffset: "0" }], { duration: known ? 520 : 720, easing: "cubic-bezier(.3,.7,.2,1)" });
+  svg.querySelector(".fm-start").animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
+  for (const el of svg.querySelectorAll(".fm-dot, .fm-halo")) el.animate([{ transform: "scale(0)", opacity: 0 }, { transform: "scale(1.25)", opacity: 1, offset: 0.7 }, { transform: "scale(1)", opacity: 1 }], { duration: 380, delay: known ? 440 : 620, easing: "ease-out", fill: "backwards" });
+  if (tiles.length) anim([...tilesEl.children], { opacity: [0, 1], scale: [0.86, 1], y: [8, 0] }, { ...SPRING_OPEN, step: 0.06, startDelay: known ? 0.25 : 0.45 });
+}
+
+// ---------- the same card on every other page (Matches, Library, Search, Usher, Lost & Found, Pick for tonight…) ----------
+// Tapping a poster grows it into the full card from where it sat; it opens on the plain poster, with the same buttons as
+// the deck. Its ⓘ also shows where everyone else has it and the buttons to move it. Drag the poster down, tap outside it
+// or press Back to put it away (it shrinks back into its tile when that's still on screen).
+const TV = { from: null, closing: null };
+function tvEl() {
+  let el = $("tv"); if (el) return el;
+  el = document.createElement("div"); el.id = "tv"; el.className = "tv hidden";
+  el.innerHTML = `<div class="tv-dim"></div><div class="tv-stage"></div>`;
+  document.body.appendChild(el);
+  el.querySelector(".tv-dim").onclick = () => closeViewer();
+  el.querySelector(".tv-stage").addEventListener("click", (e) => { if (e.target.classList.contains("tv-stage")) closeViewer(); });
+  cardActs(el.querySelector(".tv-stage"), (card) => card._t, { sim: (t) => closeViewer().then(() => { closeSheet(); showTab("swipe"); openSimilar(t); }) });
+  return el;
+}
+tvEl();
+function openViewer(t, opt = {}) {
+  if (!t) return;
+  const el = tvEl(), stage = el.querySelector(".tv-stage"), dim = el.querySelector(".tv-dim");
+  if (sheetIsOpen()) closeSheet();
+  TV.closing = null;
+  const noSim = !$("usher").classList.contains("hidden");
+  stage.innerHTML = "";
+  const card = document.createElement("div"); card.className = "card tv-card"; card.dataset.id = t.id; card._t = t;
+  card.style.backgroundImage = t.poster_path ? `url(${poster(t.poster_path)}), url(${poster(t.poster_path, "w342")})` : "";
+  card.innerHTML = cardHTML(t, { page: true, noSim });
+  stage.appendChild(card);
+  el.classList.remove("hidden");
+  TV.from = opt.from || null;
+  tvDrag(card);
+  buzz("select");
+  if (opt.open) return gbOpen(card, t, opt.open);
+  if (calm()) return;
+  dim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 240, easing: "ease-out" });
+  const src = opt.from?.querySelector?.("img") || null, b = card.getBoundingClientRect(), a = src?.getBoundingClientRect();
+  if (a?.width && b.width) {
+    card.style.transformOrigin = "0 0";
+    src.style.visibility = "hidden";
+    card.animate([{ transform: `translate(${a.left - b.left}px,${a.top - b.top}px) scale(${a.width / b.width},${a.height / b.height})`, borderRadius: "10px" }, { transform: "none", borderRadius: "18px" }],
+      { duration: 400, easing: "cubic-bezier(.2,.85,.2,1)" }).onfinish = () => { src.style.visibility = ""; card.style.transformOrigin = ""; };
+    card.querySelector(".info")?.animate([{ opacity: 0 }, { opacity: 0, offset: 0.45 }, { opacity: 1 }], { duration: 460 });
+  } else card.animate([{ opacity: 0, transform: "translateY(30px) scale(.96)" }, { opacity: 1, transform: "none" }], { duration: 280, easing: "cubic-bezier(.2,.85,.2,1)" });
+}
+function closeViewer(o = {}) {
+  const el = $("tv");
+  if (!el || el.classList.contains("hidden")) return Promise.resolve();
+  if (TV.closing) return TV.closing;
+  const card = el.querySelector(".tv-card"), dim = el.querySelector(".tv-dim");
+  if (PL.box && card?.contains(PL.box)) playerHide();
+  const done = () => { el.classList.add("hidden"); el.querySelector(".tv-stage").innerHTML = ""; TV.closing = null; TV.from = null; };
+  if (calm() || !card) { done(); return Promise.resolve(); }
+  const src = TV.from?.isConnected && !TV.from.closest(".hidden") ? TV.from.querySelector?.("img") : null;
+  const a = src?.getBoundingClientRect(), b = card.getBoundingClientRect(), dy = o.dy || 0;
+  let mv;
+  if (a?.width && a.bottom > 0 && a.top < innerHeight && !card.classList.contains("opened")) {
+    card.style.transformOrigin = "0 0"; src.style.visibility = "hidden";
+    mv = card.animate([{ transform: `translateY(${dy}px)`, borderRadius: "18px" }, { transform: `translate(${a.left - b.left}px,${a.top - b.top}px) scale(${a.width / b.width},${a.height / b.height})`, borderRadius: "10px" }],
+      { duration: 320, easing: "cubic-bezier(.3,.1,.2,1)", fill: "forwards" });
+    card.querySelector(".info")?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 140, fill: "forwards" });
+    mv.onfinish = () => { src.style.visibility = ""; };
+  } else mv = card.animate([{ transform: `translateY(${dy}px)`, opacity: 1 }, { transform: `translateY(${dy + 60}px)`, opacity: 0 }], { duration: 220, easing: "ease-in", fill: "forwards" });
+  dim.animate([{ opacity: +getComputedStyle(dim).opacity }, { opacity: 0 }], { duration: 260, fill: "forwards" });
+  return TV.closing = new Promise((res) => { mv.onfinish = () => { if (src) src.style.visibility = ""; done(); res(); }; });
+}
+// drag the poster down to put it away (while it isn't open)
+function tvDrag(card) {
+  let d = null;
+  const dim = () => $("tv").querySelector(".tv-dim");
+  card.addEventListener("pointerdown", (e) => {
+    if (card.classList.contains("opened") || e.target.closest("button, a")) return;
+    d = { x0: e.clientX, y0: e.clientY, dy: 0, on: false, pts: [{ y: e.clientY, t: performance.now() }] };
+    try { card.setPointerCapture(e.pointerId); } catch {}
+  });
+  card.addEventListener("pointermove", (e) => {
+    if (!d) return; d.dy = e.clientY - d.y0;
+    d.pts.push({ y: e.clientY, t: performance.now() }); if (d.pts.length > 8) d.pts.shift();
+    if (!d.on && Math.abs(d.dy) + Math.abs(e.clientX - d.x0) > 6) d.on = true;
+    if (!d.on) return;
+    const y = d.dy > 0 ? d.dy : d.dy * 0.15;
+    card.style.transform = `translateY(${y}px) scale(${1 - Math.min(0.08, Math.max(0, d.dy) / 2500)})`;
+    dim().style.opacity = String(1 - Math.min(0.6, Math.max(0, d.dy) / 500));
+  });
+  const end = () => {
+    if (!d) return; const x = d; d = null;
+    if (!x.on) { card.classList.toggle("open"); return; }
+    const a = x.pts[0], b = x.pts[x.pts.length - 1], v = (b.y - a.y) / Math.max(1, b.t - a.t) * 1000;
+    if (x.dy > 110 || (x.dy > 30 && v > 700)) { card.style.transform = ""; dim().style.opacity = ""; return closeViewer({ dy: x.dy }); }
+    card.style.transition = "transform .35s cubic-bezier(.3,1.35,.5,1)"; card.style.transform = ""; dim().style.opacity = "";
+    setTimeout(() => { card.style.transition = ""; }, 360);
+  };
+  card.addEventListener("pointerup", end); card.addEventListener("pointercancel", end);
+}
 
 // ---------- "More like this": its own swipe deck of titles like one card ----------
 // TMDB's recommendations for the title plus the closest titles already in the app, every one of them (earlier swipes are
@@ -1954,6 +2304,7 @@ const infoAhead = new Set();
 function loadAhead(t) {
   clearTimeout(aheadT);
   readyPlayerSoon(t);
+  if (!SIM) feelRead(S.deck.slice(0, 4).filter((x) => !x.qcard).map((x) => x.id)).catch(() => {});
   if (!t || t.qcard || !/^(movie|tv):\d+$/.test(String(t.id)) || (simAhead.has(t.id) && infoAhead.has(t.id))) return;
   aheadT = setTimeout(() => {
     if (SIM || S.deck[0]?.id !== t.id || navigator.onLine === false) return;
@@ -2182,7 +2533,7 @@ function drag(el, t, onDecide = decide) {
   let sx = 0, sy = 0, dx = 0, dy = 0, down = false, moved = false, armed = null, pts = [];
   const stamps = { right: el.querySelector(".stamp.want"), left: el.querySelector(".stamp.no"), up: el.querySelector(".stamp.seen"), down: el.querySelector(".stamp.maybe") };
   el.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("button") || el.classList.contains("expanded")) return;
+    if (e.target.closest("button") || el.classList.contains("opened")) return;
     el.getAnimations().forEach((a) => a.finish()); down = true; moved = false; armed = null; dx = dy = 0;
     sx = e.clientX; sy = e.clientY; pts = [{ x: sx, y: sy, t: performance.now() }];
     el.setPointerCapture(e.pointerId); el.style.transition = "none";
@@ -2271,6 +2622,9 @@ function replayTips() {
 // arrow keys on a computer stand in for the old buttons; Ctrl/Cmd+Z undoes
 document.addEventListener("keydown", (e) => {
   if (e.target.closest?.("input, textarea, [contenteditable]") || $("tab-swipe").classList.contains("hidden") || !$("sheet").classList.contains("hidden") || !$("usher").classList.contains("hidden")) return;
+  if (!$("tv").classList.contains("hidden")) { if (e.key === "Escape") closeViewer(); return; }
+  const opened = document.querySelector("#deck .card.opened, #simdeck .card.opened");
+  if (opened) { if (e.key === "Escape") gbClose(opened); return; }
   const dir = { ArrowRight: "right", ArrowLeft: "left", ArrowUp: "up", ArrowDown: "down" }[e.key];
   if (SIM) {
     if (e.key === "Escape") return closeSimilar();
@@ -2570,6 +2924,7 @@ function readyPlayerSoon(t) {
   if (!t || t.qcard || !/^(movie|tv):\d+$/.test(String(t.id))) return;
   PL.dwell = setTimeout(() => {
     const still = () => !SIM && S.deck[0]?.id === t.id && !$("tab-swipe").classList.contains("hidden") && !document.hidden;
+    if (still() && navigator.onLine !== false) feelSoon();
     if (!still() || navigator.onLine === false || navigator.connection?.saveData || PL.shown) return;
     trailerFor(t).then((v) => { if (v && v.key !== PL.key && still() && !PL.shown) { warmYouTube(); playerLoad(v.key, false); } });
   }, 2000);
@@ -2579,10 +2934,14 @@ function playerFollow() {
   cancelAnimationFrame(PL.raf);
   const step = () => {
     if (!PL.shown) return;
-    const box = $("sheet-body").querySelector(".trailer-box");
-    if (!box || !sheetIsOpen()) return playerHide();
+    const box = PL.box;
+    if (!box || !box.isConnected || (PL.inSheet ? !sheetIsOpen() : !box.closest(".card.opened[data-lit=trailer]"))) return playerHide();
     const r = box.getBoundingClientRect(), s = PL.el.style;
     s.width = r.width + "px"; s.height = r.height + "px"; s.transform = `translate(${r.left}px,${r.top}px)`;
+    s.zIndex = String(PL.z || 29);
+    // cut to the scrolling panel, so it never draws over the grab bar or the buttons
+    const clip = box.closest(".gb-body, .sheet-body, #sheet-body")?.getBoundingClientRect();
+    if (clip) { const top = Math.max(0, clip.top - r.top), bot = Math.max(0, r.bottom - clip.bottom); s.clipPath = top || bot ? `inset(${top}px 0 ${bot}px 0 round 12px)` : ""; }
     PL.raf = requestAnimationFrame(step);
   };
   step();
@@ -2595,7 +2954,8 @@ function playerShow() {
 function playerHide() {
   if (!PL.el || !PL.shown) return;
   PL.shown = false; PL.wantPlay = false; cancelAnimationFrame(PL.raf);
-  const s = PL.el.style; s.opacity = "0"; s.pointerEvents = "none"; s.transform = ""; s.width = "320px"; s.height = "180px";
+  PL.box = null;
+  const s = PL.el.style; s.opacity = "0"; s.pointerEvents = "none"; s.transform = ""; s.width = "320px"; s.height = "180px"; s.clipPath = ""; s.zIndex = "29";
   playerSay("pauseVideo"); playerSay("seekTo", [0, true]);
 }
 async function playTrailer(t) {
@@ -2606,6 +2966,7 @@ async function playTrailer(t) {
   const opened = sheet(`<h3 style="margin:0">▶ ${esc(t.title)} <span class="muted">${t.year || ""}</span></h3><div class="trailer-box"${known ? ` style="background-image:url(${ytThumb(known.key)})"` : ""}><i class="tb-wait"></i></div>`, () => {});
   const body = $("sheet-body");
   const box0 = body.querySelector(".trailer-box");
+  PL.box = box0; PL.inSheet = true; PL.z = 29;
   // readied ahead: it rides up with the sheet and plays once the slide has landed
   if (known && PL.key === known.key) { playerShow(); opened.then(() => { if (tok !== trailerTok || !PL.shown) return; if (PL.ready) playerSay("playVideo"); else PL.wantPlay = true; }); }
   const [v] = await Promise.all([p, opened]);
@@ -2992,42 +3353,8 @@ function libChips() {
 }
 function bindTiles(root) { root.querySelectorAll(".tile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id), { from: el })); }
 
-async function loadMoreLike(t) {
-  const { data } = await sb.rpc("similar_titles", { tid: t.id, n: 12 });
-  if (!$("morelike")) return;
-  if (!data?.length) return $("morelike-wrap")?.classList.add("hidden");
-  for (const x of data) S.titles.set(x.id, x);
-  $("morelike").innerHTML = data.map((x) => tile(x)).join("");
-  $("morelike-wrap").classList.remove("hidden");
-  $("morelike").querySelectorAll(".tile").forEach((el) => el.onclick = () => titleSheet(S.titles.get(el.dataset.id)));
-}
-function titleSheet(t, opt = {}) {
-  if (!t) return;
-  setTimeout(async () => { await loadMoreLike(t); if (opt.similar) $("morelike-wrap")?.scrollIntoView({ behavior: "smooth", block: "center" }); }, 0);
-  const mine = S.swipes.get(t.id);
-  const blind = !mine || verdictOf(mine) === "meh" || verdictOf(mine) === "unrated";
-  const others = blind ? "" : (S.others.get(t.id) || []).map((o) => `${esc(nameOf(o.user_id))}: ${o.status === "watched" ? seenLabel(verdictOf(o)) : MOVED[o.status] || o.status}`).join(" · ");
-  const prov = t.providers?.stream?.length ? `Stream on ${t.providers.stream.join(", ")}` : t.providers?.rent?.length ? `Rent on ${t.providers.rent.join(", ")}` : "";
-  sheet(`${t.backdrop_path ? `<div class="sh-bd" style="background-image:url(${backdrop(t.backdrop_path)})"></div>` : ""}<div class="sh-head"><img src="${poster(t.poster_path, "w185")}"><div><h3>${esc(t.title)} <span class="muted">${t.year || ""}</span></h3>
-      <div class="muted small">${t.rating ? "★ " + t.rating + " · " : ""}${esc((t.genres || []).join(", "))}</div>
-      ${others ? `<div class="small" style="margin-top:6px">${others}</div>` : ""}
-      ${prov ? `<div class="small muted" style="margin-top:6px">${esc(prov)}</div>` : ""}</div></div>
-    ${t.reason && !/^Calibration card|^Added by you|^Popular, well-rated/.test(t.reason) ? `<div class="small" style="margin:6px 0;color:#ffd1e2">✨ ${esc(t.reason)}</div>` : ""}
-    <div class="ov">${esc(t.overview)}</div>
-    ${extraHTML(t, { genres: false })}
-    <button class="btn btn-dark" id="sh-trailer">▶ Watch trailer</button>
-    <div id="morelike-wrap"><div class="muted small" style="margin-bottom:6px">🔗 More like this</div><div class="morelike" id="morelike">${SK_TILES(4)}</div></div>
-    <div class="muted small">Move to:</div>
-    <div class="opts">
-      <button class="btn btn-dark" data-l="want">♥ Want</button><button class="btn btn-dark" data-l="maybe">? Maybe</button>
-      ${seenBtns()}
-      <button class="btn btn-dark" data-l="no">✕ Not for me</button>${mine ? `<button class="btn btn-dark" data-l="del">↺ Back to deck</button>` : ""}
-    </div>`, async (v) => {
-      await moveTitle(t, v);
-    });
-  $("sh-trailer").onclick = () => playTrailer(t);
-  if (opt.from) flyPoster(opt.from);
-}
+// every page opens a title as the same card as the swipe deck (openViewer, with the card code)
+function titleSheet(t, opt = {}) { if (t) openViewer(t, opt); }
 // one place for "Move to" (details panel and the long-press menu): save, then let the lists rearrange smoothly
 const MOVED = { want: "Want", maybe: "Maybe", liked: SEEN.liked.label, meh: SEEN.meh.label, disliked: SEEN.disliked.label, no: "Not for me", del: "back to the deck" };
 async function moveTitle(t, v, opts = {}) {
@@ -3329,8 +3656,8 @@ async function labelCategory(id) {
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-jump]"); if (!b) return;
   e.preventDefault(); e.stopPropagation();
-  const card = b.closest(".card.expanded"); if (card) closeDetails(card);
-  closeSheet();
+  const card = b.closest(".card.opened"); if (card) gbClose(card);
+  closeViewer(); closeSheet();
   showTab("swipe"); selectMood(b.dataset.jump);
 }, true);
 function addCustomMood() {
@@ -3587,8 +3914,9 @@ function renderReviews() {
 (function backNav() {
   let guard = false, skipPop = false;
   const vis = (id) => !$(id).classList.contains("hidden");
+  const openCard = () => document.querySelector("#deck .card.opened, #simdeck .card.opened");
   const isHome = () => {
-    if (vis("match-pop") || vis("sheet") || vis("usher")) return false;
+    if (vis("match-pop") || vis("sheet") || vis("usher") || vis("tv") || openCard()) return false;
     if (vis("login")) return true;
     if (vis("setup")) return !S.room;
     return vis("main") && vis("tab-swipe") && !vis("sim");
@@ -3596,7 +3924,9 @@ function renderReviews() {
   function stepBack() {
     if (vis("match-pop")) return $("match-pop").classList.add("hidden");
     if (vis("sheet")) return closeSheet();
+    if (vis("tv")) { const c = $("tv").querySelector(".card.opened"); return c ? gbClose(c) : closeViewer(); }
     if (vis("usher")) return closeUsher();
+    if (openCard()) return gbClose(openCard());
     if (vis("setup") && S.room) return show("main");
     if (vis("main") && vis("tab-swipe") && vis("sim")) return closeSimilar();
     if (vis("main") && vis("tab-room") && RP.page) return rpBack();
@@ -3616,6 +3946,8 @@ function renderReviews() {
   const obs = new MutationObserver(schedule);
   for (const id of ["sheet", "match-pop", "usher", "login", "setup", "main", "tab-swipe", "tab-matches", "tab-search", "tab-library", "tab-room", "sim"])
     obs.observe($(id), { attributes: true, attributeFilter: ["class"] });
+  obs.observe($("tv"), { attributes: true, attributeFilter: ["class"], subtree: true });
+  for (const id of ["deck", "simdeck"]) if ($(id)) obs.observe($(id), { attributes: true, attributeFilter: ["class"], subtree: true });
 })();
 
 
