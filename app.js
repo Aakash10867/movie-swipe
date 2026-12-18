@@ -3970,6 +3970,14 @@ function renderReviews() {
   });
 }
 
+// ---------- no Google "Touch to Search" panel when a tap lands on a card's words (Dec 19 2026) ----------
+// Chrome on Android opens it for a tap on plain text unless the page answers the click. Our taps are handled on
+// pointerup (cards, tiles), so the click itself went unanswered. Answering every click (preventDefault, after the
+// element's own handlers ran) tells Chrome the app used the tap. Links, forms, labels and fields keep their defaults.
+document.addEventListener("click", (e) => {
+  if (!e.defaultPrevented && e.target instanceof Element && !e.target.closest("a, label, input, textarea, select, form, summary, [contenteditable]")) e.preventDefault();
+});
+
 // ---------- back button: one history step per open layer, the way Android apps keep a back stack ----------
 // Each thing that opens on top (another tab, a room page, More like this, an open card, Usher, the title viewer,
 // a sheet, the match pop-up) gets its own history step, added right after the tap that opened it. Back removes one
