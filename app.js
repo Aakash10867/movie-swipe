@@ -2953,13 +2953,16 @@ function playerDock() {
   const d = document.createElement("div"); d.id = "yt-dock";
   // hidden = see-through, untouchable and still on screen (players off screen or display:none are held back by the phone)
   d.style.cssText = "position:fixed;left:0;top:0;width:320px;height:180px;opacity:0;pointer-events:none;z-index:29;border-radius:12px;overflow:hidden;background:#000;transform-origin:0 0";
+  d.appendChild(playerFrame()); document.body.appendChild(d);
+  PL.el = d; PL.frame = d.firstChild;
+  return d;
+}
+function playerFrame() {
   const f = document.createElement("iframe");
   f.title = "Trailer"; f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen"; f.allowFullscreen = true;
   f.style.cssText = "width:100%;height:100%;border:0;display:block";
   f.onload = () => { if (PL.key) playerListen(); };
-  d.appendChild(f); document.body.appendChild(d);
-  PL.el = d; PL.frame = f;
-  return d;
+  return f;
 }
 const playerSay = (func, args = []) => { try { PL.frame?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args }), YT); } catch {} };
 // YouTube's player only talks back once told someone is listening; say so until it answers
@@ -2978,7 +2981,15 @@ window.addEventListener("message", (e) => {
 function playerLoad(key, autoplay) {
   playerDock();
   PL.key = key; PL.ready = false; PL.wantPlay = false; clearInterval(PL.poll);
-  PL.frame.src = `${YT}/embed/${encodeURIComponent(key)}?enablejsapi=1&playsinline=1&rel=0${autoplay ? "&autoplay=1" : ""}&origin=${encodeURIComponent(location.origin)}`;
+  const url = `${YT}/embed/${encodeURIComponent(key)}?enablejsapi=1&playsinline=1&rel=0${autoplay ? "&autoplay=1" : ""}&origin=${encodeURIComponent(location.origin)}`;
+  // Setting a loaded iframe's src again adds a step to the phone's back history, one per trailer readied (every card
+  // left on top for 2 s), so back had to walk through them all before the app could close (Dec 19 2026). Swap the
+  // page in place instead (replace, no new step), the way YouTube's own embeds move between videos.
+  if (PL.frame.dataset.used) {
+    try { PL.frame.contentWindow.location.replace(url); return; }
+    catch { const f = playerFrame(); PL.frame.replaceWith(f); PL.frame = f; }   // a brand-new frame's first page adds no step either
+  }
+  PL.frame.dataset.used = "1"; PL.frame.src = url;
 }
 // after 2 seconds with this card on top of the deck, load its trailer's player (no video yet)
 function readyPlayerSoon(t) {
