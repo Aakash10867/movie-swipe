@@ -2653,6 +2653,7 @@ function fling(el, dir, t, verdict = "meh", onDecide = decide, v = {}) {
   const x = { right: 600, left: -600, up: { liked: 260, nope: -260, meh: 0 }[verdict] ?? 0, down: 0 }[dir], y = { up: -900, down: 900, right: 60, left: 60 }[dir];
   if (dir === "up") setSeenStamp(el.querySelector(".stamp.seen"), verdict);
   const dur = G.throwTime(dir === "left" || dir === "right" ? v.vx || 0 : v.vy || 0, dir === "up" || dir === "down" ? 900 : 600);
+  noteFlingExit(el, x, y, dur);
   el.style.transition = `transform ${dur}s cubic-bezier(.25,.6,.4,1)`; el.style.transform = `translate(${x}px, ${y}px) rotate(${x / 20}deg)`;
   const st = el.querySelector(`.stamp.${{ right: "want", left: "no", up: "seen", down: "maybe" }[dir]}`); if (st) st.style.opacity = 1;
   growBehind(el, 1, dur);
@@ -2715,6 +2716,38 @@ for (const id of ["btn-undo", "sim-undo"]) {
   b._wrap = b.closest(".deck-wrap"); b.className = "rewind hidden"; b.textContent = ""; b.title = ""; b.setAttribute("aria-label", "Undo last swipe");
   document.body.appendChild(b);
 }
+// Where a thrown card leaves the screen (Dec 19 2026): from the card's centre at release, along the way it's thrown, to the
+// screen's edge. Any angle, any point. The corner card then comes back in from exactly there (see rwArrive).
+function noteFlingExit(el, x, y, dur) {
+  try {
+    const r = el.getBoundingClientRect(), m = new DOMMatrix(getComputedStyle(el).transform);
+    let dx = x - (m.m41 || 0), dy = y - (m.m42 || 0); const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2, W = innerWidth, H = innerHeight;
+    const ts = [dx > 0 ? (W - cx) / dx : dx < 0 ? -cx / dx : Infinity, dy > 0 ? (H - cy) / dy : dy < 0 ? -cy / dy : Infinity].filter((v) => v >= 0);
+    const k = Math.min(...ts, 2000);
+    S.flingExit = { x: cx + dx * k, y: cy + dy * k, dx, dy, rot: x / 20, at: Date.now() + dur * 1000 };
+  } catch { S.flingExit = null; }
+}
+// The corner card's arrival after a swipe: the card you threw comes back in from the very spot it left the screen,
+// still tilted the way you threw it and at card size, then glides along the screen's edge into the corner, shrinking
+// and straightening as it goes (the iPhone's screenshot thumbnail, macOS's genie into the Dock, Material's motion along
+// an arc). It travels as a plain poster; its dot, arrow and ring appear as it lands, and the 3 s count from then.
+const RW_ARRIVE = 620;
+function rwArrive(b, fe) {
+  b.classList.add("rw-arriving"); // before anything is measured, so the dot and arrow never flash in the corner first
+  const p = b.querySelector(".rw-p").getBoundingClientRect(), Tx = p.left + p.width / 2, Ty = p.top + p.height / 2;
+  const P0 = { x: fe.x + fe.dx * 70, y: fe.y + fe.dy * 70 };            // just past the edge, where the card went
+  const P1 = fe.dx < -0.5 || fe.dy < -0.5 ? { x: Tx, y: fe.y } : { x: fe.x, y: Ty }; // hug the edge on the way to the corner
+  const s0 = Math.min(3.2, (innerWidth * 0.45) / p.width), N = 16, kf = [];
+  for (let i = 0; i <= N; i++) {
+    const u = i / N, a = (1 - u) * (1 - u), bq = 2 * (1 - u) * u, c = u * u;
+    const X = a * P0.x + bq * P1.x + c * Tx, Y = a * P0.y + bq * P1.y + c * Ty, sc = s0 + (1 - s0) * (1 - Math.pow(1 - u, 2));
+    kf.push({ transform: `translate(${(X - Tx).toFixed(1)}px, ${(Y - Ty).toFixed(1)}px) scale(${sc.toFixed(3)}) rotate(${(fe.rot * (1 - u)).toFixed(1)}deg)` });
+  }
+  const a = b.animate(kf, { duration: RW_ARRIVE, easing: "cubic-bezier(.3,.7,.25,1)" });
+  const land = () => b.classList.remove("rw-arriving"); a.finished.then(land, land);
+  return RW_ARRIVE;
+}
 function showRewind(b, t, status, onEnd) {
   if (!b || !t) return;
   clearTimeout(b._rw); b.getAnimations().forEach((a) => a.cancel());
@@ -2724,10 +2757,14 @@ function showRewind(b, t, status, onEnd) {
   b.innerHTML = `<span class="rw-p"${t.poster_path ? ` style="background-image:url(${poster(t.poster_path, "w342")})"` : ""}>${t.poster_path ? "" : `<em>${esc(t.title)}</em>`}</span>`
     + `<svg class="rw-ring" viewBox="0 0 54 72" aria-hidden="true"><rect class="rw-track" x="2" y="2" width="50" height="68" rx="11"/><rect class="rw-left" x="2" y="2" width="50" height="68" rx="11" pathLength="100" style="animation-duration:${RW_MS}ms"/></svg>`
     + `<i class="rw-dot d-${dot}" aria-hidden="true">${sym}</i><b class="rw-go" aria-hidden="true">↶</b>`;
-  b.classList.remove("hidden", "rw-out");
+  b.classList.remove("hidden", "rw-out", "rw-arriving");
+  const fe = S.flingExit; S.flingExit = null;
+  let wait = 0;
   if (RM.matches) b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150 });
-  else b.animate([{ transform: "translate(120px, -260px) scale(2.6) rotate(-8deg)", opacity: 0 }, { opacity: 1, offset: 0.3 }, { transform: "none", opacity: 1 }], { duration: 380, easing: "cubic-bezier(.2,.8,.2,1)" });
-  b._rw = setTimeout(() => { b.classList.add("rw-out"); b._rw = setTimeout(() => { hideRewind(b); onEnd?.(); }, 220); }, RW_MS);
+  else if (fe && Math.abs(Date.now() - fe.at) < 1500) wait = rwArrive(b, fe);
+  else b.animate([{ transform: "scale(.6)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 260, easing: "cubic-bezier(.2,.8,.2,1)" }); // no throw to follow (a question card, keys)
+  b.querySelector(".rw-left").style.animationDelay = wait + "ms"; // the ring starts counting once it has landed
+  b._rw = setTimeout(() => { b.classList.add("rw-out"); b._rw = setTimeout(() => { hideRewind(b); onEnd?.(); }, 220); }, RW_MS + wait);
 }
 // Undo's way back (Dec 19 2026): the corner card grows back into the full card on top of the deck as one shape changing
 // size and corners (Material's "container transform", the iPhone's zoom out of a screenshot thumbnail), on a spring that
