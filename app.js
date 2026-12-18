@@ -4448,6 +4448,7 @@ function warmUsher() {
   fetch(`${INTRO_BASE}load1-Kore-en-9.m4a`, { method: "HEAD" }).then((r) => { if (!r.ok) fn({ voice: "Kore", lang, kind: "load" }, "usher-intro").catch(() => {}); }).catch(() => {});   // the recorded load lines (made once)
   import("./usher/brief.js?v=" + Date.now()).then((m) => { B = B || m; }).catch(() => {});
   import("./usher/funnel.js?v=" + Date.now()).then((m) => { F = F || m; }).catch(() => {});
+  import("./usher/feel.js?v=" + Date.now()).then((m) => { FE = FE || m; }).catch(() => {});
 }
 $("btn-usher").onclick = () => { if (U.talk || U.paused) return $("usher").classList.remove("hidden"); uShow("u-start"); $("usher").classList.remove("hidden"); warmUsher(); };
 $("u-close").onclick = () => (U.paused && !U.talk ? $("usher").classList.add("hidden") : closeUsher());
@@ -4468,6 +4469,7 @@ async function startUsher(mode, find = null) {
   U.mode = mode; U.lines = []; U.shown = []; U.short = new Set(); U.votes = new Map(); U.joiners = new Map(); U.proposal = null; U.muted = false; U.quiet = false; U.micTalk = null;
   B = B || await import("./usher/brief.js?v=" + Date.now());
   F = F || await import("./usher/funnel.js?v=" + Date.now());
+  FE = FE || await import("./usher/feel.js?v=" + Date.now()).catch(() => null);
   U.brief = loadBrief(); U.qs = null; U.fun = null; U.final = null; U.why = new Map(); U.wall = null; U.agreed = new Set();
   buildWall($("u-wall"), []); $("u-count").textContent = "";   // the wall starts empty; their first words fill it (fillWall)
   if (mode === "find") { await lfStartState(); if (find?.media) U.lf.setMedia(find.media === "series" ? "tv" : "movie"); }
@@ -4768,6 +4770,7 @@ async function uRecommend(a = {}) {   // without a wall (it couldn't be built): 
 // says it. 3 columns, scroll; posters load one after another (not all at once) so the data trickles in.
 // =====================================================================================================================
 let F = null; // the funnel module, loaded with Usher
+let FE = null; // how it feels, inside Usher (usher/feel.js)
 const WALL_COLS = "id,tmdb_id,media_type,title,year,poster_path,rating,genres,runtime,original_language,votes,cast_names,directors,cert,mature,keywords,providers";
 const LANGN = { en: "English", hi: "Hindi", ta: "Tamil", te: "Telugu", ml: "Malayalam", ko: "Korean", ja: "Japanese", fr: "French", es: "Spanish" };
 // who counts and what may go on the wall: every person in play counts the same (Just Me: only you; Movie Night: everyone)
@@ -4788,7 +4791,8 @@ function wallRules(fresh) {
 // a wall built from the set: the funnel over it, the first question, the guests' copy
 function wallReady(set, score, story = []) {
   for (const t of set) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
-  U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t), story });
+  U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t), story, feel: FEEL.got, night: U.mode === "night" && !!FE });
+  if (FE) { feelWall(set.map((t) => t.id)); applyFeelWish(U.fun); }
   U.final = null; U.wallFrom = set.length; U.wall = "ready"; U.ahead = new Map(); U.logged = new Set();
   U.quiet = true; U.flat = 0; U.pivots = 0; U.qNo = 0;   // questions are on screen from here (Dec 16 2026)
   U.narr = null; fillSteps(-1);   // the talk-through ends; the line being said finishes (nothing is cut)
@@ -4797,6 +4801,130 @@ function wallReady(set, score, story = []) {
   paintWall(); renderQ(); nightWall(true); prepareAhead();
   U.firstQ = firstQLine();   // the card is on screen: its line starts now, not after the steps that follow
   if (q?.open && q.waiting) waitForQuestions(q);
+}
+// ---------- How it feels, inside Usher (Dec 19 2026, Usher × Feel plan; usher/feel.js) ----------
+// The wall's saved feels are read at once; the ones not scored yet are scored while the wall loads (feel function, "soon").
+// Feelings never cut a title: the wish's feeling nudges titles, feeling questions and the map move them forward or back.
+async function feelWall(ids, fun = U.fun) {
+  if (!FE || !fun || !ids?.length) return;
+  const miss = (await feelRead(ids).catch(() => [])).filter((id) => !FEEL.asked.has(id));
+  const changed = () => { if (U.fun === fun && !U.final) { paintWall(); renderQ(); nightWall(); } };
+  if (miss.length < ids.length) changed();
+  if (!miss.length) return;
+  miss.forEach((id) => FEEL.asked.add(id));
+  // five at a time, side by side: each call scores one batch at once (at most 5 batches, 10 AI calls, per wall)
+  for (let i = 0; i < Math.min(miss.length, 25); i += 5) fn({ action: "soon", ids: miss.slice(i, i + 5) }, "feel").catch(() => {});
+  for (const wait of [15000, 15000, 25000]) {
+    await new Promise((r) => setTimeout(r, wait));
+    if (U.fun !== fun) return;
+    const left = miss.filter((id) => !FEEL.got.has(id)); if (!left.length) return;
+    const still = await feelRead(left).catch(() => left);
+    if (still.length < left.length) changed();
+  }
+}
+// the feeling the wish asked for ("something cozy", "like Gone Girl but lighter"): a soft nudge on the wall
+async function applyFeelWish(fun) {
+  const t = FE?.cleanTarget(U.feelWish); if (!t || !fun) return;
+  if (t.like) {
+    try {
+      const { data } = await sb.from("titles").select("id,title,feel").eq("media_type", fun.media).ilike("title", t.like).order("votes", { ascending: false }).limit(1);
+      const row = data?.[0];
+      if (row) {
+        if (row.feel?.map) FEEL.got.set(row.id, row.feel);
+        const f = FEEL.got.get(row.id) || await feelFetch(row).catch(() => null);
+        const dot = FE.dotOf(f); if (dot) t.spot = t.shift ? FE.shift(dot, t.shift) : dot;
+      }
+    } catch { /* the words still count */ }
+  }
+  if (U.fun !== fun) return;
+  fun.setFeel(t); paintWall(); nightWall();
+}
+// the map: across calm to intense, down light to heavy (the same as the Feel button), drawn 100 x 60
+const RING_C = ["#ffffff", "#ff5c8a", "#2ec4b6", "#f6b73c", "#5b8def"];
+const padXY = (p) => [4 + (p[1] - 1) / 8 * 92, 4 + (p[0] - 1) / 8 * 52];
+function feelPad({ dots = [], rings = [], pick = null, nums = [], cls = "" } = {}) {
+  const r = FE?.RING || 1.5, rx = r / 8 * 92, ry = r / 8 * 52;
+  const ring = (p, c, dash) => { const [x, y] = padXY(p); return `<ellipse class="fm-ring" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" style="--rc:${c}"${dash ? ' stroke-dasharray="2 1.5"' : ""}/>`; };
+  return `<div class="fm upad ${cls}"><div class="fm-bg"></div><svg class="fm-svg" viewBox="0 0 100 60" aria-hidden="true">
+    <g class="fm-dots">${dots.map((p) => { const [x, y] = padXY(p); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r=".9"/>`; }).join("")}</g>
+    ${rings.map((g) => ring(g.p, g.c, g.dash)).join("")}${pick ? ring(pick, "#ffffff") + (() => { const [x, y] = padXY(pick); return `<circle class="fm-pin" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.6"/>`; })() : ""}
+    ${nums.map((n) => { const [x, y] = padXY(n.p); return `<g class="fm-num"><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2"/><text x="${x.toFixed(1)}" y="${(y + 1.2).toFixed(1)}">${esc(n.t)}</text></g>`; }).join("")}
+  </svg><span class="fm-ax fm-l">Light</span><span class="fm-ax fm-h">Heavy</span><span class="fm-ax fm-c">Calm</span><span class="fm-ax fm-i">Intense</span></div>`;
+}
+function padSpot(el, e) {
+  const b = el.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * 100, y = (e.clientY - b.top) / b.height * 60;
+  const c = (v) => Math.round(Math.min(9, Math.max(1, v)) * 10) / 10;
+  return [c(1 + (y - 4) / 52 * 8), c(1 + (x - 4) / 92 * 8)];
+}
+const frontDots = () => (U.fun?.alive() || []).slice(0, 40).map((id) => FE?.dotOf(FEEL.got.get(id))).filter(Boolean);
+// who has a ring on the map: you first, then the people who joined (movie night)
+function ringPeople(q) {
+  const ppl = [["me", "You"], ...[...(U.joiners || new Map())].map(([id, n]) => [id, String(n || "Someone").split(" ")[0]])];
+  return ppl.map(([id, name], i) => ({ id, name, c: RING_C[i % RING_C.length], p: q.spots.get(id) || null }));
+}
+function mapBody(q) {
+  const night = U.mode === "night" && (U.joiners?.size || 0) > 0;
+  if (night) {
+    const ppl = ringPeople(q), mine = q.spots.get("me");
+    return `${feelPad({ dots: frontDots(), pick: mine, cls: "tap" })}
+      <div class="fm-who">${ppl.map((x) => `<span class="${x.p ? "on" : ""}" style="--rc:${x.c}">${x.p ? "✓" : "…"} ${esc(x.name)}</span>`).join("")}</div>
+      <div class="q-tools"><button class="q-done btn sm fm-go"${mine ? "" : " disabled"}>Show rings</button></div>
+      <button class="q-row any q-anyrow" data-o="Doesn't matter"><span class="q-l">Doesn't matter</span></button>`;
+  }
+  const pick = U.mapPick?.id === q.id ? U.mapPick.p : null;
+  return `${feelPad({ dots: frontDots(), pick, cls: "tap" })}
+    <div class="q-tools"><button class="q-done btn sm fm-go"${pick ? "" : " disabled"}>${pick ? "Use this spot" : "Tap a spot"}</button></div>
+    <button class="q-row any q-anyrow" data-o="Doesn't matter"><span class="q-l">Doesn't matter</span></button>`;
+}
+function wireMap(box, q) {
+  const pad = box.querySelector(".upad.tap"), go = box.querySelector(".fm-go");
+  const night = U.mode === "night" && (U.joiners?.size || 0) > 0;
+  if (pad) pad.onclick = (e) => {
+    if (U.fun?.open()?.id !== q.id) return;
+    const p = padSpot(pad, e);
+    if (night) return mapAnswer(q.id, p, false);
+    U.mapPick = { id: q.id, p }; renderQ();
+  };
+  if (go) go.onclick = () => {
+    if (night) return ringsDone(q);
+    if (U.mapPick?.id === q.id) mapAnswer(q.id, U.mapPick.p, true);
+  };
+}
+async function mapAnswer(qid, spot, close = true, who = "me") {
+  const q = U.fun?.open(); if (!q?.map || q.id !== qid) return;
+  if (who === "me") { U.talk?.active?.(); uHush(); }
+  const was = snapFront(), r = U.fun.answerSpot(qid, spot, who, close);
+  if (!r) return;
+  if (!close) {   // movie night: rings come in from each phone; they show together once everyone has one
+    paintWall(); nightWall();
+    if (ringPeople(q).every((x) => x.p)) return ringsDone(q); renderQ(); return;
+  }
+  return mapAfter(q, was, "tap");
+}
+async function ringsDone(q) {
+  if (q.closed || !q.spots.size) return;
+  q.closed = true; const was = snapFront(); U.ringShow = q.id;
+  // everyone's rings, revealed together, then the wall moves
+  const ppl = ringPeople(q).filter((x) => x.p), box = $("u-q"), both = FE.overlap(q.spots.values());
+  box.dataset.key = "rings" + q.id;
+  box.innerHTML = `<div class="q-main"><div class="q-text">${both ? "Your rings overlap 💞" : "Different moods tonight"}</div></div>${feelPad({ dots: frontDots(), rings: ppl.map((x) => ({ p: x.p, c: x.c })), cls: "reveal" })}
+    <div class="fm-who">${ppl.map((x) => `<span class="on" style="--rc:${x.c}">${esc(x.name)}</span>`).join("")}</div>`;
+  if (!RM.matches) box.querySelectorAll(".fm-ring").forEach((el, i) => el.animate?.([{ transform: "scale(0)", opacity: 0 }, { transform: "scale(1)", opacity: 1 }], { duration: 420, delay: 120 * i, easing: "cubic-bezier(.2,.8,.2,1)", fill: "backwards" }));
+  nightSend("ask", { id: q.id, map: true, reveal: true, text: q.question, rings: ppl.map((x) => ({ p: x.p, c: x.c, name: x.name })) });
+  await new Promise((r) => setTimeout(r, 2600));
+  U.ringShow = null;
+  if (U.fun?.mapStep() !== q) return renderQ();
+  return mapAfter(q, was, "tap");
+}
+async function mapAfter(q, was, via) {
+  const words = U.fun.spotText(q);
+  logStep("answer", `${q.question} → ${words}`, [], via);
+  q.note = `How it should feel: ${words}`; B.applyPatch(U.brief, { note: q.note }); saveBrief(); renderBrief();
+  U.flat = 0; U.mapPick = null;
+  const r = await funAfter(was);
+  if (r?.final) uSayNow(picksLine("they put a ring on the feeling map", r));
+  else if (r && !r.error) uSayNow(`(App: they put a ring on the feeling map: ${words}. ${r.next || ""} ${r.moved || ""})`);
+  return r;
 }
 // no particular wish ("anything good"): ~100 from the app picked by everyone's taste, as before
 async function startWall({ fresh = false, first = [], gen = U.fillGen } = {}) {
@@ -4827,7 +4955,7 @@ async function startWall({ fresh = false, first = [], gen = U.fillGen } = {}) {
 // written for the stories on this wall. A wish that grows while the wall fills starts the fill again with all of it.
 async function fillWall({ fresh = false } = {}) {
   const gen = ++U.fillGen, stale = () => gen !== U.fillGen;
-  U.wall = "filling"; U.fun = null; U.final = null; U.why = new Map(); U.refill = false; U.wish = null;
+  U.wall = "filling"; U.fun = null; U.final = null; U.why = new Map(); U.refill = false; U.wish = null; U.feelWish = null;
   const grid = $("u-wall"); buildWall(grid, []); renderQ();
   fillSteps(0); narrateStart(gen);
   try {
@@ -4843,6 +4971,7 @@ async function fillWall({ fresh = false } = {}) {
     const near = await fn({ ...base, wall: "near", small: true, agreed: agreedIds.slice(0, 400) }, "usher-pick");
     if (stale()) return { stale: true };
     U.wish = near?.specific ? { kind: near.kind || "other", look_for: near.look_for || "" } : null;
+    U.feelWish = FE?.readWish((U.brief.ask?.length ? B.askText(U.brief) : (U.brief.notes || []).slice(-3).map((x) => x.text).join(". "))) || null;
     const rowsFor = async (ids) => {
       if (!ids.length) return [];
       const { data } = await sb.from("titles").select(WALL_COLS + ",overview").in("id", ids);
@@ -5250,7 +5379,7 @@ async function funAfter(was) {
   let q = U.fun.nextQuestion();
   // (Dec 16 2026, owner: "I don't know what I want, that's why I'm here") two answers in a row that moved nothing, or
   // nothing written to ask: another kind of question (there is no open "What else matters?" question)
-  if (q && !q.offer && !q.about && ((U.flat || 0) >= 2 || (q.open && !q.waiting))) { const p = makePivot(); if (p) { q = U.fun.swapLast(p) || q; U.flat = 0; } }
+  if (q && !q.offer && !q.about && !q.map && !q.meet && ((U.flat || 0) >= 2 || (q.open && !q.waiting))) { const p = makePivot(); if (p) { q = U.fun.swapLast(p) || q; U.flat = 0; } }
   paintWall(); renderQ(); nightWall(); prepareAhead();
   if (q?.open && q.waiting) waitForQuestions(q);
   return { ok: true, ...funState(was), next: funNext() };
@@ -5398,7 +5527,7 @@ async function addMore({ need = 0 } = {}) {
     const sc = new Map(rows.map((t, i) => [t.id, top - 0.15 - 0.05 * i + 0.2 * score(t) + (U.agreed.has(t.id) ? 0.3 : 0)]));
     for (const t of rows) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
     fun.addTitles(rows, sc);
-    addTiles(rows); paintWall(); nightWall(true);
+    addTiles(rows); paintWall(); nightWall(true); feelWall(rows.map((t) => t.id), fun);
     if (U.qsAll?.length) tagMore(U.qsAll, rows, base).then(() => { if (U.fun === fun) paintWall(); });
   } catch (e) { console.warn("more:", e.message); }
   finally { U.moreBusy = false; if (U.moreAgain && U.fun === fun) { U.moreAgain = false; maybeAddMore(); } }
@@ -5608,6 +5737,7 @@ async function keepGoing(tap = true) {
 const KEEP_CHIPS = ["Seen them", "Too heavy", "Too light", "Too old", "Not the story I want"];
 function renderQ() {
   if (U.mode === "find" && U.lf) return renderLF();
+  if (U.ringShow) return;   // movie night: everyone's rings are on show for a moment
   if ($("u-lf")?.innerHTML) { $("u-lf").innerHTML = ""; $("u-lf").dataset.key = ""; }
   const off = U.paused && !U.talk;   // paused: the card waits for "Continue with Usher"
   const q = U.fun && !U.final && !off ? U.fun.open() : null, box = $("u-q");
@@ -5622,12 +5752,18 @@ function renderQ() {
   }
   if (!q) { box.dataset.key = ""; box.classList.remove("thinking"); nightSend("ask", { id: null }); return; }
   const quiet = hushed(), back = U.fun.canBack(), many = !!U.qMany && U.qMany.id === q.id, front = U.fun.alive().length;
-  const key = [q.id, q.waiting ? 1 : 0, quiet ? 1 : 0, back ? 1 : 0, many ? [...U.qMany.on].join("|") : "-", q.offer ? 1 : 0].join(":");
+  const key = [q.id, q.waiting ? 1 : 0, quiet ? 1 : 0, back ? 1 : 0, many ? [...U.qMany.on].join("|") : "-", q.offer ? 1 : 0,
+    q.map ? [...q.spots.keys()].join("|") + (U.mapPick?.id === q.id ? U.mapPick.p.join(",") : "") + (U.joiners?.size || 0) : ""].join(":");
   const fits = () => {   // live: how many titles up front fit each answer
     const fr = U.fun.alive();
     return q.options.map((o) => { const j = q.tags && q.answers ? q.answers.indexOf(o.label) : -1; return j < 0 ? null : fr.filter((id) => (q.tags.get(id) || []).includes(j)).length; });
   };
   const fitWord = (n) => n ? `${n} up front` : "none up front yet";
+  if (box.dataset.key === key && q.map) {   // the map card: only the faint dots move (feels that arrived)
+    const g = box.querySelector(".fm-dots"); if (g) g.innerHTML = frontDots().map((p) => { const [x, y] = padXY(p); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r=".9"/>`; }).join("");
+    const fe = box.querySelector(".q-fit"); if (fe) fe.textContent = `${front} film${front === 1 ? "" : "s"} fit so far`;
+    return;
+  }
   if (box.dataset.key === key) {   // same card: only the counts move (a rebuild would lose what they're typing)
     fits().forEach((n, i) => { const el = box.querySelector(`.q-row[data-i="${i}"] .q-n`); if (el && n != null) el.textContent = fitWord(n); });
     const fe = box.querySelector(".q-fit"); if (fe) fe.textContent = `${front} film${front === 1 ? "" : "s"} fit so far`;
@@ -5642,7 +5778,8 @@ function renderQ() {
   const n = U.fun.steps.filter((x) => x.kind === "q" && !x.offer && !x.waiting).indexOf(q) + 1;
   const counts = fits(), thumb = (id, big) => { const t = tOf(id); return t?.poster_path ? `<img class="${big ? "q-pimg" : "q-thumb"}" src="${poster(t.poster_path, big ? "w342" : "w92")}" alt="">` : ""; };
   let body = "";
-  if (q.pivot === "pair") {
+  if (q.map) body = mapBody(q);
+  else if (q.pivot === "pair") {
     const opts = q.options.filter((o) => q.ids?.[o.label]);
     body = q.hooks   // (Dec 16 2026) described, not shown: no title, no poster
       ? `<div class="q-rows">${opts.map((o) => `<button class="q-row q-desc" data-o="${esc(o.label)}"><span class="q-l"><b>${esc(o.label)}</b>${q.hooks[o.label] ? `<span class="q-hook">${esc(q.hooks[o.label])}</span>` : ""}</span></button>`).join("")}
@@ -5659,7 +5796,7 @@ function renderQ() {
       <div class="q-tools">${canMany ? `<button class="q-many">${many ? "One answer" : "Pick several"}</button>` : ""}${many ? `<button class="q-done btn sm"${U.qMany.on.size ? "" : " disabled"}>Done${U.qMany.on.size ? ` (${U.qMany.on.size})` : ""}</button>` : ""}</div>`;
   }
   const guess = q.pivot === "guess" && q.ids?._ ? thumb(q.ids._, true) : "";
-  const type = q.offer ? "" : `<form class="q-type"><input type="text" maxlength="200" enterkeyhint="send" autocomplete="off" placeholder="${q.open ? "Type or say what you think…" : "Or type or say your own answer…"}"><button type="submit" aria-label="Send">➤</button></form>`;
+  const type = q.offer || q.map ? "" : `<form class="q-type"><input type="text" maxlength="200" enterkeyhint="send" autocomplete="off" placeholder="${q.open ? "Type or say what you think…" : "Or type or say your own answer…"}"><button type="submit" aria-label="Send">➤</button></form>`;
   box.innerHTML = `<div class="q-head"><span class="q-step">Question ${n || 1}</span><span class="q-fit">${front} film${front === 1 ? "" : "s"} fit so far</span>${back && !q.offer ? `<button class="q-back">‹ Back</button>` : ""}</div>
     <div class="q-main${guess ? " has-guess" : ""}">${guess}<div class="q-text">${esc(q.question)}</div></div>${body}${type}`;
   if (!RM.matches) box.animate?.([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "cubic-bezier(.2,.8,.2,1)" });
@@ -5672,9 +5809,11 @@ function renderQ() {
   box.querySelectorAll(".q-chip").forEach((b) => b.onclick = () => { if (U.fun?.open()?.id === qid) typeAnswer(b.dataset.t); });
   const mb = box.querySelector(".q-many"); if (mb) mb.onclick = () => { U.qMany = many ? null : { id: q.id, on: new Set() }; renderQ(); };
   const dn = box.querySelector(".q-done"); if (dn) dn.onclick = () => { const on = [...(U.qMany?.on || [])]; U.qMany = null; if (on.length) tapAnswer(on.join(" or "), on, qid); };
-  const bk = box.querySelector(".q-back"); if (bk) bk.onclick = () => { U.qMany = null; goBack(); };
+  const bk = box.querySelector(".q-back"); if (bk) bk.onclick = () => { U.qMany = null; U.mapPick = null; goBack(); };
+  if (q.map) wireMap(box, q);
   const f = box.querySelector(".q-type"); if (f) f.onsubmit = (e) => { e.preventDefault(); const v = f.querySelector("input").value.trim(); if (!v || U.fun?.open()?.id !== qid) return; f.querySelector("input").value = ""; f.querySelector("input").blur(); U.qMany = null; typeAnswer(v); };
-  nightSend("ask", !q.offer && !q.open && !q.pivot ? { id: q.id, text: q.question, options: q.options.map((o) => o.label) } : { id: null });
+  nightSend("ask", q.map ? { id: q.id, map: true, text: q.question, placed: [...q.spots.keys()] }
+    : !q.offer && !q.open && !q.pivot ? { id: q.id, text: q.question, options: q.options.map((o) => o.label) } : { id: null });
 }
 // (Dec 16 2026, owner: "it should have the complete capability of the library") any film on Usher's screen can go
 // straight into the library, by a tap (poster menu, Info) or by voice (add_to_list), at any point: it's saved at once
@@ -5914,7 +6053,7 @@ function renderPicks(grid, count, final, keep, good = null) {
   };
   const title = final.offer ? "Usher's top 3 so far" : "Usher's picks";
   box.innerHTML = `<div class="up-head"><b>🎬 ${title}</b><span class="muted small">${final.offer ? "say or tap what you think" : "3 picks + a surprise"}</span></div>
-    <div class="up-grid">${ids.map(card).join("")}</div>
+    <div class="up-grid">${ids.map(card).join("")}</div>${grid.id === "u-wall" && !final.offer ? picksMap(ids, final.surprise) : ""}
     <div class="up-actions">${good ? `<button class="btn sm up-good">Looks good</button>` : ""}${keep ? `<button class="btn btn-dark sm up-keep">Keep going</button>` : ""}<button class="btn btn-dark sm up-fold">All ${n}</button></div>
     <button class="up-back">🎬 Back to ${esc(title.replace("Usher's ", "the "))}</button>`;
   box.querySelectorAll(".up-card").forEach((b) => b.onclick = () => { uHush(); openTitle(b.dataset.id); });
@@ -5925,6 +6064,17 @@ function renderPicks(grid, count, final, keep, good = null) {
   if (good) box.querySelector(".up-good").onclick = () => good();
   parent.scrollTop = 0;
   if (!RM.matches) box.animate?.([{ opacity: 0, transform: "scale(.97)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
+}
+// the picks on the feeling map: the ring(s) they asked for and where each pick sits (numbered as on the cards)
+function picksMap(ids, surprise) {
+  if (!FE || !U.fun) return "";
+  const m = U.fun.mapStep(), t = U.fun.feelTarget;
+  let rings = [];
+  if (m?.spots?.size && !m.chosen?.has("*")) rings = m.mode === "mid" ? [{ p: FE.middle(m.spots.values()), c: "#ffffff" }] : [...m.spots.values()].map((p, i) => ({ p, c: RING_C[i % RING_C.length] }));
+  else if (t?.spot && t.spot[0] != null && t.spot[1] != null) rings = [{ p: t.spot, c: "#ffffff", dash: true }];
+  if (!rings.length) return "";
+  const nums = ids.map((id, i) => ({ p: FE.dotOf(FEEL.got.get(id)), t: id === surprise ? "✨" : String(i + 1) })).filter((n) => n.p);
+  return nums.length >= 2 ? `<div class="up-map">${feelPad({ rings, nums })}</div>` : "";
 }
 // (Dec 15 2026, owner: nothing gets cut) the wall in order: the titles up front first, the rest after them, dimmed; tiles
 // glide to their new places. At the end only the picks show. New titles carry "New"; when the top 3 are offered, #1–#3.
@@ -5989,6 +6139,16 @@ function renderJoinQ() {
   const q = U.jQ, box = $("j-q");
   box.classList.toggle("hidden", !q);
   if (!q) return;
+  if (q.map) {   // movie night: put your own ring on the map; they show together once everyone has one
+    const mine = U.jSpot?.id === q.id ? U.jSpot.p : null;
+    box.innerHTML = q.reveal
+      ? `<div class="q-text">${FE?.overlap((q.rings || []).map((x) => x.p)) ? "Your rings overlap 💞" : "Different moods tonight"}</div>${feelPad({ rings: (q.rings || []).map((x) => ({ p: x.p, c: x.c })) })}<div class="fm-who">${(q.rings || []).map((x) => `<span class="on" style="--rc:${esc(x.c)}">${esc(x.name)}</span>`).join("")}</div>`
+      : `<div class="q-text">${esc(q.text)}</div>${feelPad({ pick: mine, cls: "tap" })}<div class="q-opts"><button data-o="Doesn't matter" class="any ${U.jA === "Doesn't matter" ? "on" : ""}">Doesn't matter</button></div>`;
+    const pad = box.querySelector(".upad.tap");
+    if (pad) pad.onclick = (e) => { const p = padSpot(pad, e); U.jSpot = { id: q.id, p }; U.jA = null; renderJoinQ(); nightSend("answer", { qid: q.id, spot: p, name: nameOf(S.user.id) }); };
+    box.querySelectorAll("[data-o]").forEach((b) => b.onclick = () => { U.jA = b.dataset.o; renderJoinQ(); nightSend("answer", { qid: q.id, o: b.dataset.o, name: nameOf(S.user.id) }); });
+    return;
+  }
   box.innerHTML = `<div class="q-text">${esc(q.text)}</div><div class="q-opts">${q.options.map((l) => `<button data-o="${esc(l)}" class="${U.jA === l ? "on" : ""}">${esc(l)}</button>`).join("")}<button data-o="Doesn't matter" class="any ${U.jA === "Doesn't matter" ? "on" : ""}">Doesn't matter</button></div>`;
   box.querySelectorAll("[data-o]").forEach((b) => b.onclick = () => { U.jA = b.dataset.o; renderJoinQ(); nightSend("answer", { qid: q.id, o: b.dataset.o, name: nameOf(S.user.id) }); });
 }
@@ -6318,6 +6478,8 @@ function subscribeNight() {
   on("answer", (p) => {   // a guest's tap counts too; a title moves back only when NOBODY chose its answer
     if (!(U.mode === "night" && U.talk) || !U.joiners.has(p.from) || !U.fun || U.final) return;
     const who = (p.name || "").split(" ")[0];
+    if (Array.isArray(p.spot)) { mapAnswer(p.qid, p.spot, false, p.from); return; }
+    if (U.fun.open()?.map && U.fun.open().id === p.qid) return;   // "Doesn't matter" from one phone leaves the map open for the others
     const r = U.fun.answer(p.o === "Doesn't matter" ? "*" : p.o, p.qid, false);
     if (!r) return;
     B.applyPatch(U.brief, { note: `${who}: ${r.step.question} → ${p.o}` }); renderBrief();

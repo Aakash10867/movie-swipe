@@ -1212,3 +1212,17 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
   padding: calc(env(safe-area-inset-top) + 14px) 12px calc(env(safe-area-inset-bottom) + 14px); }
 .card.tv-card { position: relative; inset: auto; flex: none; width: min(100%, 440px); height: min(100%, calc(min(100vw - 24px, 440px) * 1.62)); }
 @media (prefers-reduced-motion: reduce) { .fm-pulse, .ft.sk { animation: none; } .card.opened { transition: none; } }
+
+/* How it feels, inside Usher (Dec 19 2026): the map question, everyone's rings on movie night, the picks on the map */
+.fm.upad { aspect-ratio: 5 / 3; width: 100%; margin: 10px 0 6px; }
+.fm.upad.tap { cursor: crosshair; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.fm-ring { fill: color-mix(in srgb, var(--rc, #fff) 16%, transparent); stroke: var(--rc, #fff); stroke-width: .7; transform-box: fill-box; transform-origin: center; }
+.fm-pin { fill: #fff; filter: drop-shadow(0 0 2px rgba(255,255,255,.9)); }
+.fm-num circle { fill: #fff; filter: drop-shadow(0 0 1.5px rgba(0,0,0,.6)); }
+.fm-num text { font-size: 3.4px; font-weight: 800; fill: #111; text-anchor: middle; }
+.fm-who { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 8px; }
+.fm-who span { font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--rc, #fff) 60%, transparent); color: rgba(255,255,255,.55); }
+.fm-who span.on { color: #fff; background: color-mix(in srgb, var(--rc, #fff) 22%, transparent); }
+.up-map { margin: 10px 2px 2px; }
+.up-map .fm.upad { margin: 0; }
+#j-q .fm.upad { margin: 8px 0; }

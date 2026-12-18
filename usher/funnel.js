@@ -18,6 +18,8 @@
 // It never ends by itself: when three titles clearly lead, it OFFERS them ("These look good" / "Keep going"); when no
 // written question helps, it waits (a "thinking" moment) while the picker writes more; the app then asks another kind of question with answers to tap (no open question, Dec 16 2026).
 
+import * as FE from "./feel.js";
+
 export const START = 24;      // owner, Dec 15 2026: a smaller wall that loads fast (was 100); answers can add more
 export const ADD_BELOW = 8;   // fewer than this up front after an answer: look for a few more that fit
 export const ADD_N = 3;       // how many join at a time
@@ -28,12 +30,16 @@ const HIT = 0.35, MISS = 0.6, CLASH = 0.6;
 const AFTER_PASS = 3;   // (Dec 15 2026, owner: the top 3 came back one answer after Keep going) answers before the next offer
 const PASS = 0.5;             // "Keep going" on the offered 3: they move down this much, so the next offer isn't the same 3
 const LEAD_GAP = 0.45;        // the top 3 "clearly lead" when the 4th is this far behind (or only 3 are up front)
+// (Dec 19 2026, Usher × Feel) feeling is a soft target: the wish's feeling moves titles by up to this much, and feeling
+// questions win only when story questions split the titles worse than this (they come in when story questions stop helping)
+const FEEL_WISH = 0.5, FEEL_LEAD = -0.12, MAP_WHEN = 0.3;
 
 export class Funnel {
   /** titles: light rows (id, genres, year, runtime, original_language, votes, media_type); score: id -> number (higher = better). */
-  constructor(titles, { score = new Map(), media = "movie", limits = () => true, story = [] } = {}) {
+  constructor(titles, { score = new Map(), media = "movie", limits = () => true, story = [], feel = new Map(), night = false } = {}) {
     this.titles = new Map(); this.order = []; this.joined = new Map();
     this.score = score; this.media = media; this.limits = limits;
+    this.feel = feel; this.night = night; this.feelTarget = null;   // feel: id -> saved feel (a live Map: feels that arrive later count)
     this.steps = []; this.qid = 0; this.done = false; this.offeredAt = -1;
     this.extra = {}; this.nx = 0;
     this.addTitles(titles);
@@ -71,16 +77,34 @@ export class Funnel {
     }
     return n;
   }
+  /** The feeling their wish asked for ({spot, want, avoid}, usher/feel.js): a soft nudge, never a limit. */
+  setFeel(target) { this.feelTarget = target && (target.spot || target.want?.length || target.avoid?.length) ? target : null; }
+  /** The map question, if it was asked. */
+  mapStep() { return this.steps.find((s) => s.kind === "q" && s.map) || null; }
+  /** Someone put their ring on the map (who: "me" or a person on movie night). More rings add up; close ends the question. */
+  answerSpot(qid, spot, who = "me", close = true) {
+    const s = this.steps.find((x) => x.id === qid && x.map);
+    const p = Array.isArray(spot) ? [Math.min(9, Math.max(1, +spot[0])), Math.min(9, Math.max(1, +spot[1]))] : null;
+    if (!s || !p || p.some((v) => !Number.isFinite(v)) || (s.closed && s.chosen?.has("*"))) return null;
+    s.spots.set(who, p); s.chosen = new Set(["placed"]); if (close) s.closed = true;
+    return { step: s, label: FE.spotWords(p) };
+  }
   /** How many things they've told us (answers other than "doesn't matter", and their own words). */
-  signals() { return this.steps.filter((s) => (s.kind === "q" && !s.offer && !s.open && s.chosen?.size && !s.chosen.has("*")) || s.kind === "keep").length; }
+  signals() { return this.steps.filter((s) => (s.kind === "q" && !s.offer && !s.open && !s.meet && s.chosen?.size && !s.chosen.has("*")) || s.kind === "keep").length; }
 
   /** Everything in play, scored: { front: ids best first, back: ids best first, sc: id -> score, miss: id -> count }. */
   rank() {
     const rejected = new Set(this.steps.filter((s) => s.kind === "reject").map((s) => s.id));
     const ids = this.order.filter((id) => !rejected.has(id) && this.limits(this.titles.get(id)));
     const sc = new Map(ids.map((id) => [id, this.score.get(id) || 0])), miss = new Map(ids.map((id) => [id, 0]));
+    if (this.feelTarget) for (const id of ids) sc.set(id, sc.get(id) + FEEL_WISH * FE.fit(this.feel.get(id), this.feelTarget));
     for (const s of this.steps) {
-      if (s.kind === "q" && s.tags && s.chosen?.size && !s.chosen.has("*")) {
+      if (s.kind === "q" && s.map && s.spots?.size && !s.chosen?.has("*")) {   // the rings: closer moves up, outside every ring moves back
+        for (const id of ids) {
+          const r = FE.ringScore(FE.dotOf(this.feel.get(id)), s.spots.values(), s.mode || "all");
+          sc.set(id, sc.get(id) + r.add); if (r.miss) miss.set(id, miss.get(id) + 1);
+        }
+      } else if (s.kind === "q" && s.tags && s.chosen?.size && !s.chosen.has("*")) {
         const want = new Set([...s.chosen].map((l) => s.answers.indexOf(l)).filter((j) => j >= 0));
         for (const id of ids) {
           const a = s.tags.get(id); if (!a || !a.length) continue;
@@ -137,7 +161,18 @@ export class Funnel {
     }
     const last = this.steps[this.steps.length - 1];
     const after = last?.kind === "pass";   // right after "Keep going": ask what isn't right about the ones they saw, first
+    // movie night: the rings didn't overlap, so how to bring them together comes next ("Meet halfway" first)
+    const ms = this.mapStep();
+    if (ms?.closed && ms.spots.size >= 2 && !ms.chosen?.has("*") && !FE.overlap(ms.spots.values()) && !this.steps.some((s) => s.meet)) {
+      const answers = ["🤝 Meet halfway", "🎯 One from each"];
+      const step = { kind: "q", id: ++this.qid, facet: "feel:meet", meet: true, source: "feel", question: "Your rings don't overlap. How should we pick?", answers, options: answers.map((label) => ({ label })) };
+      this.steps.push(step); return step;
+    }
+    // movie night opens with everyone's ring on the map
+    if (this.night && !ms && !this.steps.some((s) => s.kind === "q")) return this.pushMap();
     const best = after ? null : this.bestWritten(front);
+    // just me: the map only when it helps (the titles up front sit far apart on it) and story questions aren't doing better
+    if (!after && !ms && n >= 2 && (!best || best.cost > MAP_WHEN) && FE.scored(front.slice(0, 16), this.feel) >= FE.SCORED_SHARE && FE.mapHelps(front, this.feel)) return this.pushMap();
     if (best) {
       const f = this.extra[best.key];
       const step = { kind: "q", id: ++this.qid, facet: best.key, question: f.question, answers: f.answers, tags: f.tags, source: f.source,
@@ -151,6 +186,10 @@ export class Funnel {
       question: after ? "What's not quite right about these three?" : "", answers: [], options: [] };   // (Dec 16 2026, owner) the open "What else matters?" question is gone: this step is only the "thinking" moment before a tap question
     this.steps.push(step); return step;
   }
+  pushMap() {
+    const step = { kind: "q", id: ++this.qid, facet: "feel:map", map: true, source: "feel", question: "Where should it leave you?", answers: [], options: [], spots: new Map() };
+    this.steps.push(step); return step;
+  }
   /** Among the written questions not asked yet: the one whose answers split the titles up front most evenly. Looks at the
    *  top of the front when it's big (that's where the choice is). Null when none tells them apart. */
   bestWritten(front = this.alive()) {
@@ -158,6 +197,9 @@ export class Funnel {
     const askedQs = this.steps.filter((s) => s.kind === "q" && !s.offer && !s.open);
     const top = front.slice(0, Math.max(12, Math.min(front.length, 40))), N = top.length;
     if (N < 2) return null;
+    // feeling questions are built from the saved feels of what's up front now (after the first answer, never first)
+    for (const k of Object.keys(this.extra)) if (k.startsWith("feel:") && !asked.has(k)) delete this.extra[k];
+    if (this.signals() >= 1) for (const q of FE.questionsFor(top, this.feel, asked)) this.extra[q.key] = { ...q, level: 2, lead: FEEL_LEAD };
     let best = null;
     for (const [key, f] of Object.entries(this.extra)) {
       if (asked.has(key)) continue;
@@ -184,6 +226,7 @@ export class Funnel {
     const hit = label === "*" ? "*" : matchOption(s.options, label);
     if (!hit) return null;
     s.chosen = s.chosen || new Set(); s.chosen.add(hit); if (close) s.closed = true;
+    if (s.meet) { const m = this.mapStep(); if (m) m.mode = s.chosen.has("🤝 Meet halfway") ? "mid" : s.chosen.has("🎯 One from each") ? "each" : undefined; }
     if (s.offer && hit === "Keep going" && s.top?.length) this.steps.push({ kind: "pass", ids: s.top });
     return { step: s, label: hit };
   }
@@ -204,6 +247,8 @@ export class Funnel {
     const s = this.steps[i];
     this.steps.splice(i + 1);
     delete s.chosen; delete s.said; s.closed = false; s.waiting = false;
+    if (s.map) { s.spots = new Map(); delete s.mode; }
+    const m = this.mapStep(); if (m && !this.steps.some((x) => x.meet && x.chosen?.size)) delete m.mode;
     this.done = false;
     if (this.offeredAt > this.signals()) this.offeredAt = Math.max(-1, this.signals() - 2);
     return s;
@@ -238,9 +283,11 @@ export class Funnel {
 
   /** The answers so far, in words (for the voice model, the picker and the final cards). */
   answers() {
-    return this.steps.filter((s) => s.kind === "q" && !s.offer && !s.open && s.chosen?.size && !s.chosen.has("*")).map((s) => `${s.question} → ${[...s.chosen].join(" or ")}`);
+    return this.steps.filter((s) => s.kind === "q" && !s.offer && !s.open && s.chosen?.size && !s.chosen.has("*")).map((s) => `${s.question} → ${s.map ? this.spotText(s) : [...s.chosen].join(" or ")}`);
   }
 
+  /** The rings in words: "light and calm" (one), or each person's on movie night. */
+  spotText(s) { const v = [...s.spots.values()]; return v.length === 1 ? FE.spotWords(v[0]) : s.mode === "mid" ? `halfway: ${FE.spotWords(FE.middle(v))}` : v.map(FE.spotWords).join(" / "); }
   /** Everything asked so far and what came of it, newest first (so the picker never asks the same thing again, in any
    *  words): an answer, "doesn't matter", their own words, or skipped; and the offers they passed on. */
   asked(n = 20) {
@@ -250,7 +297,7 @@ export class Funnel {
       if (s.kind !== "q" || !s.closed && !s.chosen?.size) continue;
       if (s.offer) { if (s.chosen?.has("Keep going")) out.push(`Offered ${(s.top || []).map(name).join(", ")} → they wanted to keep going (find others)`); continue; }
       if (s.open) { if (s.said) out.push(`${s.question} → in their words: ${s.said}`); continue; }
-      const got = s.chosen?.has("*") ? "doesn't matter (don't ask about this again)" : s.chosen?.size ? [...s.chosen].join(" or ") : s.said ? `in their words: ${s.said}` : "skipped";
+      const got = s.chosen?.has("*") ? "doesn't matter (don't ask about this again)" : s.map && s.spots?.size ? `a spot on the feeling map: ${this.spotText(s)}` : s.chosen?.size ? [...s.chosen].join(" or ") : s.said ? `in their words: ${s.said}` : "skipped";
       out.push(`${s.question} → ${got}`);
     }
     return out.reverse().slice(0, n);
@@ -260,7 +307,9 @@ export class Funnel {
   finish(n = 3) {
     this.done = true; this.skipOpen();
     const { front, back } = this.rank(), all = [...front, ...back];
-    const picks = all.slice(0, n), surprise = all[n] || null;
+    const m = this.mapStep();   // "One from each": the picks come in turn from each person's ring
+    const picks = m?.mode === "each" ? FE.pickEach(all, m.spots.values(), this.feel, n) : all.slice(0, n);
+    const surprise = all.find((id) => !picks.includes(id)) || null;
     return { picks, surprise, surpriseCut: !!surprise && !front.includes(surprise) };
   }
   reopen() { this.done = false; }

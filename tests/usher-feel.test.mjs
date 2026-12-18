@@ -1,0 +1,98 @@
+// node tests/usher-feel.test.mjs — feeling inside Usher: a soft target that never cuts, feeling questions only after a
+// story answer and only when most titles are scored, the map question when it helps, movie night rings
+import * as FE from "../usher/feel.js";
+import * as F from "../usher/funnel.js";
+import assert from "node:assert/strict";
+
+// 40 titles: half light and calm (cozy, ends smiling), half heavy and intense (thrilling, ends shaken)
+const ts = Array.from({ length: 40 }, (_, i) => ({ id: "movie:" + i, media_type: "movie", genres: ["Drama"], title: "T" + i }));
+const feels = new Map(ts.map((t, i) => {
+  const light = i % 2 === 0, h = light ? 2.5 : 7.5, x = light ? 2.5 : 7.5;
+  return [t.id, { v: 1, map: { dot: [h, x], start: [h, light ? 2.4 : 3], peak: [h, light ? 3 : 8.5], end: [light ? 2 : 7.2, x] },
+    tiles: light ? [["Cozy", 3], ["Funny", 2]] : [["Thrilling", 3], ["Tense", 2]] }];
+}));
+
+// helpers
+assert.ok(FE.closeness([3, 3], [3, 3]) === 1 && FE.closeness([3, 3], [8, 8]) === 0);
+assert.deepEqual(FE.shift([5, 5], "lighter"), [3.2, 5]);
+assert.ok(FE.fit(feels.get("movie:0"), { spot: [2, 2], want: ["Cozy"] }) > 0.5, "a cozy light title fits a cozy light wish");
+assert.ok(FE.fit(feels.get("movie:1"), { spot: [2, 2], want: ["Cozy"] }) < 0, "a heavy thriller doesn't");
+assert.equal(FE.cleanTarget({ heavy: null, intense: null, want: ["Nope"] }), null, "nothing about feeling: no target");
+assert.deepEqual(FE.cleanTarget({ heavy: 3, want: ["Cozy", "x"] }).spot, [3, null]);
+assert.ok(FE.overlap([[3, 3], [4, 4]]) && !FE.overlap([[2, 2], [8, 8]]));
+assert.equal(FE.spotWords([2, 8]), "light and intense");
+const pq = FE.pairQuestion(ts.map((t) => t.id), feels);
+assert.ok(pq && /tonight\?$/.test(pq.question) && pq.answers.length === 3, "a pair of feelings that splits them: " + pq?.question);
+
+// the wish's feeling: a soft nudge, nothing cut
+let f = new F.Funnel(ts, { feel: feels });
+f.setFeel({ spot: [2, 2], want: ["Cozy"] });
+assert.equal(f.all().length, 40, "nothing is cut");
+assert.ok(feels.get(f.alive()[0]).map.dot[0] < 5, "light ones come first");
+
+// feeling questions never first; a story question goes first
+const story = [{ question: "Big city or small town?", answers: ["City", "Town"], tags: new Map(ts.map((t, i) => [t.id, [i % 4 < 2 ? 0 : 1]])) }];
+f = new F.Funnel(ts, { feel: feels, story });
+let q = f.nextQuestion();
+assert.equal(q.source, "wish", "first question is a story one");
+f.answer("City");
+q = f.nextQuestion();
+assert.equal(q.source, "feel", "after the story question runs out, a feeling question");
+assert.ok(q.options.length >= 2);
+f.answer(q.options[0].label);
+assert.equal(f.all().length, 40, "still nothing cut");
+
+// too few scored: no feeling questions
+const few = new Map([...feels].slice(0, 5));
+f = new F.Funnel(ts, { feel: few, story });
+f.answer(f.nextQuestion().options[0].label);
+q = f.nextQuestion();
+assert.notEqual(q.source, "feel", "under 70% scored: no feeling question");
+
+// the map question in just me: when the titles up front sit far apart on the map and no feeling question splits them
+const flat = new Map(ts.map((t, i) => { const x = i % 2 ? 8 : 2; return [t.id, { v: 1, map: { dot: [5, x], start: [5, x], peak: [5, x + 0.5], end: [5, x] }, tiles: [["Epic", 3]] }]; }));
+const two = [...story, { question: "Any dogs?", answers: ["Dogs", "No dogs"], tags: new Map(ts.map((t, i) => [t.id, [i % 3 ? 0 : 1]])) }];
+f = new F.Funnel(ts, { feel: flat, story: two });
+q = f.nextQuestion(); assert.ok(!q.map, "never first"); f.answer(q.options[0].label);
+q = f.nextQuestion(); assert.ok(!q.map, "not after one answer"); f.answer(q.options[0].label);
+q = f.nextQuestion();
+assert.ok(q?.map, "the map question comes when it helps");
+f.answerSpot(q.id, [5, 2]);
+assert.ok(f.alive().every((id) => flat.get(id).map.dot[1] < 5), "outside the ring moves back");
+assert.equal(f.all().length, 40, "and nothing is cut");
+assert.ok(f.answers().some((a) => a.includes("calm")));
+f.back(); assert.equal(f.mapStep().spots.size, 0, "back clears the ring");
+// all on one spot: the map doesn't help, so it isn't asked
+const same = new Map(ts.map((t) => [t.id, { v: 1, map: { dot: [5, 5], start: [5, 5], peak: [5, 5.5], end: [5, 5] }, tiles: [["Epic", 3]] }]));
+f = new F.Funnel(ts, { feel: same, story: two });
+f.answer(f.nextQuestion().options[0].label); f.answer(f.nextQuestion().options[0].label);
+q = f.nextQuestion(); assert.ok(!q?.map, "map not asked when it can't help");
+
+// movie night: rings first; overlap first, then any ring
+f = new F.Funnel(ts, { feel: feels, night: true, story });
+q = f.nextQuestion();
+assert.ok(q.map, "movie night opens with the map");
+f.answerSpot(q.id, [2.5, 2.5], "a", false); f.answerSpot(q.id, [3, 3], "b", true);
+q = f.nextQuestion();
+assert.ok(!q.meet, "rings overlap: no meet question");
+assert.ok(feels.get(f.alive()[0]).map.dot[0] < 5);
+// no overlap: Meet halfway first, then One from each
+f = new F.Funnel(ts, { feel: feels, night: true, story });
+q = f.nextQuestion(); f.answerSpot(q.id, [2.5, 2.5], "a", false); f.answerSpot(q.id, [7.5, 7.5], "b", true);
+q = f.nextQuestion();
+assert.ok(q.meet && q.options[0].label.includes("Meet halfway"), "no overlap: meet halfway first");
+f.answer(q.options[1].label);
+assert.equal(f.mapStep().mode, "each");
+const end = f.finish();
+const sides = end.picks.map((id) => feels.get(id).map.dot[0] < 5);
+assert.ok(sides.includes(true) && sides.includes(false), "one from each ring");
+console.log("usher-feel: ok");
+// reading the feeling from their own words
+assert.deepEqual(FE.readWish("something cozy and funny tonight").want, ["Funny", "Cozy"]);
+assert.ok(FE.readWish("something cozy").heavy <= 3);
+assert.deepEqual(FE.readWish("a thriller but nothing too scary").avoid, ["Scary"]);
+const lw = FE.readWish("like Gone Girl but lighter");
+assert.equal(lw.like, "gone girl"); assert.equal(lw.shift, "lighter");
+assert.equal(FE.readWish("a film about a chef who opens a restaurant"), null, "no feeling words: no target");
+assert.ok(FE.readWish("I want a good cry").want.includes("Sad"));
+console.log("usher-feel wish: ok");
