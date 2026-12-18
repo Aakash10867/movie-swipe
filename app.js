@@ -1906,9 +1906,10 @@ async function personSheet(d) {
 const FEEL_ICON = `<svg class="fi" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.2" cy="11.8" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.8 10.6C6.6 5.6 9.6 4.4 11.4 4.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="13" cy="5" r="2.3" fill="currentColor"/></svg>`;
 const actsHTML = (opt = {}) => `<div class="card-acts"><div class="pills"><button class="pill trailer" data-exp="trailer">▶ Trailer</button><button class="pill feel" data-exp="feel">${FEEL_ICON}Feel</button>${opt.noSim ? "" : `<button class="pill" data-exp="sim">More like this</button>`}</div><button class="info-btn" data-exp="info" aria-label="Details">ⓘ</button></div>`;
 // a deep shade of the poster's own colours (its lower half), for the open card's background
-const tintCache = new Map();
+var tintCache;
 function tintOf(path) {
   if (!path) return Promise.resolve(null);
+  tintCache ||= new Map();
   if (!tintCache.has(path)) tintCache.set(path, new Promise((res) => {
     const i = new Image(); i.crossOrigin = "anonymous"; i.decoding = "async";
     i.onload = () => {
@@ -1918,12 +1919,24 @@ function tintOf(path) {
         const d = x.getImageData(0, 6, 8, 6).data; let r = 0, g = 0, b = 0, n = 0;
         for (let k = 0; k < d.length; k += 4) { r += d[k]; g += d[k + 1]; b += d[k + 2]; n++; }
         r /= n; g /= n; b /= n; const s = 62 / Math.max(r, g, b, 1);
-        res(`rgb(${Math.round(r * s + 8)},${Math.round(g * s + 8)},${Math.round(b * s + 10)})`);
+        const v = `rgb(${Math.round(r * s + 8)},${Math.round(g * s + 8)},${Math.round(b * s + 10)})`; tintKnown().set(path, v); res(v);
       } catch { res(null); }
     };
     i.onerror = () => res(null); i.src = poster(path, "w92");
   }));
   return tintCache.get(path);
+}
+// poster shades already worked out (a hoisted function, so cards drawn early at start-up can use it)
+function tintKnown() { return tintKnown.m || (tintKnown.m = new Map()); }
+// give a card its poster's shade at once if known; if it comes later, fade it in rather than snap
+function tintCard(c, t) {
+  const p = t?.poster_path; if (!c || !p) return;
+  const k = tintKnown().get(p); if (k) return c.style.setProperty("--tint", k);
+  const born = performance.now();
+  tintOf(p).then((v) => {
+    if (!v) return; c.style.setProperty("--tint", v);
+    if (c.isConnected && !calm() && performance.now() - born > 120) c.animate([{ "--tint": "#0e0e10" }, { "--tint": v }], { duration: 450, easing: "ease-out" });
+  });
 }
 const gbBand = (card) => Math.round(Math.min(214, card.clientHeight * 0.36));
 function gbLit(card, kind) {
@@ -1948,7 +1961,7 @@ function gbOpen(card, t, kind) {
   let cover = card.querySelector(".gb-cover");
   if (!cover) { cover = document.createElement("div"); cover.className = "gb-cover"; card.prepend(cover); }
   cover.style.backgroundImage = card.style.backgroundImage;
-  tintOf(t.poster_path).then((c) => { if (c) card.style.setProperty("--tint", c); });
+  tintCard(card, t);
   const panel = document.createElement("div"); panel.className = "gb-panel";
   panel.innerHTML = `<div class="gb-bar" aria-hidden="true"><i></i></div><div class="gb-body"></div>`;
   card.appendChild(panel);
@@ -2236,6 +2249,7 @@ function openViewer(t, opt = {}) {
   const card = document.createElement("div"); card.className = "card tv-card"; card.dataset.id = t.id; card._t = t;
   card.style.backgroundImage = t.poster_path ? `url(${poster(t.poster_path)}), url(${poster(t.poster_path, "w342")})` : "";
   card.innerHTML = cardHTML(t, { page: true, noSim });
+  tintCard(card, t);
   stage.appendChild(card);
   el.classList.remove("hidden");
   TV.from = opt.from || null;
@@ -2413,7 +2427,7 @@ function renderSim(deal) {
   c.style.backgroundImage = `url(${poster(top.poster_path)})`; c.innerHTML = cardHTML(prep(top)); blurUp(c, top);
   d.appendChild(c); drag(c, top, simDecide);
   if (deal) dealIn(d, 0); else riseBehind(d);
-  for (const t of L.slice(i + 2, i + 4)) { const im = new Image(); im.src = poster(t.poster_path); }
+  for (const t of L.slice(i + 2, i + 4)) { const im = new Image(); im.src = poster(t.poster_path); tintOf(t.poster_path); }
 }
 function simDecide(t, status, liked = null) {
   if (!SIM || SIM.list?.[SIM.i]?.id !== t.id) return;
@@ -2543,7 +2557,7 @@ function renderDeckCards() {
   if (!$("tab-swipe").classList.contains("hidden")) coach(c);
   saveSnap();
   // preload
-  for (const t of S.deck.slice(2, 8)) { const i = new Image(); i.src = poster(t.poster_path); }
+  for (const t of S.deck.slice(2, 8)) { const i = new Image(); i.src = poster(t.poster_path); tintOf(t.poster_path); }
   loadAhead(top);
 }
 
@@ -2563,7 +2577,7 @@ function renderBackCard(d, cur) {
   if (old && next && old.dataset.id === String(next.id)) return;
   old?.remove();
   if (next && !next.qcard) d.insertBefore(backCard(next), cur);
-  for (const t of S.deck.slice(2, 8)) { const i = new Image(); i.src = poster(t.poster_path); }
+  for (const t of S.deck.slice(2, 8)) { const i = new Image(); i.src = poster(t.poster_path); tintOf(t.poster_path); }
 }
 
 // the card waiting behind a dragged one grows towards full size as the top card goes (Tinder), so it's ready when it lands
@@ -3956,44 +3970,63 @@ function renderReviews() {
   });
 }
 
-// ---------- back button: steps back towards the home (swipe) screen; only exits from home ----------
-// While anything is open (pop-up, sheet, another tab, room setup) we keep one extra history entry.
-// Back consumes it, we close the top-most thing, and re-add it if we're still not home.
+// ---------- back button: one history step per open layer, the way Android apps keep a back stack ----------
+// Each thing that opens on top (another tab, a room page, More like this, an open card, Usher, the title viewer,
+// a sheet, the match pop-up) gets its own history step, added right after the tap that opened it. Back removes one
+// step and we close the top layer. We never add a step in answer to back: Chrome skips steps a page adds without a
+// fresh tap, and once one is skipped it skips them all, so the next back closed the app (Dec 19 2026).
+// Steps freed by closing something on screen are kept and reused by the next thing opened; only when everything is
+// closed do we fold them away, so back from the swipe screen still leaves the app in one press.
 (function backNav() {
-  let guard = false, skipPop = false;
   const vis = (id) => !$(id).classList.contains("hidden");
-  const openCard = () => document.querySelector("#deck .card.opened, #simdeck .card.opened");
-  const isHome = () => {
-    if (vis("match-pop") || vis("sheet") || vis("usher") || vis("tv") || openCard()) return false;
-    if (vis("login")) return true;
-    if (vis("setup")) return !S.room;
-    return vis("main") && vis("tab-swipe") && !vis("sim");
-  };
-  function stepBack() {
-    if (vis("match-pop")) return $("match-pop").classList.add("hidden");
-    if (vis("sheet")) return closeSheet();
-    if (vis("tv")) { const c = $("tv").querySelector(".card.opened"); return c ? gbClose(c) : closeViewer(); }
-    if (vis("usher")) return closeUsher();
-    if (openCard()) return gbClose(openCard());
-    if (vis("setup") && S.room) return show("main");
-    if (vis("main") && vis("tab-swipe") && vis("sim")) return closeSimilar();
-    if (vis("main") && vis("tab-room") && RP.page) return rpBack();
-    if (vis("main") && !vis("tab-swipe")) return showTab("swipe");
+  const asked = new Set();                       // layers we've already asked to close (they may still be animating out)
+  function layers() {                            // bottom to top
+    const L = [], add = (node, close) => L.push({ node, close });
+    if (vis("main")) {
+      if (!vis("tab-swipe")) add($("tab-swipe"), () => showTab("swipe"));
+      if (vis("tab-room") && RP.page) add($("rp-p-" + RP.page), () => rpBack());
+      if (vis("tab-swipe") && vis("sim")) add($("sim"), () => closeSimilar());
+    }
+    if (vis("setup") && S.room) add($("setup"), () => show("main"));
+    const dc = document.querySelector("#deck .card.opened, #simdeck .card.opened");
+    if (dc) add(dc, () => gbClose(dc));
+    if (vis("usher")) add($("usher"), () => closeUsher());
+    if (vis("tv") && !TV.closing) {
+      add($("tv"), () => closeViewer());
+      const tc = $("tv").querySelector(".card.opened");
+      if (tc) add(tc, () => gbClose(tc));
+    }
+    if (vis("sheet")) add($("sheet"), () => closeSheet());
+    if (vis("match-pop")) add($("match-pop"), () => $("match-pop").classList.add("hidden"));
+    for (const n of asked) if (!L.some((l) => l.node === n)) asked.delete(n);   // gone now: forget it, so it can open again
+    return L.filter((l) => !asked.has(l.node));
   }
+  let depth = history.state?.msDepth || 0, ignore = 0, tapAt = 0;
+  // only a tap since the last back may add a step (that's what Chrome counts)
+  for (const ev of ["pointerdown", "pointerup", "touchend", "mousedown", "keydown", "click"])
+    addEventListener(ev, (e) => { if (e.isTrusted) tapAt = performance.now(); }, true);
+  const canAdd = () => tapAt && performance.now() - tapAt < 4500 && (navigator.userActivation ? navigator.userActivation.isActive : true);
   function sync() {
-    const home = isHome();
-    if (!home && !guard) { history.pushState({ msGuard: 1 }, ""); guard = true; }
-    else if (home && guard) { guard = false; skipPop = true; history.back(); }
+    const n = layers().length;
+    if (n > depth && canAdd()) { while (depth < n) history.pushState({ msDepth: ++depth }, ""); }
+    else if (n === 0 && depth > 0) { ignore++; history.go(-depth); depth = 0; }
   }
-  window.addEventListener("popstate", () => {
-    if (skipPop) { skipPop = false; return; }
-    guard = false; stepBack(); sync();
+  function closeTop() { const L = layers(), top = L[L.length - 1]; if (!top) return; asked.add(top.node); top.close(); }
+  addEventListener("popstate", (e) => {
+    const to = e.state?.msDepth || 0;
+    if (ignore) { ignore--; depth = to; return; }
+    tapAt = 0;
+    const n = layers().length;
+    if (n > to) { for (let i = n; i > to; i--) closeTop(); }  // back one step = close one layer
+    else closeTop();                                          // spare steps left from an on-screen close
+    depth = to; schedule();
   });
   let queued = false;
   const schedule = () => { if (!queued) { queued = true; setTimeout(() => { queued = false; sync(); }, 0); } };
   const obs = new MutationObserver(schedule);
   for (const id of ["sheet", "match-pop", "usher", "login", "setup", "main", "tab-swipe", "tab-matches", "tab-search", "tab-library", "tab-room", "sim"])
     obs.observe($(id), { attributes: true, attributeFilter: ["class"] });
+  obs.observe($("tab-room"), { attributes: true, attributeFilter: ["class"], subtree: true });
   obs.observe($("tv"), { attributes: true, attributeFilter: ["class"], subtree: true });
   for (const id of ["deck", "simdeck"]) if ($(id)) obs.observe($(id), { attributes: true, attributeFilter: ["class"], subtree: true });
 })();
@@ -6895,6 +6928,7 @@ function countUp(root) {
 // a big poster that isn't in the phone's cache yet shows a soft blurred copy of its tiny version first, then sharpens
 // (Medium's "blur-up"), instead of a blank grey card
 function blurUp(c, t) {
+  tintCard(c, t);
   if (!t?.poster_path || calm()) return;
   const hi = new Image(); hi.src = poster(t.poster_path);
   if (hi.complete && hi.naturalWidth) return;

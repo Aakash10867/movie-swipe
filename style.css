@@ -1,3 +1,5 @@
+/* one fade colour per title (set per card from its poster); registered so it can animate */
+@property --tint { syntax: '<color>'; inherits: true; initial-value: #0e0e10; }
 :root {
   --bg: #0e0e10; --panel: #1a1a1f; --panel2: #24242b; --text: #f5f5f7; --muted: #9a9aa5;
   --red: #e50914; --green: #21d07a; --yellow: #f5c518; --blue: #3fa9f5; --pink: #fd297b;
@@ -150,7 +152,8 @@ emoji-picker { width: 100%; height: 320px; --background: var(--panel); --border-
 .card { position: absolute; inset: 0; border-radius: 18px; overflow: hidden; background: var(--panel) center/cover no-repeat;
   box-shadow: 0 10px 30px rgba(0,0,0,.5); touch-action: none; user-select: none; will-change: transform; }
 .card.back { transform: scale(.95) translateY(10px); filter: brightness(.7); }
-.card .shade { position: absolute; inset: 0; background: linear-gradient(to top, rgba(0,0,0,.95) 0%, rgba(0,0,0,.6) 35%, rgba(0,0,0,0) 60%); }
+/* the card's bottom fades into a deep shade of its own poster (--tint), open or closed, so its colour never changes (Dec 19 2026) */
+.card .shade { position: absolute; inset: 0; background: linear-gradient(to top, color-mix(in srgb, var(--tint) 95%, transparent) 0%, color-mix(in srgb, var(--tint) 60%, transparent) 35%, transparent 60%); }
 .card .info { position: absolute; left: 0; right: 0; bottom: 0; padding: 18px; }
 .card .t { font-size: 26px; font-weight: 800; line-height: 1.1; }
 .card .meta { color: #ddd; font-size: 14px; margin: 6px 0; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -1150,11 +1153,12 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .card .pill.lit, .card .info-btn.lit { background: #fff; color: #0e0e10; border-color: #fff; }
 .card .info-btn { flex: none; transition: background .2s, color .2s; }
 @media (max-width: 379px) { .card .pill { padding: 6px 9px; font-size: 12px; } .card .pills { gap: 5px; } }
-.card.opened, .card.gb-closing { background-image: none !important; background-color: var(--tint, #17171c) !important; transition: background-color .4s; }
+.card.opened, .card.gb-closing { background-image: none !important; background-color: var(--tint) !important; }
 .card.opened .shade, .card.gb-closing .shade { opacity: 0; }
-.card .shade { transition: opacity .25s; }
 .gb-cover { position: absolute; left: 0; right: 0; top: 0; height: 100%; background: center top / cover no-repeat; pointer-events: auto;
-  -webkit-mask-image: linear-gradient(#000 58%, transparent); mask-image: linear-gradient(#000 58%, transparent); will-change: height; }
+  will-change: height;
+  /* the same curve as the closed card's .shade, so the poster over its tint looks identical open or closed */
+  -webkit-mask-image: linear-gradient(to top, rgba(0,0,0,.05) 0%, rgba(0,0,0,.4) 35%, #000 60%); mask-image: linear-gradient(to top, rgba(0,0,0,.05) 0%, rgba(0,0,0,.4) 35%, #000 60%); }
 .card.opened .info { bottom: auto; padding-top: 0; padding-bottom: 0; }
 .card.opened .info .ov, .card.opened .info .kind { position: absolute; opacity: 0; pointer-events: none; }
 .card .info .ov, .card .info .kind { transition: opacity .2s; }
