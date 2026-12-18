@@ -2446,11 +2446,12 @@ function simDecide(t, status, liked = null) {
   renderSim();
 }
 async function simUndo() {
-  hideRewind($("sim-undo"));
+  const from = rwFrom($("sim-undo")); hideRewind($("sim-undo"));
   const u = SIM?.hist.pop(); if (!u) return;
+  buzz("select");
   SIM.i = Math.max(0, SIM.i - 1); renderSim();
   const el = $("simdeck").querySelector(".card:not(.back)");
-  if (el && !RM.matches) {
+  if (el && !rewindIn(el, from, $("simdeck").querySelector(".card.back")) && !RM.matches) {
     const dir = ACT_DIR[u.status], x = { right: 600, left: -600, up: 0, down: 0 }[dir], y = { up: -900, down: 900, right: 60, left: 60 }[dir];
     el.animate([{ transform: `translate(${x}px, ${y}px) rotate(${x / 20}deg)` }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
   }
@@ -2728,6 +2729,35 @@ function showRewind(b, t, status, onEnd) {
   else b.animate([{ transform: "translate(120px, -260px) scale(2.6) rotate(-8deg)", opacity: 0 }, { opacity: 1, offset: 0.3 }, { transform: "none", opacity: 1 }], { duration: 380, easing: "cubic-bezier(.2,.8,.2,1)" });
   b._rw = setTimeout(() => { b.classList.add("rw-out"); b._rw = setTimeout(() => { hideRewind(b); onEnd?.(); }, 220); }, RW_MS);
 }
+// Undo's way back (Dec 19 2026): the corner card grows back into the full card on top of the deck as one shape changing
+// size and corners (Material's "container transform", the iPhone's zoom out of a screenshot thumbnail), on a spring that
+// overshoots a touch and settles (Tinder's rewind drops the card back onto the pile with a little bounce). The card it
+// covers eases back one step instead of jumping. Reduce motion: a short fade.
+const rwFrom = (b) => (b && !b.classList.contains("hidden") ? b.querySelector(".rw-p")?.getBoundingClientRect() || null : null);
+const RW_SPRING = (() => {
+  // a damped spring (damping ratio .7, about 4% overshoot) sampled into CSS linear(); browsers without linear() get a curve
+  const z = 0.7, ms = 560, w = 6.2 / (z * ms / 1000), wd = w * Math.sqrt(1 - z * z), pts = [];
+  for (let i = 0; i <= 48; i++) { const t = (i / 48) * ms / 1000; pts.push((1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + (z * w / wd) * Math.sin(wd * t))).toFixed(4)); }
+  pts[48] = "1";
+  let ok = false; try { ok = CSS.supports("animation-timing-function", "linear(0, 1)"); } catch {}
+  return { ms, easing: ok ? `linear(${pts.join(", ")})` : "cubic-bezier(.2,1.15,.35,1)" };
+})();
+function rewindIn(el, from, back) {
+  if (!el) return;
+  if (RM.matches) { el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: "ease-out" }); return; }
+  const r = el.getBoundingClientRect(); if (!from || !r.width || !r.height) return false;
+  const s = Math.max(from.width / r.width, from.height / r.height);
+  const dx = from.left + from.width / 2 - (r.left + r.width / 2), dy = from.top + from.height / 2 - (r.top + r.height / 2);
+  const ix = Math.max(0, (r.width - from.width / s) / 2), iy = Math.max(0, (r.height - from.height / s) / 2);
+  const tab = $("tab-swipe"); tab.classList.add("rw-flying"); // the tab clips below the card, where the corner card sat
+  const a = el.animate([
+    { transform: `translate(${dx}px, ${dy}px) scale(${s}) rotate(-5deg)`, clipPath: `inset(${iy}px ${ix}px round ${(8 / s).toFixed(1)}px)` },
+    { transform: "none", clipPath: "inset(0px 0px round 18px)" },
+  ], { duration: RW_SPRING.ms, easing: RW_SPRING.easing });
+  const done = () => tab.classList.remove("rw-flying"); a.finished.then(done, done);
+  if (back) back.animate([{ transform: "none", filter: "brightness(1)" }, { transform: "scale(.95) translateY(10px)", filter: "brightness(.7)" }], { duration: 300, easing: "cubic-bezier(.2,.8,.2,1)" });
+  return true;
+}
 function hideRewind(b) { if (!b) return; clearTimeout(b._rw); b.classList.add("hidden"); b.classList.remove("rw-out"); }
 function offerUndo() {
   const u = S.lastSwipe;
@@ -2736,15 +2766,17 @@ function offerUndo() {
 $("btn-undo").onclick = () => undoSwipe();
 $("btn-replay-tips").onclick = () => replayTips();
 async function undoSwipe() {
-  const u = S.lastSwipe; hideRewind($("btn-undo"));
+  const u = S.lastSwipe, from = rwFrom($("btn-undo")); hideRewind($("btn-undo"));
   if (!u || u.media !== S.media) { S.lastSwipe = null; return; }
+  buzz("select");
   S.lastSwipe = null; u.undone = true;
   const t = u.t, id = t.id;
   S.deck = S.deck.filter((x) => x.id !== id); S.deck.unshift(t);
   S.session.swipes = Math.max(0, S.session.swipes - 1); S.session.sinceQ = Math.max(0, S.session.sinceQ - 1);
   renderDeck();
   const el = $("deck").querySelector(".card:not(.back)");
-  if (el && !RM.matches) {
+  // from the corner card when it was tapped; with Ctrl+Z (no corner card) it flies back in from the side it left
+  if (el && !rewindIn(el, from, $("deck").querySelector(".card.back")) && !RM.matches) {
     const x = { right: 600, left: -600, up: 0, down: 0 }[u.dir], y = { up: -900, down: 900, right: 60, left: 60 }[u.dir];
     el.animate([{ transform: `translate(${x}px, ${y}px) rotate(${x / 20}deg)` }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
   }

@@ -198,6 +198,8 @@ emoji-picker { width: 100%; height: 320px; --background: var(--panel); --border-
 .rewind.rw-out { opacity: 0; transform: scale(.85); }
 /* while the next card is being dragged it steps aside, so nothing sits under the finger */
 body:has(.deck-wrap[data-dir]) .rewind { opacity: 0; pointer-events: none; }
+/* for the half second the undone card grows back from the corner card, the swipe tab lets it show over the tab bar */
+#tab-swipe.rw-flying { overflow: visible; }
 .rewind .rw-p { position: absolute; inset: 0; border-radius: 8px; background: #2a2a33 center/cover no-repeat; overflow: hidden;
   box-shadow: 0 0 0 2px var(--bg), 0 8px 22px rgba(0,0,0,.65); display: grid; place-items: end center; }
 .rewind .rw-p em { font-style: normal; font-size: 9px; font-weight: 800; color: #fff; padding: 4px; text-align: center; line-height: 1.1; overflow: hidden; max-height: 100%; }
