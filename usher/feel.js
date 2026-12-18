@@ -4,7 +4,8 @@
 //   - Feeling is a soft target, never a firm limit: it moves titles forward or back, it never cuts one.
 //   - Each saved feel (titles.feel) has a remembered spot on the map, dot = [heavy, intense] on 1-9 scales
 //     (heavy: Paddington 2 = 1 ... Grave of the Fireflies = 9; intense: Lost in Translation = 1 ... Mad Max: Fury Road = 9),
-//     and up to 6 feeling tiles with a strength 1-3.
+//     and up to 6 feeling tiles with a strength 1-3. Since Dec 19 the tiles are free words; f.base keeps the strength of
+//     each of the 30 base words behind them, which is what the questions here use.
 //   - Feeling questions join the story questions in the same shape (question, answers, tags), but only once a story
 //     question has been answered, only when most titles up front are scored, and they win only when story questions stop
 //     telling the titles apart. Kinds: a pair of feelings ("Cozy or thrilling tonight?"), the ending ("How should it leave
@@ -41,7 +42,10 @@ export function dist(a, b) {
 /** 1 on the spot, 0 at two ring-widths away or further. */
 export const closeness = (dot, spot) => (dot && spot ? Math.max(0, 1 - dist(dot, spot) / REACH) : 0);
 /** How strongly a title has a feeling: 0 (not at all) to 3. */
-export function tile(f, word) { const t = (f?.tiles || []).find((x) => x[0] === word); return t ? Number(t[1]) || 0 : 0; }
+export function tile(f, word) {
+  if (f?.base && typeof f.base === "object") return Number(f.base[word]) || 0; // v2: free words on screen, base levels hidden
+  const t = (f?.tiles || []).find((x) => x[0] === word); return t ? Number(t[1]) || 0 : 0;
+}
 const clamp = (v) => Math.min(9, Math.max(1, v));
 
 /** Share of these titles that have a saved feel. */
@@ -85,7 +89,7 @@ export function cleanTarget(t) {
 
 /** Two feelings from different families that split the titles: "Cozy or thrilling tonight?". skip: words already asked. */
 export function pairQuestion(ids, feels, skip = new Set()) {
-  const have = ids.filter((id) => feels.get(id)?.tiles?.length), N = have.length;
+  const have = ids.filter((id) => feels.get(id)?.tiles?.length || feels.get(id)?.base), N = have.length;
   if (N < 4) return null;
   const sets = new Map();
   for (const w of Object.keys(WORDS)) {
@@ -107,7 +111,7 @@ export function pairQuestion(ids, feels, skip = new Set()) {
   if (!best) return null;
   const { a, b } = best, tags = new Map();
   for (const [id, f] of feels) {
-    if (!f?.tiles) continue;
+    if (!f?.tiles && !f?.base) continue;
     const ha = tile(f, a) >= 2, hb = tile(f, b) >= 2;
     if (ha && hb) tags.set(id, [0, 1, 2]); else if (ha) tags.set(id, [0]); else if (hb) tags.set(id, [1]);
   }

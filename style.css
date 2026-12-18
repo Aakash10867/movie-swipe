@@ -1198,8 +1198,8 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .ftiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
 .ft { min-width: 0; background: rgba(255,255,255,.07); border-radius: 12px; padding: 10px 6px 9px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .ft .fe { font-size: 20px; line-height: 1.1; }
-.ft b { font-size: 12.5px; font-weight: 700; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ft .fb { display: flex; gap: 3px; margin-top: 2px; }
+.ft b { font-size: 12.5px; font-weight: 700; max-width: 100%; text-align: center; line-height: 1.15; overflow-wrap: break-word; hyphens: manual; } /* free words can be two words: wrap, never cut */
+.ft .fb { display: flex; gap: 3px; margin-top: auto; padding-top: 2px; }
 .ft .fb u { display: block; width: 14px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.16); text-decoration: none; }
 .ft .fb u.on { background: var(--c); }
 .ft.sk { height: 74px; background: linear-gradient(110deg, rgba(255,255,255,.05) 30%, rgba(255,255,255,.11) 50%, rgba(255,255,255,.05) 70%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }

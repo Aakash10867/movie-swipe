@@ -24,6 +24,16 @@ assert.equal(FE.spotWords([2, 8]), "light and intense");
 const pq = FE.pairQuestion(ts.map((t) => t.id), feels);
 assert.ok(pq && /tonight\?$/.test(pq.question) && pq.answers.length === 3, "a pair of feelings that splits them: " + pq?.question);
 
+// v2 (Dec 19): free words on screen, base levels hidden in f.base; the questions read the base levels
+const feels2 = new Map([...feels].map(([id, f]) => [id, { v: 2, map: f.map,
+  tiles: f.tiles.map(([w, l]) => [w === "Cozy" ? "Snug" : "Breakneck", l, "•", w === "Cozy" ? "joy" : "rush", w]),
+  base: Object.fromEntries(f.tiles) }]));
+assert.equal(FE.tile(feels2.get("movie:0"), "Cozy"), 3, "base level read from f.base");
+assert.equal(FE.tile(feels2.get("movie:0"), "Snug"), 0, "free words are not base words");
+const pq2 = FE.pairQuestion(ts.map((t) => t.id), feels2);
+assert.ok(pq2 && pq2.words.every(FE.isWord), "pair question still asks base words with free words on screen: " + pq2?.question);
+assert.ok(FE.fit(feels2.get("movie:0"), { spot: [2, 2], want: ["Cozy"] }) > 0.5, "v2 cozy title fits a cozy wish");
+
 // the wish's feeling: a soft nudge, nothing cut
 let f = new F.Funnel(ts, { feel: feels });
 f.setFeel({ spot: [2, 2], want: ["Cozy"] });

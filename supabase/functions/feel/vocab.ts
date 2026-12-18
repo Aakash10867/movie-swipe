@@ -1,7 +1,9 @@
-// How it feels: the fixed word list, the reference ladder and the check films (Dec 18 plan).
-// Shared by the feel function and mirrored in app.js (FEEL_WORDS) for the emoji and family colour of each tile.
+// How it feels: the base words, the map scales and the check films (Dec 18 plan, v2 Dec 19).
+// Base words are mirrored in app.js (FEEL_WORDS) and usher/feel.js (WORDS) for the emoji and family of a base tile.
+// (The v1 reference ladder per word went with the fixed list; the map scales below are still pinned to films.)
 
-// 30 feelings in 6 families. The list stays fixed; only the few that stand out show on a title.
+// 30 base feelings in 6 families. Since Dec 19 (v2, owner: "allow it to roam freely") the words on screen are free, written
+// per title; each free word is tied to its closest base word and family, which Usher's questions and the check films use.
 export const FAMILIES: Record<string, string[]> = {
   joy: ["Funny", "Witty", "Joyful", "Cozy", "Uplifting", "Heartwarming"],
   love: ["Romantic", "Tender", "Steamy", "Yearning"],
@@ -11,40 +13,9 @@ export const FAMILIES: Record<string, string[]> = {
   mind: ["Dreamy", "Mysterious", "Thought-provoking", "Quirky", "Surreal"],
 };
 export const WORDS = Object.values(FAMILIES).flat();
-
-// One reference film per level (1 = a touch, 2 = clearly, 3 = very). They stay inside the prompt, never on screen.
-export const LADDER: Record<string, [string, string, string]> = {
-  Funny: ["Jurassic Park", "Ocean's Eleven", "Superbad"],
-  Witty: ["Spider-Man: Homecoming", "Knives Out", "The Grand Budapest Hotel"],
-  Joyful: ["The Devil Wears Prada", "Mamma Mia!", "Singin' in the Rain"],
-  Cozy: ["Notting Hill", "Chef", "Paddington 2"],
-  Uplifting: ["Moneyball", "The Martian", "Hidden Figures"],
-  Heartwarming: ["Toy Story", "The Intouchables", "Wonder"],
-  Romantic: ["Spider-Man (2002)", "Crazy Rich Asians", "Before Sunrise"],
-  Tender: ["Little Women (2019)", "Lost in Translation", "Call Me by Your Name"],
-  Steamy: ["Titanic", "Crazy, Stupid, Love", "Fifty Shades of Grey"],
-  Yearning: ["Notting Hill", "The Great Gatsby (2013)", "In the Mood for Love"],
-  Sad: ["Inside Out", "Marley & Me", "Grave of the Fireflies"],
-  Bittersweet: ["Toy Story 3", "Up", "La La Land"],
-  Heartbreaking: ["Up", "The Notebook", "Manchester by the Sea"],
-  Nostalgic: ["Spider-Man: No Way Home", "Super 8", "Stand by Me"],
-  Bleak: ["The Dark Knight", "No Country for Old Men", "Requiem for a Dream"],
-  Dark: ["Harry Potter and the Deathly Hallows: Part 2", "The Dark Knight", "Se7en"],
-  Tense: ["Jurassic Park", "The Bourne Identity", "Uncut Gems"],
-  Suspenseful: ["Knives Out", "Gone Girl", "Rear Window"],
-  Scary: ["Jurassic Park", "A Quiet Place", "Hereditary"],
-  Eerie: ["Arrival", "The Others", "The Shining"],
-  Disturbing: ["Gone Girl", "Joker", "Requiem for a Dream"],
-  Thrilling: ["Ocean's Eleven", "The Dark Knight", "Mad Max: Fury Road"],
-  Epic: ["The Martian", "Gladiator", "The Lord of the Rings: The Return of the King"],
-  Wild: ["Guardians of the Galaxy", "The Wolf of Wall Street", "Everything Everywhere All at Once"],
-  Gritty: ["Casino Royale", "The Departed", "City of God"],
-  Dreamy: ["The Secret Life of Walter Mitty", "Her", "Spirited Away"],
-  Mysterious: ["Sherlock Holmes (2009)", "Knives Out", "Mulholland Drive"],
-  "Thought-provoking": ["Inside Out", "The Truman Show", "Arrival"],
-  Quirky: ["Paddington", "Little Miss Sunshine", "The Royal Tenenbaums"],
-  Surreal: ["Inception", "Eternal Sunshine of the Spotless Mind", "Mulholland Drive"],
-};
+export const FAMILY_OF: Record<string, string> = Object.fromEntries(Object.entries(FAMILIES).flatMap(([f, ws]) => ws.map((w) => [w, f])));
+// what each family covers, for the writer
+export const FAM_TEXT = "joy (fun, warmth, comfort), love (romance, closeness), sad (loss, sorrow, longing for what's gone), fear (dread, suspense), rush (excitement, scale, energy), mind (wonder, puzzles, strangeness)";
 
 // the two map scales, 1 to 9, pinned the same way
 export const AXES = {

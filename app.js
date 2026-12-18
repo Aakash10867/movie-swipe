@@ -2097,8 +2097,9 @@ cardActs($("deck"), () => S.deck[0]);
 // ---------- How it feels (Dec 19 2026) ----------
 // A map of how watching it feels: across from calm to intense, down from light to heavy. A small ring where it starts, a
 // trail through its strongest stretch, and a bright dot where it leaves you (40% the strongest moment, 40% the ending,
-// 20% overall: the peak-end rule). Every other title is a faint dot behind it. Under the map, up to 6 feelings, each with
-// a 3-step bar. Scored by the feel function (two AI passes that must agree); a title not scored yet is scored on the tap.
+// 20% overall: the peak-end rule). Every other title is a faint dot behind it. Under the map, 3 to 6 feelings in the
+// title's own words (since Dec 19), each with a 3-step bar. Scored by the feel function (a writer and a checker; the map
+// learns from side-by-side calls each night); a title not scored yet is scored on the tap.
 const FEEL_FAM = { joy: "#f6b73c", love: "#ff5c8a", sad: "#5b8def", fear: "#a06cf0", rush: "#ff7a45", mind: "#2ec4b6" };
 const FEEL_WORDS = {
   Funny: ["joy", "😂"], Witty: ["joy", "😏"], Joyful: ["joy", "😄"], Cozy: ["joy", "☕"], Uplifting: ["joy", "🌤️"], Heartwarming: ["joy", "🥹"],
@@ -2193,8 +2194,10 @@ async function feelView(body, t) {
     <path class="fm-trail" d="M${S0[0].toFixed(1)} ${S0[1].toFixed(1)} Q${C[0].toFixed(1)} ${C[1].toFixed(1)} ${D[0].toFixed(1)} ${D[1].toFixed(1)}" stroke="url(#${id})"/>
     <circle class="fm-halo" cx="${D[0].toFixed(1)}" cy="${D[1].toFixed(1)}" r="13"/><circle class="fm-dot" cx="${D[0].toFixed(1)}" cy="${D[1].toFixed(1)}" r="6"/>`);
   const tiles = (f.tiles || []).slice(0, 6);
-  tilesEl.innerHTML = tiles.map(([w, lv]) => {
-    const [fam, emo] = FEEL_WORDS[w] || ["mind", "•"];
+  // v2 tiles are free words: [word, level, emoji, family, base]; v1 tiles were base words only: [word, level]
+  tilesEl.innerHTML = tiles.map(([w, lv, e, fm, base]) => {
+    const [bf, be] = FEEL_WORDS[w] || FEEL_WORDS[base] || ["mind", "•"];
+    const fam = FEEL_FAM[fm] ? fm : bf, emo = e || be;
     return `<div class="ft" style="--c:${FEEL_FAM[fam]}"><span class="fe">${emo}</span><b>${esc(w)}</b><i class="fb">${[1, 2, 3].map((k) => `<u${k <= lv ? ' class="on"' : ""}></u>`).join("")}</i></div>`;
   }).join("");
   if (!tiles.length) tilesEl.remove();

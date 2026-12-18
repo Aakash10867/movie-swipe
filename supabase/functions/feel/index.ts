@@ -1,16 +1,27 @@
-// Movie Swipe "feel" function: how a title feels to sit through (Dec 18 plan, "How it feels").
-// Each title is scored by two separate Gemini passes (3.1 Flash-Lite and 3.5 Flash-Lite) against a fixed ladder of
-// reference films. A feeling shows only if both passes put it at "clearly" (2) or stronger, at the lower of the two
-// levels; the map spots (start, strongest moment, ending, overall) are the average of both. Saved once in titles.feel,
-// shared by every user and room.
-//   now   { title_id }   a tap on Feel for a title with nothing saved: both models at once for that one title
+// Movie Swipe "feel" function: how a title feels to sit through (Dec 18 plan, "How it feels"; v2 Dec 19).
+// v2 (owner Dec 19, after a test on 49 titles: "Build both"):
+//   - Free words. Pass A (the writer) gives each title its own 6 strongest feelings in plain words (Inception: Trippy,
+//     Fast-paced...), each with a strength 1-3, an emoji, a family and the closest of the 30 base words; plus 4 map spots.
+//     Pass B (a second model) rates each word and says whether it is plain, and places the title on the map on its own.
+//     The test showed B says yes to almost every word, so it is used only to drop hard words and clearly wrong ones.
+//     On screen: words rated 2+ that pass, most distinctive first (words already common in the catalogue go later),
+//     at most 6, never fewer than 3 (base words fill in). Hidden: base levels for Usher's questions and the check films.
+//   - The map learns from side-by-side calls ("which is heavier? which is more intense?"): each scored title is compared
+//     with 3 near titles and 3 random ones, every pair asked twice with A and B swapped (the "more intense" call flipped
+//     1 time in 5 in the test, so calls that contradict each other are dropped). Every night all dots are refitted
+//     (Bradley-Terry, the title's own placement as the prior): in the test this matched held-out calls 87% / 80% against
+//     76% / 75% before. Placing a title next to its neighbours made it worse, so that is not done.
+// Saved once in titles.feel, shared by every user and room.
+//   now   { title_id }   a tap on Feel for a title with nothing saved: the writer answers at once, the checker follows
 //   soon  { ids }        a card sat on top of the deck for 2 s: these join the fast lane, scored within a minute
-//   tick  (cron, x-cron) every minute: the fast lane (any time) and the first fill (1-7 AM IST, 2 calls a minute)
+//   tick  (cron, x-cron) every minute: the fast lane (any time), the first fill (1-7 AM IST, held until the owner's OK) and
+//                        the map's side-by-side calls and refit (1-7 AM IST, every 10 minutes while titles need them)
+//   admin (x-cron)       {ids} score now; rescore: every older feel back on the fast lane; pairs {calls}; refit
 // Queue: public.feel_queue (waiting -> one -> done, aside after 3 failures). Calls: public.feel_calls (cap + auto pause).
 // Settings: server_keys('feel') = { backfill: bool, paused_until }. The first fill stays off until the 20-title check.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { gfetch, GEMINI_KEYS, firstGood } from "../_shared/gemini.ts";
-import { AXES, CHECKS, LADDER, WORDS, type Check } from "./vocab.ts";
+import { AXES, CHECKS, FAM_TEXT, FAMILIES, FAMILY_OF, WORDS, type Check } from "./vocab.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -22,71 +33,95 @@ const URL_ = Deno.env.get("SUPABASE_URL")!, SERVICE = Deno.env.get("SUPABASE_SER
 const admin = createClient(URL_, SERVICE, { auth: { persistSession: false } });
 const GEMINI = GEMINI_KEYS[0] ?? "";
 
-// pass A and pass B. Each pass is stored under its key; B uses the second model, or a stand-in when that one is down
-// (gemini-3.5-flash-lite answered 503 for hours on Dec 16 and again Dec 18), so a title never waits on one model.
-const PASSES: Record<string, string[]> = { A: ["gemini-3.1-flash-lite"], B: ["gemini-3.5-flash-lite", "gemma-4-31b-it", "gemini-3.1-flash-lite"] };
-const MODELS = Object.keys(PASSES);
-const FEEL_V = 1;
+// pass A (writer) and pass B (checker). Each has stand-ins for when its model is down (3.5 Flash-Lite answered 503 for
+// hours on Dec 16, 18 and 19), so a title never waits on one model.
+const PASSES: Record<string, string[]> = { A: ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemma-4-31b-it"], B: ["gemini-3.5-flash-lite", "gemma-4-31b-it", "gemini-3.1-flash-lite"] };
+const FEEL_V = 2;
 const BATCH = 5;                // titles per call (plus one check film)
 const DAILY_CAP = 950;          // a quarter of the free allowance, in calls per 24 h (taps still go through)
 const BACKOFF_MIN = [5, 20, 60];
 
-// ---------- the prompt ----------
-const ladderText = Object.entries(LADDER).map(([w, [a, b, c]]) => `${w}: 1 ${a}; 2 ${b}; 3 ${c}`).join("\n");
+// ---------- the prompts ----------
 type T = { id: string; title: string; year: number | null; media_type: string; genres: string[] | null; runtime: number | null; cert: string | null; keywords: string[] | null; overview: string | null; seasons?: number | null };
+const nameOf = (t: { title: string; year: number | null; media_type?: string; kind?: string }) =>
+  `${t.title}${t.year ? ` (${t.year})` : ""}, ${t.media_type === "tv" || t.kind === "series" ? "series (Season 1 only)" : "film"}`;
 function line(n: number, t: T | Check) {
-  if ("any" in t) return `${n}. ${t.title} (${t.year}), ${t.kind}`;
-  const kind = t.media_type === "tv" ? "series (score Season 1 only)" : "film";
-  return [`${n}. ${t.title}${t.year ? ` (${t.year})` : ""}, ${kind}`,
+  if ("any" in t) return `${n}. ${nameOf(t)}`;
+  return [`${n}. ${nameOf(t)}`,
     t.genres?.length ? `genres: ${t.genres.join(", ")}` : "", t.runtime ? `${t.runtime} min${t.media_type === "tv" ? " episodes" : ""}` : "",
     t.cert ? `rated ${t.cert}` : "", t.keywords?.length ? `keywords: ${t.keywords.slice(0, 12).join(", ")}` : "",
     t.overview ? `about: ${t.overview.slice(0, 450)}` : ""].filter(Boolean).join(" | ");
 }
-function prompt(items: (T | Check)[]) {
-  return `You rate how films and series FEEL to sit through, for a movie-night app. Be accurate: people pick what to watch from this.
-
-Feelings, a fixed list. Rate each title on every one of them using these levels: 0 not really, 1 a touch, 2 clearly, 3 very.
-Each level is pinned to reference films. Place a title by comparing it with these (is it more or less than the reference?), never by guessing a number:
-${ladderText}
-
-Two map scales, 1 to 9, also pinned:
+const MAP_TEXT = `Two map scales, 1 to 9, pinned to reference films (place a title by comparing it with them, never by guessing a number):
 heavy (1 light, 9 heavy): ${AXES.heavy}
 intense (1 calm, 9 intense): ${AXES.intense}
-Give four spots on the map: "start" (how the opening feels), "peak" (the strongest stretch), "end" (how the ending leaves you) and "overall".
-For a series, rate Season 1 only, from the first episode to how the season leaves you.
+Give four spots: "start" (how the opening feels), "peak" (the strongest stretch), "end" (how the ending leaves you), "overall". For a series, Season 1 only, from the first episode to how the season leaves you.`;
+const SPOTS = `"start":{"heavy":3,"intense":4},"peak":{"heavy":6,"intense":7},"end":{"heavy":5,"intense":5},"overall":{"heavy":4,"intense":5}`;
+function writePrompt(items: (T | Check)[], common: string[]) {
+  return `You describe how films and series FEEL to sit through, for a movie-night app. People pick what to watch from this, so be precise and true.
 
-Rules:
-- Rate what it is like to watch, not the plot. Never name events, twists, deaths or how it ends.
-- Only list feelings rated 1 or more; leave the rest out. Use only words from the list, spelled exactly.
-- "known": "well" if you know the title itself well, "blurb" if you are going only on the description below.
+For each title give its 6 strongest feelings, in the words a sharp film critic would use for THIS title. Rules:
+- Precise, specific words that set this title apart from others in its genre. Avoid generic words that would fit most titles of its kind (for a romance: tender, bittersweet, romantic, heartwarming; for a thriller: tense, thrilling). Use one of those only when nothing sharper is true.${common.length ? `\n- Already used a lot in this app, so only when nothing sharper is true: ${common.join(", ")}.` : ""}
+- 1 or 2 everyday words a 15-year-old instantly understands. No rare or literary words, no jargon, no plot, no spoilers.
+- level: 1 a touch, 2 clearly, 3 very.
+- family: the closest of ${FAM_TEXT}.
+- base: the closest word from this list, spelled exactly: ${WORDS.join(", ")}.
+- emoji: one emoji that fits the word.
+- "known": "well" if you know the title itself well, "blurb" if you are going only on the description.
+
+${MAP_TEXT}
 
 Titles:
 ${items.map((t, i) => line(i + 1, t)).join("\n")}
 
-Answer with JSON only:
-{"titles":[{"n":1,"known":"well","start":{"heavy":3,"intense":4},"peak":{"heavy":6,"intense":7},"end":{"heavy":5,"intense":5},"overall":{"heavy":4,"intense":5},"feel":{"Funny":2,"Tender":1}}]}`;
+JSON only: {"titles":[{"n":1,"known":"well","feel":[{"word":"Aching","emoji":"💔","level":3,"family":"sad","base":"Yearning"}],${SPOTS}}]}`;
+}
+function checkPrompt(items: { t: T; words: string[] }[]) {
+  return `You check feeling words written for films and series in a movie-night app. Be strict and honest: people pick what to watch from these.
+For each title, rate how true each word is of what it FEELS like to watch: 0 not true, 1 a touch, 2 clearly, 3 very.
+Also say for each word whether it is plain: true if a 15-year-old instantly understands it, false if it is rare, literary or vague.
+Then place the title on the map yourself.
+"known": "well" if you know the title itself well, "blurb" if you are going only on the description.
+
+${MAP_TEXT}
+
+Titles:
+${items.map((x, i) => `${line(i + 1, x.t)}\n   words: ${x.words.join(", ")}`).join("\n")}
+
+JSON only: {"titles":[{"n":1,"known":"well","words":[{"word":"Bubbly","level":2,"plain":true}],${SPOTS}}]}`;
+}
+function pairsPrompt(pairs: [Pick<T, "title" | "year" | "media_type">, Pick<T, "title" | "year" | "media_type">][]) {
+  return `For a movie-night app, compare how pairs of films and series FEEL to sit through.
+heavy = how emotionally heavy it is (light and easy vs sad, dark, draining). intense = how gripping and high-energy it is (calm vs edge of your seat).
+For each pair, answer which is heavier (A, B or same) and which is more intense (A, B or same), for the whole watch. Answer "same" only when they are truly close.
+
+Pairs:
+${pairs.map(([a, b], i) => `${i + 1}. A: ${nameOf(a)}   B: ${nameOf(b)}`).join("\n")}
+
+JSON only: {"pairs":[{"n":1,"heavy":"A","intense":"same"}]}`;
 }
 
 // ---------- one Gemini call ----------
 class Paced extends Error {} // the pacer said no room (or the model is resting): not a failure, try again later
-function parseJson(text: string): any[] {
+function parseJson(text: string, key = "titles"): any[] {
   const t = text.replace(/^\s*```(?:json)?/i, "").replace(/```\s*$/, "").trim();
-  const pick = (o: any) => Array.isArray(o) ? o : Array.isArray(o?.titles) ? o.titles : Array.isArray(o?.results) ? o.results : o && typeof o === "object" && "n" in o ? [o] : null;
+  const pick = (o: any) => Array.isArray(o) ? o : Array.isArray(o?.[key]) ? o[key] : Array.isArray(o?.titles) ? o.titles : Array.isArray(o?.results) ? o.results
+    : o && typeof o === "object" && "n" in o ? [o] : o && typeof o === "object" ? (Object.values(o).find(Array.isArray) as any[]) ?? null : null;
   try { const r = pick(JSON.parse(t)); if (r) return r; } catch { /* fall through */ }
   for (const re of [/\{[\s\S]*\}/, /\[[\s\S]*\]/]) { const m = t.match(re); if (m) { try { const r = pick(JSON.parse(m[0])); if (r) return r; } catch { /* next */ } } }
   throw new Error(`bad json: ${t.slice(0, 160).replace(/\s+/g, " ")}`);
 }
 const noThink = new Set<string>(); // models that refused a thinking level
-// one pass over these items: its models in order (a model that is down or full is skipped at once by the pacer)
-async function call(pass: string, items: (T | Check)[], kind: string): Promise<any[]> {
-  const text = prompt(items), models = PASSES[pass] ?? [pass];
+// one call: the pass's models in order (a model that is down or full is skipped at once by the pacer)
+async function call(pass: string, text: string, kind: string, n: number, key = "titles", from?: string[]): Promise<{ model: string; out: any[] }> {
+  const models = from ?? PASSES[pass] ?? [pass];
   let paced = 0;
   try {
     const { model, out } = await firstGood(models, async (m, signal) => {
       const gemma = /^gemma/.test(m), think = /^gemini-3/.test(m) && !noThink.has(m);
       const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
         method: "POST", signal, headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: [{ parts: [{ text }] }], generationConfig: { temperature: 0.1, ...(gemma ? {} : { responseMimeType: "application/json" }), ...(think ? { thinkingConfig: { thinkingLevel: "low" } } : {}) } }),
+        body: JSON.stringify({ contents: [{ parts: [{ text }] }], generationConfig: { temperature: 0.2, ...(gemma ? {} : { responseMimeType: "application/json" }), ...(think ? { thinkingConfig: { thinkingLevel: "low" } } : {}) } }),
       });
       if (!r.ok) {
         const body = (await r.text()).slice(0, 300);
@@ -95,66 +130,119 @@ async function call(pass: string, items: (T | Check)[], kind: string): Promise<a
         throw new Error(`${r.status} ${body}`);
       }
       const d = await r.json();
-      return parseJson((d.candidates?.[0]?.content?.parts ?? []).filter((p: any) => !p.thought).map((p: any) => p.text ?? "").join(""));
-    }, { hedgeMs: 6000, maxMs: 45000 });
-    await log(model, true, kind, items.length);
-    return out;
+      return parseJson((d.candidates?.[0]?.content?.parts ?? []).filter((p: any) => !p.thought).map((p: any) => p.text ?? "").join(""), key);
+    }, { hedgeMs: n > 1 ? 25000 : 9000, maxMs: 55000 });
+    await log(model, true, kind, n);
+    return { model, out };
   } catch (e) {
     const msg = String((e as Error)?.message ?? e);
     if (paced >= models.length) throw new Paced(msg); // every model was full or resting: try later, not a failure
-    await log(models.join("/"), false, kind, items.length, msg.slice(0, 300));
+    await log(models.join("/"), false, kind, n, msg.slice(0, 300));
     throw e;
   }
 }
 const log = (model: string, ok: boolean, kind: string, n: number, why?: string) =>
   admin.from("feel_calls").insert({ model, ok, kind, n, why: why ?? null }).then(() => {}, () => {});
+const nOf = (x: any, i: number) => (Number(x?.n) || i + 1) - 1;
 
 // ---------- cleaning and combining answers ----------
 const clamp9 = (x: unknown) => { const v = Number(x); return Number.isFinite(v) ? Math.min(9, Math.max(1, v)) : null; };
 type Spot = [number, number]; // [heavy, intense]
-type Pass = { known: "well" | "blurb"; start: Spot; peak: Spot; end: Spot; overall: Spot; feel: Record<string, number> };
-function clean(a: any): Pass | null {
-  if (!a || typeof a !== "object") return null;
+type Spots = { start: Spot; peak: Spot; end: Spot; overall: Spot };
+type Word = { word: string; level: number; emoji: string | null; family: string; base: string | null };
+type PassA = { known: "well" | "blurb"; spots: Spots; words: Word[] };
+type PassB = { known: "well" | "blurb"; spots: Spots | null; rate: Record<string, [number, boolean]> };
+function spotsOf(a: any): Spots | null {
   const spot = (s: any): Spot | null => { const h = clamp9(s?.heavy), i = clamp9(s?.intense); return h == null || i == null ? null : [h, i]; };
-  const start = spot(a.start), peak = spot(a.peak), end = spot(a.end), overall = spot(a.overall) ?? (start && peak && end ? [(start[0] + peak[0] + end[0]) / 3, (start[1] + peak[1] + end[1]) / 3] as Spot : null);
-  if (!start || !peak || !end || !overall) return null;
-  const feel: Record<string, number> = {};
-  for (const [w, v] of Object.entries(a.feel ?? {})) {
-    const word = WORDS.find((x) => x.toLowerCase() === String(w).toLowerCase().trim()); // off-list words are dropped
-    const lv = Math.round(Number(v)); if (word && lv >= 1) feel[word] = Math.min(3, lv);
+  const start = spot(a?.start), peak = spot(a?.peak), end = spot(a?.end);
+  const overall = spot(a?.overall) ?? (start && peak && end ? [(start[0] + peak[0] + end[0]) / 3, (start[1] + peak[1] + end[1]) / 3] as Spot : null);
+  return start && peak && end && overall ? { start, peak, end, overall } : null;
+}
+const baseOf = (w: unknown) => WORDS.find((x) => x.toLowerCase() === String(w ?? "").toLowerCase().trim()) ?? null;
+// a word as it shows on a tile: 1-2 everyday words, letters only (a hyphen or apostrophe inside is fine), first letter big
+function tidyWord(w: unknown): string | null {
+  const s = String(w ?? "").replace(/\s+/g, " ").trim();
+  if (!s || s.length > 22 || s.split(/[ ]/).length > 2 || !/^\p{L}[\p{L}'’ -]*\p{L}$/u.test(s)) return null;
+  return s[0].toUpperCase() + s.slice(1).toLowerCase();
+}
+const oneEmoji = (e: unknown) => { const s = String(e ?? "").trim(); return s && s.length <= 8 && /\p{Extended_Pictographic}/u.test(s) ? s : null; };
+function cleanA(a: any): PassA | null {
+  if (!a || typeof a !== "object") return null;
+  const spots = spotsOf(a); if (!spots) return null;
+  const words: Word[] = [], seen = new Set<string>();
+  for (const x of Array.isArray(a.feel) ? a.feel : []) {
+    const word = tidyWord(x?.word), level = Math.min(3, Math.round(Number(x?.level)));
+    if (!word || !(level >= 1) || seen.has(word.toLowerCase())) continue;
+    seen.add(word.toLowerCase());
+    const base = baseOf(x?.base) ?? baseOf(word);
+    const family = String(x?.family ?? "").toLowerCase().trim();
+    words.push({ word, level, emoji: oneEmoji(x?.emoji), family: family in FAMILIES ? family : base ? FAMILY_OF[base] : "mind", base });
   }
-  return { known: a.known === "blurb" ? "blurb" : "well", start, peak, end, overall, feel };
+  return words.length ? { known: a.known === "blurb" ? "blurb" : "well", spots, words } : null;
+}
+function cleanB(b: any): PassB | null {
+  if (!b || typeof b !== "object") return null;
+  const rate: Record<string, [number, boolean]> = {};
+  for (const x of Array.isArray(b.words) ? b.words : []) {
+    const w = String(x?.word ?? "").toLowerCase().trim(); if (!w) continue;
+    rate[w] = [Math.max(0, Math.min(3, Math.round(Number(x?.level) || 0))), x?.plain !== false && x?.plain !== "false"];
+  }
+  return Object.keys(rate).length ? { known: b.known === "blurb" ? "blurb" : "well", spots: spotsOf(b), rate } : null;
 }
 const r1 = (x: number) => Math.round(x * 10) / 10;
 const avg = (a: Spot, b: Spot): Spot => [r1((a[0] + b[0]) / 2), r1((a[1] + b[1]) / 2)];
 // bright dot = 40% strongest moment, 40% ending, 20% overall (Kahneman's peak-end rule)
 const dotOf = (p: Spot, e: Spot, o: Spot): Spot => [r1(0.4 * p[0] + 0.4 * e[0] + 0.2 * o[0]), r1(0.4 * p[1] + 0.4 * e[1] + 0.2 * o[1])];
-function combine(a: Pass | null, b: Pass | null) {
-  const passes = [a, b].filter(Boolean) as Pass[];
-  if (!passes.length) return null;
-  // only both passes going on the blurb makes it a guess; one unsure pass is outvoted by one that knows the title
-  const low = passes.length < 2 ? passes.some((p) => p.known === "blurb") : passes.every((p) => p.known === "blurb");
-  const partial = passes.length < 2;
-  // two passes: both at 2+, lower level; low confidence or a single pass: only what is rated 3 (by both)
-  const need = low || partial ? 3 : 2;
-  const tiles: [string, number, number][] = [];
-  for (const w of WORDS) {
-    const lv = passes.map((p) => p.feel[w] ?? 0);
-    if (lv.every((x) => x >= need)) tiles.push([w, Math.min(...lv), lv.reduce((s, x) => s + x, 0)]);
+const MIN_TILES = 3, MAX_TILES = 6;
+// how many titles already show each word (lower case), to put the most distinctive words first
+type Common = { n: number; count: Map<string, number> };
+function combine(a: PassA | null, b: PassB | null, common: Common) {
+  if (!a) return null;
+  const partial = !b;
+  const low = b ? a.known === "blurb" && b.known === "blurb" : a.known === "blurb";
+  // B only removes: a word it calls not plain, or rates 0-1 (not really true)
+  const okB = (w: Word) => { const r = b?.rate[w.word.toLowerCase()]; return !r || (r[0] >= 2 && r[1]); };
+  const trueB = (w: Word) => { const r = b?.rate[w.word.toLowerCase()]; return !r || r[0] >= 2; };
+  const need = low ? 3 : 2;
+  const rare = (w: string) => Math.log((common.n + 2) / ((common.count.get(w.toLowerCase()) ?? 0) + 1));
+  let shown = a.words.filter((w) => w.level >= need && okB(w))
+    .sort((x, y) => y.level * rare(y.word) - x.level * rare(x.word)).slice(0, MAX_TILES);
+  // never fewer than 3: the base words behind the writer's strongest words fill in (base words are always plain)
+  if (shown.length < MIN_TILES) {
+    const have = new Set(shown.map((w) => w.word.toLowerCase()));
+    for (const w of [...a.words].filter((w) => w.base && trueB(w)).sort((x, y) => y.level - x.level)) {
+      if (shown.length >= MIN_TILES) break;
+      if (have.has(w.base!.toLowerCase())) continue;
+      have.add(w.base!.toLowerCase());
+      shown.push({ word: w.base!, level: w.level, emoji: null, family: FAMILY_OF[w.base!], base: w.base });
+    }
+    for (const w of a.words) { if (shown.length >= MIN_TILES) break; if (!have.has(w.word.toLowerCase()) && okB(w)) { have.add(w.word.toLowerCase()); shown.push(w); } }
   }
-  tiles.sort((x, y) => y[1] - x[1] || y[2] - x[2]);
-  const sp = (k: "start" | "peak" | "end" | "overall") => passes.length > 1 ? avg(passes[0][k], passes[1][k]) : passes[0][k].map(r1) as Spot;
+  // hidden base levels for Usher and the check films: the strongest true word behind each base word
+  const base: Record<string, number> = {};
+  for (const w of a.words) if (w.base && trueB(w)) base[w.base] = Math.max(base[w.base] ?? 0, w.level);
+  const sp = (k: keyof Spots) => b?.spots ? avg(a.spots[k], b.spots[k]) : a.spots[k].map(r1) as Spot;
   const start = sp("start"), peak = sp("peak"), end = sp("end"), overall = sp("overall");
-  return { map: { start, peak, end, dot: dotOf(peak, end, overall) }, tiles: tiles.slice(0, 6).map(([w, l]) => [w, l]), conf: low ? "blurb" : "well", ...(partial ? { partial: true } : {}) };
+  const map = { start, peak, end, dot: dotOf(peak, end, overall) };
+  return { map, place: map, tiles: shown.map((w) => [w.word, w.level, w.emoji, w.family, w.base]), base,
+    conf: low ? "blurb" : "well", ...(partial ? { partial: true } : {}) };
 }
-// the hidden check film: off means the batch is redone once
-function checkOk(c: Check, p: Pass | null) {
+// the hidden check film rides along with the writer: off means the batch is redone once
+function checkOk(c: Check, p: PassA | null) {
   if (!p) return false;
-  if (!c.any.some((w) => (p.feel[w] ?? 0) >= 2)) return false;
-  if (c.heavy && (p.end[0] < c.heavy[0] - 1 || p.end[0] > c.heavy[1] + 1)) return false;
-  if (c.intense && (p.end[1] < c.intense[0] - 1 || p.end[1] > c.intense[1] + 1)) return false;
+  const lv = (w: string) => Math.max(0, ...p.words.filter((x) => x.base === w).map((x) => x.level));
+  if (!c.any.some((w) => lv(w) >= 2)) return false;
+  if (c.heavy && (p.spots.end[0] < c.heavy[0] - 1 || p.spots.end[0] > c.heavy[1] + 1)) return false;
+  if (c.intense && (p.spots.end[1] < c.intense[0] - 1 || p.spots.end[1] > c.intense[1] + 1)) return false;
   return true;
 }
+async function commonWords(): Promise<Common> {
+  const { data } = await admin.rpc("feel_word_counts");
+  const count = new Map<string, number>(Object.entries((data as any)?.words ?? {}).map(([w, n]) => [w, Number(n)]));
+  return { n: Number((data as any)?.n ?? 0), count };
+}
+const topCommon = (c: Common) => [...c.count].filter(([, n]) => n >= Math.max(3, c.n * 0.04)).sort((x, y) => y[1] - x[1]).slice(0, 20)
+  .map(([w]) => w[0].toUpperCase() + w.slice(1));
 
 // ---------- the queue ----------
 const TCOLS = "id,title,year,media_type,genres,runtime,cert,keywords,overview,seasons,feel";
@@ -178,46 +266,53 @@ async function save(id: string, feel: any) {
   await admin.from("titles").update({ feel: { v: FEEL_V, ...feel }, feel_at: new Date().toISOString(), feel_v: FEEL_V }).eq("id", id);
 }
 
-// One batch: each title gets the passes it still lacks; both models run at once. Returns how many titles finished.
+// One batch: the writer for titles that lack it (with a hidden check film), then the checker for titles that have the
+// writer's words but no check yet. Returns how many titles finished.
 async function runBatch(rows: any[], kind: string, withCheck = true): Promise<number> {
   const ids = rows.map((r) => r.title_id);
   const { data: ts } = await admin.from("titles").select(TCOLS).in("id", ids);
   const byId = new Map((ts ?? []).map((t: any) => [t.id, t]));
   const passes = new Map<string, Record<string, any>>(rows.map((r) => [r.title_id, { ...(r.passes ?? {}) }]));
   const failed = new Set<string>(); let paced = false;
-  await Promise.all(MODELS.map(async (model) => {
-    const need = rows.filter((r) => byId.has(r.title_id) && !passes.get(r.title_id)![model]).map((r) => byId.get(r.title_id) as T);
-    if (!need.length) return;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const check = withCheck ? CHECKS[Math.floor(Math.random() * CHECKS.length)] : null;
-      const items: (T | Check)[] = [...need];
-      const at = check ? Math.floor(Math.random() * (items.length + 1)) : -1;
-      if (check) items.splice(at, 0, check);
-      let out: any[];
-      try { out = await call(model, items, kind); }
-      catch (e) { if (e instanceof Paced) { paced = true; return; } if (attempt === 1) need.forEach((t) => failed.add(t.id)); continue; }
-      const byN = new Map(out.map((a) => [Number(a?.n), a]));
-      if (check && !checkOk(check, clean(byN.get(at + 1)))) { console.log(`feel: check film ${check.title} came back off on ${model}`); if (attempt === 1) need.forEach((t) => failed.add(t.id)); continue; }
-      items.forEach((t, i) => {
-        if (i === at) return;
-        const p = clean(byN.get(i + 1));
-        if (p) passes.get((t as T).id)![model] = p; else if (attempt === 1) failed.add((t as T).id);
-      });
-      return;
-    }
-  }));
+  const common = await commonWords();
+  const needA = rows.filter((r) => byId.has(r.title_id) && !passes.get(r.title_id)!.A).map((r) => byId.get(r.title_id) as T);
+  if (needA.length) for (let attempt = 0; attempt < 2; attempt++) {
+    const check = withCheck ? CHECKS[Math.floor(Math.random() * CHECKS.length)] : null;
+    const items: (T | Check)[] = [...needA];
+    const at = check ? Math.floor(Math.random() * (items.length + 1)) : -1;
+    if (check) items.splice(at, 0, check);
+    let out: any[];
+    try { out = (await call("A", writePrompt(items, topCommon(common)), kind, items.length)).out; }
+    catch (e) { if (e instanceof Paced) { paced = true; break; } if (attempt === 1) needA.forEach((t) => failed.add(t.id)); continue; }
+    const byN = new Map(out.map((x, i) => [nOf(x, i), x]));
+    if (check && !checkOk(check, cleanA(byN.get(at)))) { console.log(`feel: check film ${check.title} came back off`); if (attempt === 1) needA.forEach((t) => failed.add(t.id)); continue; }
+    items.forEach((t, i) => {
+      if (i === at) return;
+      const p = cleanA(byN.get(i));
+      if (p) passes.get((t as T).id)!.A = p; else if (attempt === 1) failed.add((t as T).id);
+    });
+    break;
+  }
+  const needB = rows.filter((r) => byId.has(r.title_id) && passes.get(r.title_id)!.A && !passes.get(r.title_id)!.B)
+    .map((r) => ({ t: byId.get(r.title_id) as T, words: (passes.get(r.title_id)!.A as PassA).words.map((w) => w.word) }));
+  if (needB.length && !paced) {
+    try {
+      const { out } = await call("B", checkPrompt(needB), kind, needB.length);
+      out.forEach((x, i) => { const it = needB[nOf(x, i)]; const p = cleanB(x); if (it && p) passes.get(it.t.id)!.B = p; });
+    } catch (e) { if (e instanceof Paced) paced = true; else needB.forEach((x) => failed.add(x.t.id)); }
+  }
   let done = 0;
   const now = Date.now();
   for (const r of rows) {
-    const id = r.title_id, got = passes.get(id)!, a = got[MODELS[0]] ?? null, b = got[MODELS[1]] ?? null;
+    const id = r.title_id, got = passes.get(id)!, A = got.A ?? null, B = got.B ?? null;
     if (!byId.has(id)) { await admin.from("feel_queue").delete().eq("title_id", id); continue; }
-    if (a && b) {
-      await save(id, combine(a, b));
+    if (A && B) {
+      await save(id, combine(A, B, common));
       await admin.from("feel_queue").update({ state: "done", passes: got, busy_until: null, updated_at: new Date().toISOString() }).eq("title_id", id);
       done++; continue;
     }
     const upd: any = { passes: got, busy_until: null, updated_at: new Date().toISOString() };
-    if (a || b) upd.state = "one";
+    if (A) upd.state = "one";
     if (failed.has(id)) {
       const fails = (r.fails ?? 0) + 1;
       upd.fails = fails;
@@ -229,10 +324,104 @@ async function runBatch(rows: any[], kind: string, withCheck = true): Promise<nu
   return done;
 }
 
+// ---------- the map learns from side-by-side calls ----------
+const PAIR_NEAR = 3, PAIR_RANDOM = 3, PAIRS_PER_CALL = 20, PAIR_CALLS = 6;
+type Pt = { id: string; title: string; year: number | null; media_type: string; place: Spots & { dot: Spot }; map: any; feel: any };
+async function scoredTitles(): Promise<Pt[]> {
+  const out: Pt[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data } = await admin.from("titles").select("id,title,year,media_type,feel").eq("feel_v", FEEL_V).range(from, from + 999);
+    for (const t of data ?? []) if (t.feel?.place?.dot) out.push({ ...t, place: t.feel.place, map: t.feel.map } as Pt);
+    if ((data ?? []).length < 1000) break;
+  }
+  return out;
+}
+async function allPairs() {
+  const out: { a: string; b: string; heavy: string; intense: string }[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data } = await admin.from("feel_pairs").select("a,b,heavy,intense").order("id").range(from, from + 999);
+    out.push(...(data ?? []) as any);
+    if ((data ?? []).length < 1000) break;
+  }
+  return out;
+}
+// one round: titles with fewer than 6 partners get compared with 3 near titles and 3 random ones; each pair asked twice,
+// the second time with A and B swapped and on another model where one is free. Answers are stored as a/b/s for (a, b), a < b.
+async function pairRound(maxCalls = PAIR_CALLS): Promise<number> {
+  const ts = await scoredTitles(); if (ts.length < 4) return 0;
+  const have = await allPairs();
+  const key = (x: string, y: string) => x < y ? `${x}|${y}` : `${y}|${x}`;
+  const done = new Set(have.map((p) => key(p.a, p.b)));
+  const partners = new Map<string, number>(); for (const p of have) { partners.set(p.a, (partners.get(p.a) ?? 0) + 1); partners.set(p.b, (partners.get(p.b) ?? 0) + 1); }
+  const want = new Map<string, [Pt, Pt]>(), cap = (maxCalls / 2) * PAIRS_PER_CALL;
+  const d = (x: Pt, y: Pt) => Math.hypot(x.place.dot[0] - y.place.dot[0], x.place.dot[1] - y.place.dot[1]);
+  for (const t of ts.filter((t) => (partners.get(t.id) ?? 0) < 2 * (PAIR_NEAR + PAIR_RANDOM))) {
+    if (want.size >= cap) break;
+    const others = ts.filter((o) => o.id !== t.id && !done.has(key(t.id, o.id)));
+    const near = [...others].sort((x, y) => d(t, x) - d(t, y)).slice(0, PAIR_NEAR);
+    const rest = others.filter((o) => !near.includes(o)).sort(() => Math.random() - 0.5).slice(0, PAIR_RANDOM);
+    for (const o of [...near, ...rest]) { const k = key(t.id, o.id); if (!want.has(k) && want.size < cap) want.set(k, t.id < o.id ? [t, o] : [o, t]); }
+  }
+  const list = [...want.values()];
+  let saved = 0;
+  for (let i = 0; i < list.length; i += PAIRS_PER_CALL) {
+    const chunk = list.slice(i, i + PAIRS_PER_CALL);
+    for (const flip of [false, true]) {
+      const asked = chunk.map(([x, y]) => flip ? [y, x] : [x, y]) as [Pt, Pt][];
+      let out: any[], model: string;
+      try { ({ model, out } = await call("pairs", pairsPrompt(asked), "pairs", asked.length, "pairs", flip ? PASSES.B : PASSES.A)); }
+      catch (e) { if (e instanceof Paced) return saved; continue; }
+      const norm = (v: unknown) => { const s = String(v ?? "").trim().toLowerCase(); const c = s === "a" ? "a" : s === "b" ? "b" : s.startsWith("same") ? "s" : null; return c && flip && c !== "s" ? (c === "a" ? "b" : "a") : c; };
+      const rows = out.map((x, j) => { const p = chunk[nOf(x, j)]; const h = norm(x?.heavy), n = norm(x?.intense); return p && h && n ? { a: p[0].id, b: p[1].id, heavy: h, intense: n, ask: flip ? 2 : 1, model } : null; }).filter(Boolean);
+      if (rows.length) { const { error } = await admin.from("feel_pairs").insert(rows as any[]); if (!error) saved += rows.length; }
+    }
+  }
+  return saved;
+}
+// Bradley-Terry on each scale with the title's own placement as the prior: a title moves only as far as its side-by-side
+// calls push it. Two asks of the same pair that contradict each other (A once, B once) are dropped for that scale.
+async function refit(): Promise<number> {
+  const ts = await scoredTitles(); if (ts.length < 4) return 0;
+  const idx = new Map(ts.map((t, i) => [t.id, i]));
+  const obs: [number, number, number][][] = [[], []]; // per scale: [i, j, 1 a heavier | 0 b | .5 same]
+  const grouped = new Map<string, { a: number; b: number; ans: string[][] }>();
+  for (const p of await allPairs()) {
+    const i = idx.get(p.a), j = idx.get(p.b); if (i == null || j == null) continue;
+    const k = `${p.a}|${p.b}`, g = grouped.get(k) ?? { a: i, b: j, ans: [[], []] };
+    g.ans[0].push(p.heavy); g.ans[1].push(p.intense); grouped.set(k, g);
+  }
+  for (const g of grouped.values()) for (const ax of [0, 1]) {
+    const ans = g.ans[ax]; if (ans.includes("a") && ans.includes("b")) continue;
+    for (const v of ans) obs[ax].push([g.a, g.b, v === "a" ? 1 : v === "b" ? 0 : 0.5]);
+  }
+  const fit = (ax: number) => {
+    const s0 = ts.map((t) => (t.place.dot[ax] - 5) / 1.2), s = [...s0];
+    for (let it = 0; it < 400; it++) {
+      const g = new Array(s.length).fill(0);
+      for (const [i, j, y] of obs[ax]) { const p = 1 / (1 + Math.exp(-(s[i] - s[j]))); g[i] += y - p; g[j] -= y - p; }
+      for (let i = 0; i < s.length; i++) s[i] += 0.1 * g[i] - 0.05 * (s[i] - s0[i]);
+    }
+    return s;
+  };
+  const H = fit(0), I = fit(1);
+  const c9 = (v: number) => r1(Math.min(9, Math.max(1, v)));
+  const rows: { id: string; map: any }[] = [];
+  ts.forEach((t, k) => {
+    const dot: Spot = [c9(5 + 1.2 * H[k]), c9(5 + 1.2 * I[k])];
+    const dh = dot[0] - t.place.dot[0], di = dot[1] - t.place.dot[1];
+    const mv = (s: Spot): Spot => [c9(s[0] + dh), c9(s[1] + di)];
+    const map = { start: mv(t.place.start), peak: mv(t.place.peak), end: mv(t.place.end), dot };
+    const old = t.map?.dot;
+    if (!old || Math.abs(old[0] - dot[0]) >= 0.05 || Math.abs(old[1] - dot[1]) >= 0.05) rows.push({ id: t.id, map });
+  });
+  for (let i = 0; i < rows.length; i += 200) await admin.rpc("feel_set_maps", { rows: rows.slice(i, i + 200) });
+  return rows.length;
+}
+
 // auto pause: more than 1 call in 10 failing within 15 minutes stops background work for 30 minutes
 async function breaker(cfg: any) {
   if (cfg.paused_until && Date.parse(cfg.paused_until) > Date.now()) return true;
-  const recent = await callsSince(15 * 60_000, ["fast", "night", "aside"]);
+  const recent = await callsSince(15 * 60_000, ["fast", "night", "aside", "pairs"]);
   const bad = recent.filter((c: any) => !c.ok).length;
   if (recent.length >= 10 && bad / recent.length > 0.1) {
     await setSettings({ ...cfg, paused_until: new Date(Date.now() + 30 * 60_000).toISOString() });
@@ -259,47 +448,77 @@ async function tick() {
       if (slow.length) out.night = await runBatch(slow, "night");
     }
   }
+  // the map learns at night: every 10 minutes, side-by-side calls for titles that need them, then a refit of every dot
+  if (h >= 1 && h < 7 && new Date().getUTCMinutes() % 10 === 0) {
+    out.pairs = await pairRound();
+    if (out.pairs) out.moved = await refit();
+  }
   // tidy the call log
   if (Math.random() < 0.02) await admin.from("feel_calls").delete().lt("at", new Date(Date.now() - 3 * 86400_000).toISOString());
   return out;
 }
 
-// a tap on Feel: one call per title even if two people tap it at once
+// a tap on Feel: one call per title even if two people tap it at once. The writer's answer shows at once; the checker
+// runs right after it in the background and the saved feel is updated (the next open shows the checked words).
 async function now(id: string) {
-  const read = async () => (await admin.from("titles").select("feel").eq("id", id).maybeSingle()).data?.feel ?? null;
+  const read = async () => (await admin.from("titles").select("feel,feel_v").eq("id", id).maybeSingle()).data ?? null;
   const have = await read();
-  if (have && !have.partial) return have;
+  if (have?.feel && !have.feel.partial && have.feel_v === FEEL_V) return have.feel;
+  if (have?.feel?.partial && have.feel_v === FEEL_V) return have.feel; // the check is on its way
   await admin.from("feel_queue").upsert({ title_id: id }, { onConflict: "title_id", ignoreDuplicates: true });
-  const { data: mine } = await admin.from("feel_queue").update({ busy_until: new Date(Date.now() + 45_000).toISOString() })
+  const { data: mine } = await admin.from("feel_queue").update({ busy_until: new Date(Date.now() + 60_000).toISOString() })
     .eq("title_id", id).or(`busy_until.is.null,busy_until.lt."${new Date().toISOString()}"`).select("*");
   if (!mine?.length) { // someone else is scoring it: wait for their answer
-    for (let i = 0; i < 20; i++) { await new Promise((r) => setTimeout(r, 900)); const f = await read(); if (f && !f.partial) return f; }
-    return (await read()) ?? null;
+    for (let i = 0; i < 25; i++) { await new Promise((r) => setTimeout(r, 900)); const f = await read(); if (f?.feel && f.feel_v === FEEL_V) return f.feel; }
+    return (await read())?.feel ?? null;
   }
   const row = mine[0];
   const { data: t } = await admin.from("titles").select(TCOLS).eq("id", id).maybeSingle();
   if (!t) return null;
-  const got: Record<string, any> = { ...(row.passes ?? {}) };
-  await Promise.all(MODELS.filter((m) => !got[m]).map(async (m) => {
-    try { const out = await call(m, [t as T], "tap"); const p = clean(out.find((a) => Number(a?.n) === 1) ?? out[0]); if (p) got[m] = p; } catch { /* the other pass may still answer */ }
-  }));
-  const a = got[MODELS[0]] ?? null, b = got[MODELS[1]] ?? null;
-  const feel = combine(a, b);
-  if (!feel) { await admin.from("feel_queue").update({ busy_until: null }).eq("title_id", id); return null; }
-  await save(id, feel);
-  // one pass only: the second fills in that night
-  await admin.from("feel_queue").update(a && b ? { state: "done", passes: got, busy_until: null } : { state: "one", lane: "slow", passes: got, busy_until: null, next_at: nextNight() }).eq("title_id", id);
-  return { v: FEEL_V, ...feel };
+  const got: Record<string, any> = row.state === "done" ? {} : { ...(row.passes ?? {}) };
+  const common = await commonWords();
+  if (!got.A) {
+    try { const { out } = await call("A", writePrompt([t as T], topCommon(common)), "tap", 1); const p = cleanA(out[0]); if (p) got.A = p; } catch { /* nothing to show */ }
+  }
+  if (!got.A) { await admin.from("feel_queue").update({ busy_until: null }).eq("title_id", id); return null; }
+  const first = combine(got.A, got.B ?? null, common)!;
+  await save(id, first);
+  if (got.B) {
+    await admin.from("feel_queue").update({ state: "done", passes: got, busy_until: null }).eq("title_id", id);
+    return { v: FEEL_V, ...first };
+  }
+  await admin.from("feel_queue").update({ state: "one", passes: got }).eq("title_id", id);
+  const check = (async () => {
+    try {
+      const { out } = await call("B", checkPrompt([{ t: t as T, words: (got.A as PassA).words.map((w) => w.word) }]), "tap", 1);
+      const p = cleanB(out[0]); if (p) got.B = p;
+    } catch { /* the fast lane tries again */ }
+    if (got.B) { await save(id, combine(got.A, got.B, common)); await admin.from("feel_queue").update({ state: "done", passes: got, busy_until: null }).eq("title_id", id); }
+    else await admin.from("feel_queue").update({ state: "one", lane: "fast", busy_until: null, next_at: new Date(Date.now() + 60_000).toISOString() }).eq("title_id", id);
+  })().catch((e) => console.error("feel check", e));
+  // @ts-ignore EdgeRuntime is there on Supabase
+  if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(check); else await check;
+  return { v: FEEL_V, ...first };
 }
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const body = await req.json();
-    if (body.action === "tick" || body.action === "admin") {
+    if (["tick", "admin", "rescore", "pairs", "refit"].includes(body.action)) {
       const { data: sec } = await admin.from("server_keys").select("value").eq("name", "cron").maybeSingle();
       if (!sec?.value?.secret || req.headers.get("x-cron") !== sec.value.secret) return json({ error: "forbidden" }, 403);
       if (body.action === "tick") return json(await tick());
+      // rescore: every title with a feel goes back on the fast lane (the old feel shows until the new one is saved)
+      if (body.action === "rescore") {
+        const { data: ts } = await admin.from("titles").select("id").not("feel", "is", null).neq("feel_v", FEEL_V);
+        const ids = (ts ?? []).map((t: any) => t.id);
+        for (let i = 0; i < ids.length; i += 200) await admin.from("feel_queue").upsert(ids.slice(i, i + 200).map((title_id: string) =>
+          ({ title_id, state: "waiting", lane: "fast", prio: 1, passes: {}, fails: 0, next_at: new Date().toISOString(), busy_until: null })), { onConflict: "title_id" });
+        return json({ queued: ids.length });
+      }
+      if (body.action === "pairs") { const pairs = await pairRound(body.calls ?? PAIR_CALLS); return json({ pairs, moved: await refit() }); }
+      if (body.action === "refit") return json({ moved: await refit() });
       // admin: score these titles now as one batch (the 20-title check)
       const ids = (body.ids ?? []).slice(0, BATCH).map(String);
       await admin.from("feel_queue").upsert(ids.map((title_id: string) => ({ title_id })), { onConflict: "title_id", ignoreDuplicates: true });
