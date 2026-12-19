@@ -28,6 +28,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { gfetch, GEMINI_KEYS, firstGood } from "../_shared/gemini.ts";
 import { AXES, AXES_V, CHECKS, FAM_TEXT, FAMILIES, FAMILY_OF, WORDS, type Check } from "./vocab.ts";
 import { applySpace, ASK, fitSpace, MOMENTS, NEW, plainOf, SPACE_V, TRAIL_KEYS, trailOf, type Spots, type Weights } from "./space.ts";
+import { blendMap, blendSpots, CHECK_MODEL, CHECK_V, readAnswer } from "./second.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -601,6 +602,60 @@ async function spaceFit(): Promise<{ n: number; written: number } | null> {
   return { n: got.length, written };
 }
 
+// ---------- the second AI (Dec 19 2026, owner: wrong curves "can't be left to the user"; second.ts) ----------
+// Every title with a feel space gets the same question from Qwen on Groq (free plan, GROQ_API_KEY; never the Gemini
+// quota), 5 titles a call, every 15 minutes at any hour. Its answer counts one part to Gemini's two in all four maps'
+// curves. Gemini's own answers stay as space.gem and place_gem, so a title is never mixed twice. When Groq says to wait
+// (per-minute or daily limit) the lane rests for as long as it asks.
+const GROQ_KEY = (Deno.env.get("GROQ_API_KEY") || "").trim(), CHECK_N = 5;
+let groqRest = 0;
+async function groqAsk(text: string, n: number): Promise<any[]> {
+  const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST", signal: AbortSignal.timeout(60000), headers: { "Content-Type": "application/json", Authorization: `Bearer ${GROQ_KEY}` },
+    body: JSON.stringify({ model: CHECK_MODEL, temperature: 0.2, messages: [{ role: "user", content: text }], response_format: { type: "json_object" } }),
+  });
+  if (r.status === 429) { const s = Number(r.headers.get("retry-after") || 0); groqRest = Date.now() + Math.max(60, s || 900) * 1000; throw new Error(`groq 429, resting ${Math.max(60, s || 900)} s`); }
+  if (!r.ok) throw new Error(`groq ${r.status} ${(await r.text()).slice(0, 200)}`);
+  const d = await r.json();
+  const out = parseJson(d.choices?.[0]?.message?.content ?? "");
+  if (out.length < n) throw new Error(`groq short answer ${out.length}/${n}`);
+  return out;
+}
+async function checkRound(): Promise<number> {
+  if (!GROQ_KEY || Date.now() < groqRest) return 0;
+  const { data } = await admin.from("titles").select(TCOLS).eq("feel_v", FEEL_V).eq("feel->space->>v", String(SPACE_V))
+    .not("feel->space->spots", "is", null).or(`feel->space->chk.is.null,feel->space->chk->>v.neq.${CHECK_V}`).order("id").limit(CHECK_N);
+  const ts = (data ?? []) as any[]; if (!ts.length) return 0;
+  let out: any[];
+  try { out = await groqAsk(spacePrompt(ts as T[]), ts.length); } catch (e) { console.log("feel check", String((e as Error)?.message ?? e)); return 0; }
+  const w = await spaceWeights(), at = new Date().toISOString();
+  const rows: any[] = [];
+  const seen = new Set<string>();
+  out.forEach((x, i) => {
+    const t = ts[nOf(x, i)]; if (!t || seen.has(t.id)) return; seen.add(t.id);
+    const sp = t.feel.space, gem = sp.gem ?? sp.spots;
+    const six = readAnswer(x, TRAIL_KEYS), mp = readAnswer(x, ["mood", "pace"]);
+    if (!six || !mp || !gem?.start) { rows.push({ id: t.id, set: { space: { ...sp, chk: { v: CHECK_V, m: CHECK_MODEL, at, none: true } } } }); return; }
+    const set: any = {};
+    const pl = t.feel.place, gp = t.feel.place_gem ?? pl;
+    let feel = t.feel;
+    if (pl?.dot && gp?.dot) {
+      const m = blendMap(gp, pl, t.feel.map?.dot ? t.feel.map : null, mp);
+      set.place = m.place; set.map = m.map; set.place_gem = gp;
+      feel = { ...feel, place: m.place, map: m.map };
+    }
+    const mixed = blendSpots(gem, six), xb: any = {};
+    for (const mo of MOMENTS) xb[mo] = Object.fromEntries(TRAIL_KEYS.map((k, j) => [k, mixed[mo][j]]));
+    const space = spaceFrom(xb, { ...t, feel }, w);
+    if (!space) return;
+    set.space = { ...space, gem, chk: { v: CHECK_V, m: CHECK_MODEL, at, spots: six, mp } };
+    rows.push({ id: t.id, set });
+  });
+  if (!rows.length) return 0;
+  const { data: n } = await admin.rpc("feel_remap", { rows });
+  return Number(n) || 0;
+}
+
 // auto pause: more than 1 call in 10 failing within 15 minutes stops background work for 30 minutes
 async function breaker(cfg: any) {
   if (cfg.paused_until && Date.parse(cfg.paused_until) > Date.now()) return true;
@@ -616,10 +671,13 @@ async function breaker(cfg: any) {
 
 async function tick() {
   const cfg = await settings();
-  if (await breaker(cfg)) return { paused: true };
+  // the second AI has its own free allowance, so it runs whatever the Gemini cap or pause says
+  const checked = new Date().getUTCMinutes() % 15 === 7 ? await checkRound().catch(() => 0) : 0;
+  if (await breaker(cfg)) return { paused: true, ...(checked ? { checked } : {}) };
   const today = await countSince(24 * 3600_000);
-  if (today >= DAILY_CAP) return { capped: today };
+  if (today >= DAILY_CAP) return { capped: today, ...(checked ? { checked } : {}) };
   const out: Record<string, number> = {};
+  if (checked) out.checked = checked;
   const fast = (await admin.rpc("feel_claim", { p_lane: "fast", p_n: BATCH })).data ?? [];
   if (fast.length) out.fast = await runBatch(fast, "fast");
   // titles still on the first map move to the v2 axes, one call a minute at any hour until none are left
@@ -717,6 +775,7 @@ Deno.serve(async (req) => {
       if (body.action === "remap") return json({ remapped: await remapRound(Math.min(6, body.calls ?? 3)) });
       if (body.action === "space") return json({ scored: await spaceRound(Math.min(6, body.calls ?? 1)) });
       if (body.action === "space_one") return json({ space: await spaceNow(String(body.title_id ?? "")) });
+      if (body.action === "check") { let n = 0; for (let i = 0; i < Math.min(4, body.calls ?? 1); i++) n += await checkRound(); return json({ checked: n, resting: groqRest > Date.now() ? Math.round((groqRest - Date.now()) / 1000) : 0 }); }
       if (body.action === "spacefit") return json(await spaceFit() ?? { error: `fewer than ${SPACE_MIN} titles have all eight` });
       // admin: score these titles now as one batch (the 20-title check)
       const ids = (body.ids ?? []).slice(0, BATCH).map(String);
