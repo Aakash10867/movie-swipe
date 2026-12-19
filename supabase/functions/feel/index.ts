@@ -758,7 +758,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const body = await req.json();
-    if (["tick", "admin", "rescore", "pairs", "refit", "remap", "space", "spacefit", "space_one"].includes(body.action)) {
+    if (["tick", "admin", "rescore", "pairs", "refit", "remap", "space", "spacefit", "space_one", "check"].includes(body.action)) {
       const { data: sec } = await admin.from("server_keys").select("value").eq("name", "cron").maybeSingle();
       if (!sec?.value?.secret || req.headers.get("x-cron") !== sec.value.secret) return json({ error: "forbidden" }, 403);
       if (body.action === "tick") return json(await tick());
