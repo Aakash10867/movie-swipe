@@ -604,17 +604,18 @@ async function spaceFit(): Promise<{ n: number; written: number } | null> {
 
 // ---------- the second AI (Dec 19 2026, owner: wrong curves "can't be left to the user"; second.ts) ----------
 // Every title with a feel space gets the same question from Qwen on Groq (free plan, GROQ_API_KEY; never the Gemini
-// quota), 5 titles a call, every 15 minutes at any hour. Its answer counts one part to Gemini's two in all four maps'
+// quota), 3 titles a call, every 15 minutes at any hour (Groq's free 100 calls a day: about 290 titles a day). Its answer counts one part to Gemini's two in all four maps'
 // curves. Gemini's own answers stay as space.gem and place_gem, so a title is never mixed twice. When Groq says to wait
 // (per-minute or daily limit) the lane rests for as long as it asks.
-const GROQ_KEY = (Deno.env.get("GROQ_API_KEY") || "").trim(), CHECK_N = 5;
+const GROQ_KEY = (Deno.env.get("GROQ_API_KEY") || "").trim(), CHECK_N = 3;
 let groqRest = 0;
 async function groqAsk(text: string, n: number): Promise<any[]> {
   const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST", signal: AbortSignal.timeout(60000), headers: { "Content-Type": "application/json", Authorization: `Bearer ${GROQ_KEY}` },
-    body: JSON.stringify({ model: CHECK_MODEL, temperature: 0.2, max_completion_tokens: 600 * n, messages: [{ role: "user", content: text }], response_format: { type: "json_object" } }),
+    body: JSON.stringify({ model: CHECK_MODEL, temperature: 0.2, max_completion_tokens: 1000, messages: [{ role: "user", content: text }], response_format: { type: "json_object" } }),
   });
-  // Groq counts the longest possible answer against its per-minute token limit, so the answer is capped near its real size
+  // Groq counts the longest possible answer against Qwen's free limit of 1,000 answer tokens a minute, so 3 titles a call
+  // (about 850 tokens) with the answer capped at 1,000
   if (r.status === 429) {
     const s = Number(r.headers.get("retry-after") || 0), why = (await r.text()).slice(0, 200);
     groqRest = Date.now() + Math.max(30, s || 300) * 1000;
