@@ -700,7 +700,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const body = await req.json();
-    if (["tick", "admin", "rescore", "pairs", "refit", "remap", "space", "spacefit"].includes(body.action)) {
+    if (["tick", "admin", "rescore", "pairs", "refit", "remap", "space", "spacefit", "space_one"].includes(body.action)) {
       const { data: sec } = await admin.from("server_keys").select("value").eq("name", "cron").maybeSingle();
       if (!sec?.value?.secret || req.headers.get("x-cron") !== sec.value.secret) return json({ error: "forbidden" }, 403);
       if (body.action === "tick") return json(await tick());
@@ -716,6 +716,7 @@ Deno.serve(async (req) => {
       if (body.action === "refit") return json({ moved: await refit() });
       if (body.action === "remap") return json({ remapped: await remapRound(Math.min(6, body.calls ?? 3)) });
       if (body.action === "space") return json({ scored: await spaceRound(Math.min(6, body.calls ?? 1)) });
+      if (body.action === "space_one") return json({ space: await spaceNow(String(body.title_id ?? "")) });
       if (body.action === "spacefit") return json(await spaceFit() ?? { error: `fewer than ${SPACE_MIN} titles have all eight` });
       // admin: score these titles now as one batch (the 20-title check)
       const ids = (body.ids ?? []).slice(0, BATCH).map(String);
