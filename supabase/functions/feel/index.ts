@@ -515,11 +515,52 @@ async function remapRound(calls = 1): Promise<number> {
 // done (from Dec 21 1 AM IST, so the Dec 20 night is left to the map). New titles follow the same way. The formula that
 // makes the eight directions independent is fitted on the whole catalogue (server_keys 'feel_space') each morning and
 // every title's eight directions (feel.space.z) are written then; a title scored after that gets its z straight away.
+// Until 150 titles here are scored, the formula is the one fitted on the 272 Dec 19 test titles (server_keys 'feel_space',
+// from: test titles). A tap on Feel scores a title with no feel space on the spot (spaceNow).
 const SPACE_N = 5, SPACE_FROM = Date.parse("2026-12-20T19:30:00Z"), SPACE_MIN = 150;
 async function spaceWeights(): Promise<Weights | null> {
   const { data } = await admin.from("server_keys").select("value").eq("name", "feel_space").maybeSingle();
   const w = data?.value as Weights | undefined;
   return w?.T?.length === 6 && w.v === SPACE_V ? w : null;
+}
+// one title's answer: the six trail directions at each moment, the five new overall scales, and (with a formula) its
+// eight independent directions and a trail for each map
+function spaceFrom(x: any, t: any, w: Weights | null) {
+  const spots = {} as Spots;
+  for (const m of MOMENTS) {
+    const vs = TRAIL_KEYS.map((k) => clamp9(x?.[m]?.[k]));
+    if (vs.some((v) => v == null)) return null;
+    spots[m] = vs.map((v) => r1(v as number));
+  }
+  const raw: Record<string, number> = {};
+  NEW.forEach((k, j) => { raw[k] = spots.overall[1 + j]; });
+  const space: any = { v: SPACE_V, raw, spots };
+  const plain = w ? plainOf({ ...t.feel, space }) : null;
+  if (w && plain) { space.z = applySpace(w, plain); space.trail = trailOf(w, space.z, spots); }
+  return space;
+}
+// a tap on Feel for a title with no feel space yet (owner, Dec 19: "when one opens feels they call the Gemini and it loads
+// like it does now"): one call for that title, saved, answered straight away. Two taps at once share the wait.
+const spaceFly = new Map<string, Promise<any>>();
+async function spaceNow(id: string) {
+  const { data: t } = await admin.from("titles").select(TCOLS).eq("id", id).maybeSingle();
+  if (!t?.feel?.map) return null;
+  if (t.feel.space?.v === SPACE_V && t.feel.space.trail) return t.feel.space;
+  if (!spaceFly.has(id)) spaceFly.set(id, (async () => {
+    const w = await spaceWeights(); if (!w) return null;
+    // scored at night before a formula existed: only the formula is missing, no call needed
+    const had = t.feel.space, plain = had?.v === SPACE_V && had.spots ? plainOf(t.feel) : null;
+    if (plain) {
+      const z = applySpace(w, plain), space = { ...had, z, trail: trailOf(w, z, had.spots) };
+      await admin.rpc("feel_remap", { rows: [{ id, set: { space } }] });
+      return space;
+    }
+    const { out } = await call("A", spacePrompt([t as T]), "space", 1);
+    const space = spaceFrom(out.find((x) => nOf(x, 0) === 0) ?? out[0], t, w);
+    if (space?.trail) await admin.rpc("feel_remap", { rows: [{ id, set: { space } }] });
+    return space?.trail ? space : null;
+  })().finally(() => spaceFly.delete(id)));
+  return spaceFly.get(id);
 }
 async function spaceRound(calls = 1): Promise<number> {
   const { data } = await admin.from("titles").select(TCOLS).eq("feel_v", FEEL_V).eq("feel->>axes", String(AXES_V))
@@ -534,18 +575,7 @@ async function spaceRound(calls = 1): Promise<number> {
     const rows: any[] = [];
     out.forEach((x, i) => {
       const t = ch[nOf(x, i)]; if (!t) return;
-      const spots = {} as Spots;
-      for (const m of MOMENTS) {
-        const vs = TRAIL_KEYS.map((k) => clamp9(x?.[m]?.[k]));
-        if (vs.some((v) => v == null)) return;
-        spots[m] = vs.map((v) => r1(v as number));
-      }
-      const raw: Record<string, number> = {};
-      NEW.forEach((k, j) => { raw[k] = spots.overall[1 + j]; });
-      const space: any = { v: SPACE_V, raw, spots };
-      const plain = w ? plainOf({ ...t.feel, space }) : null;
-      if (w && plain) { space.z = applySpace(w, plain); space.trail = trailOf(w, space.z, spots); }
-      rows.push({ id: t.id, set: { space } });
+      const space = spaceFrom(x, t, w); if (space) rows.push({ id: t.id, set: { space } });
     });
     if (rows.length) { const { data: n } = await admin.rpc("feel_remap", { rows }); done += Number(n) || 0; }
   }));
@@ -699,6 +729,10 @@ Deno.serve(async (req) => {
     if (body.action === "now") {
       const feel = await now(String(body.title_id ?? ""));
       return json(feel ? { feel } : { error: "no answer" }, feel ? 200 : 503);
+    }
+    if (body.action === "space_now") {
+      let space = null; try { space = await spaceNow(String(body.title_id ?? "")); } catch (e) { console.error("feel space now", e); }
+      return json(space ? { space } : { error: "no answer" }, space ? 200 : 503);
     }
     if (body.action === "soon") {
       const ids = (body.ids ?? []).slice(0, 12).map(String);
