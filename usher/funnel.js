@@ -36,7 +36,8 @@ const FEEL_WISH = 0.5, FEEL_LEAD = -0.12, MAP_WHEN = 0.3;
 
 export class Funnel {
   /** titles: light rows (id, genres, year, runtime, original_language, votes, media_type); score: id -> number (higher = better). */
-  constructor(titles, { score = new Map(), media = "movie", limits = () => true, story = [], feel = new Map(), night = false } = {}) {
+  constructor(titles, { score = new Map(), media = "movie", limits = () => true, story = [], feel = new Map(), night = false, anchors = [] } = {}) {
+    this.anchors = anchors;   // films this person has seen and liked, shown beside a direction question's answers (never on movie night)
     this.titles = new Map(); this.order = []; this.joined = new Map();
     this.score = score; this.media = media; this.limits = limits;
     this.feel = feel; this.night = night; this.feelTarget = null;   // feel: id -> saved feel (a live Map: feels that arrive later count)
@@ -199,7 +200,7 @@ export class Funnel {
     if (N < 2) return null;
     // feeling questions are built from the saved feels of what's up front now (after the first answer, never first)
     for (const k of Object.keys(this.extra)) if (k.startsWith("feel:") && !asked.has(k)) delete this.extra[k];
-    if (this.signals() >= 1) for (const q of FE.questionsFor(top, this.feel, asked)) this.extra[q.key] = { ...q, level: 2, lead: FEEL_LEAD };
+    if (this.signals() >= 1) for (const q of FE.questionsFor(top, this.feel, asked, { anchors: this.night ? [] : this.anchors })) this.extra[q.key] = { ...q, level: 2, lead: FEEL_LEAD };
     let best = null;
     for (const [key, f] of Object.entries(this.extra)) {
       if (asked.has(key)) continue;

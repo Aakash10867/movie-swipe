@@ -5013,7 +5013,9 @@ function wallRules(fresh) {
 // a wall built from the set: the funnel over it, the first question, the guests' copy
 function wallReady(set, score, story = []) {
   for (const t of set) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
-  U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t), story, feel: FEEL.got, night: U.mode === "night" && !!FE });
+  const anchors = U.mode === "night" ? [] : likedAnchors(U.brief.media);
+  U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t), story, feel: FEEL.got, night: U.mode === "night" && !!FE, anchors });
+  if (FE && anchors.length) feelRead(anchors.map((a) => a.id)).catch(() => {});
   if (FE) { feelWall(set.map((t) => t.id)); applyFeelWish(U.fun); }
   U.final = null; U.wallFrom = set.length; U.wall = "ready"; U.ahead = new Map(); U.logged = new Set();
   U.quiet = true; U.flat = 0; U.pivots = 0; U.qNo = 0;   // questions are on screen from here (Dec 16 2026)
@@ -5023,6 +5025,14 @@ function wallReady(set, score, story = []) {
   paintWall(); renderQ(); nightWall(true); prepareAhead();
   U.firstQ = firstQLine();   // the card is on screen: its line starts now, not after the steps that follow
   if (q?.open && q.waiting) waitForQuestions(q);
+}
+// films this person has seen and liked (newest first), shown beside a feel-space question's answers ("like Deadpool 2");
+// their feels are read in the background, and an answer shows an example only once its film's feel is in
+function likedAnchors(media) {
+  return [...S.swipes.values()].filter((s) => s.status === "watched" && s.liked)
+    .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")))
+    .map((s) => S.titles.get(s.title_id)).filter((t) => t && t.title && (!media || t.media_type === media))
+    .slice(0, 150).map((t) => ({ id: t.id, title: t.title }));
 }
 // ---------- How it feels, inside Usher (Dec 19 2026, Usher × Feel plan; usher/feel.js) ----------
 // The wall's saved feels are read at once; the ones not scored yet are scored while the wall loads (feel function, "soon").
