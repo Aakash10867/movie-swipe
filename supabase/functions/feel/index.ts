@@ -27,7 +27,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { gfetch, GEMINI_KEYS, firstGood } from "../_shared/gemini.ts";
 import { AXES, AXES_V, CHECKS, FAM_TEXT, FAMILIES, FAMILY_OF, WORDS, type Check } from "./vocab.ts";
-import { applySpace, fitSpace, NEW, plainOf, SCALES, SPACE_V, type Weights } from "./space.ts";
+import { applySpace, ASK, fitSpace, MOMENTS, NEW, plainOf, SPACE_V, TRAIL_KEYS, trailOf, type Spots, type Weights } from "./space.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -120,18 +120,26 @@ ${items.map((t, i) => line(i + 1, t)).join("\n")}
 JSON only: {"titles":[{"n":1,${SPOTS}}]}`;
 }
 
-// the five new feel-space scales (Dec 19 2026, space.ts): 1-9, pinned to films, for whole titles already on the map
+// the feel space (Dec 19 2026, space.ts): all eight scales at three moments of the watch and overall, 1-9, pinned to films,
+// for whole titles already on the map. Worded exactly as in the Dec 19 trail test (owner: "Build it").
 function spacePrompt(items: T[]) {
+  const ex = `{${Object.keys(ASK).map((k) => `"${k}":5`).join(",")}}`;
   return `You place films and series in a feel space for a movie-night app. People pick what to watch from this, so be precise and true. Place a title by comparing it with the pin films on each scale, never by guessing a number.
 
-Rate every title on every scale, 1 to 9 (halves allowed). Judge each scale on its own: the scales are separate, so a high score on one says nothing about another. For a series, Season 1 only.
+For every title, rate every scale at three moments of the watch, then for the whole watch. 1 to 9, halves allowed.
+- "start": the opening stretch (about the first fifth).
+- "peak": the title's strongest stretch, the part that hits hardest (usually the climax). Use this same stretch for every scale, and name it in a few words in "peak_is".
+- "end": the final stretch and how it leaves you.
+- "overall": the whole watch.
+Rate how that stretch itself feels on each scale (for mood: how light or heavy that stretch feels; for romance: how much the love story drives that stretch). A scale can stay the same across the moments when the title does not change on it; only move it when that stretch really is different. For a series, Season 1 only: start = first episode, end = how the season leaves you.
+Judge each scale on its own: the scales are separate, so a high score on one says nothing about another.
 Scales:
-${NEW.map((k) => `- ${k}: ${SCALES[k]}`).join("\n")}
+${Object.entries(ASK).map(([k, v]) => `- ${k}: ${v}`).join("\n")}
 
 Titles:
 ${items.map((t, i) => line(i + 1, t)).join("\n")}
 
-JSON only: {"titles":[{"n":1,${NEW.map((k) => `"${k}":5`).join(",")}}]}`;
+JSON only: {"titles":[{"n":1,"known":"well","peak_is":"a few words","start":${ex},"peak":${ex},"end":${ex},"overall":${ex}}]}  ("known": "well" if you know the title itself, "blurb" if only from the description)`;
 }
 
 // ---------- one Gemini call ----------
@@ -502,11 +510,12 @@ async function remapRound(calls = 1): Promise<number> {
 }
 
 // ---------- the feel space (Dec 19 2026, owner: "we'll build it"; space.ts) ----------
-// Titles on the current map get the five new scales, 12 to a call, a few calls an hour at night once the map switch is
+// Titles on the current map get the eight scales at start, peak, end and overall (v2, so every map has a trail), 5 to a
+// call (about 650 calls for the catalogue), a few calls an hour at night once the map switch is
 // done (from Dec 21 1 AM IST, so the Dec 20 night is left to the map). New titles follow the same way. The formula that
 // makes the eight directions independent is fitted on the whole catalogue (server_keys 'feel_space') each morning and
 // every title's eight directions (feel.space.z) are written then; a title scored after that gets its z straight away.
-const SPACE_N = 12, SPACE_FROM = Date.parse("2026-12-20T19:30:00Z"), SPACE_MIN = 150;
+const SPACE_N = 5, SPACE_FROM = Date.parse("2026-12-20T19:30:00Z"), SPACE_MIN = 150;
 async function spaceWeights(): Promise<Weights | null> {
   const { data } = await admin.from("server_keys").select("value").eq("name", "feel_space").maybeSingle();
   const w = data?.value as Weights | undefined;
@@ -514,7 +523,7 @@ async function spaceWeights(): Promise<Weights | null> {
 }
 async function spaceRound(calls = 1): Promise<number> {
   const { data } = await admin.from("titles").select(TCOLS).eq("feel_v", FEEL_V).eq("feel->>axes", String(AXES_V))
-    .is("feel->space", null).order("id").limit(SPACE_N * calls);
+    .or(`feel->space.is.null,feel->space->>v.neq.${SPACE_V}`).order("id").limit(SPACE_N * calls);
   const ts = (data ?? []) as any[]; if (!ts.length) return 0;
   const w = await spaceWeights();
   const chunks: any[][] = []; for (let i = 0; i < ts.length; i += SPACE_N) chunks.push(ts.slice(i, i + SPACE_N));
@@ -525,11 +534,17 @@ async function spaceRound(calls = 1): Promise<number> {
     const rows: any[] = [];
     out.forEach((x, i) => {
       const t = ch[nOf(x, i)]; if (!t) return;
+      const spots = {} as Spots;
+      for (const m of MOMENTS) {
+        const vs = TRAIL_KEYS.map((k) => clamp9(x?.[m]?.[k]));
+        if (vs.some((v) => v == null)) return;
+        spots[m] = vs.map((v) => r1(v as number));
+      }
       const raw: Record<string, number> = {};
-      for (const k of NEW) { const v = clamp9(x?.[k]); if (v == null) return; raw[k] = r1(v); }
-      const space: any = { v: SPACE_V, raw };
+      NEW.forEach((k, j) => { raw[k] = spots.overall[1 + j]; });
+      const space: any = { v: SPACE_V, raw, spots };
       const plain = w ? plainOf({ ...t.feel, space }) : null;
-      if (w && plain) space.z = applySpace(w, plain);
+      if (w && plain) { space.z = applySpace(w, plain); space.trail = trailOf(w, space.z, spots); }
       rows.push({ id: t.id, set: { space } });
     });
     if (rows.length) { const { data: n } = await admin.rpc("feel_remap", { rows }); done += Number(n) || 0; }
@@ -547,7 +562,10 @@ async function spaceFit(): Promise<{ n: number; written: number } | null> {
   if (got.length < SPACE_MIN) return null;
   const w = { ...fitSpace(got.map((g) => g.plain)), at: new Date().toISOString() };
   await admin.from("server_keys").upsert({ name: "feel_space", value: w }, { onConflict: "name" });
-  const rows = got.map((g) => ({ id: g.id, set: { space: { ...g.feel.space, z: applySpace(w, g.plain) } } }));
+  const rows = got.map((g) => {
+    const z = applySpace(w, g.plain), sp = g.feel.space;
+    return { id: g.id, set: { space: { ...sp, z, ...(sp?.spots ? { trail: trailOf(w, z, sp.spots) } : {}) } } };
+  });
   let written = 0;
   for (let i = 0; i < rows.length; i += 200) { const { data: n } = await admin.rpc("feel_remap", { rows: rows.slice(i, i + 200) }); written += Number(n) || 0; }
   return { n: got.length, written };

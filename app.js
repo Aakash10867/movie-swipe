@@ -2175,6 +2175,89 @@ function feelScale(dots) {
   return { x: (v) => rank(xs, v), y: (v) => rank(ys, v) };
 }
 let feelUid = 0;
+// a map's start ring, trail through its strongest stretch and the dot where it leaves you (points in pixels)
+function fmTrail(svg, S0, K, D, W, H) {
+  const clamp = (v, m) => Math.min(m, Math.max(0, v));
+  const C = [clamp(2 * K[0] - (S0[0] + D[0]) / 2, W), clamp(2 * K[1] - (S0[1] + D[1]) / 2, H)];
+  const id = "fg" + ++feelUid;
+  svg.insertAdjacentHTML("beforeend", `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${S0[0]}" y1="${S0[1]}" x2="${D[0]}" y2="${D[1]}"><stop offset="0" stop-color="#fff" stop-opacity=".18"/><stop offset="1" stop-color="#fff" stop-opacity=".95"/></linearGradient></defs>
+    <circle class="fm-start" cx="${S0[0].toFixed(1)}" cy="${S0[1].toFixed(1)}" r="4.5"/>
+    <path class="fm-trail" d="M${S0[0].toFixed(1)} ${S0[1].toFixed(1)} Q${C[0].toFixed(1)} ${C[1].toFixed(1)} ${D[0].toFixed(1)} ${D[1].toFixed(1)}" stroke="url(#${id})"/>
+    <circle class="fm-halo" cx="${D[0].toFixed(1)}" cy="${D[1].toFixed(1)}" r="13"/><circle class="fm-dot" cx="${D[0].toFixed(1)}" cy="${D[1].toFixed(1)}" r="6"/>`);
+}
+function fmAnim(svg, quick) {
+  const path = svg.querySelector(".fm-trail"); if (!path) return;
+  const len = path.getTotalLength?.() || 200;
+  path.animate([{ strokeDasharray: `${len}`, strokeDashoffset: `${len}` }, { strokeDasharray: `${len}`, strokeDashoffset: "0" }], { duration: quick ? 520 : 720, easing: "cubic-bezier(.3,.7,.2,1)" });
+  svg.querySelector(".fm-start")?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
+  for (const el of svg.querySelectorAll(".fm-dot, .fm-halo")) el.animate([{ transform: "scale(0)", opacity: 0 }, { transform: "scale(1.25)", opacity: 1, offset: 0.7 }, { transform: "scale(1)", opacity: 1 }], { duration: 380, delay: quick ? 440 : 620, easing: "ease-out", fill: "backwards" });
+}
+// Three more maps to swipe to (Dec 19 2026, owner: "swipe through charts like instagram images, but i want all exactly
+// like 1st chart, with trail and all"), from the feel space (feel.space.trail, independent directions in catalogue SDs:
+// laughs, edge, heart, mind, romance, world). Each is drawn like the first: every other title faint behind it, a ring
+// where it starts, a trail through the strongest stretch, the dot where it leaves you, one word on each edge.
+const FEEL_MAPS = [
+  { x: 1, y: 0, ax: ["Playful", "Earnest", "Gentle", "Savage"], ft: "#f5c518, #ff7a45", fb: "#2f8f86, #8b1e3f" },
+  { x: 3, y: 2, ax: ["Moving", "Dry", "Easy", "Puzzling"], ft: "#ff7aa8, #b36bf0", fb: "#4b5563, #3b3a9e" },
+  { x: 4, y: 5, ax: ["Fantasy", "Real", "No romance", "Romantic"], ft: "#7a6cf0, #d65cc8", fb: "#2486b8, #e0577f" },
+];
+const FEEL2 = { p: null, at: 0 };
+function feelSpaceDots() {
+  if (!FEEL2.p || Date.now() - FEEL2.at > 600000) {
+    FEEL2.at = Date.now();
+    FEEL2.p = sb.rpc("feel_space_dots").then(({ data }) => (Array.isArray(data) ? data.filter((d) => Array.isArray(d) && d.length === 6) : [])).catch(() => []);
+  }
+  return FEEL2.p;
+}
+// where a direction sits on its map (0-1): by rank once enough titles have it, as on the first map; before that, straight
+// from catalogue SDs (2.8 SDs either way fills the map)
+function feelScaleZ(vals) {
+  if (vals.length < 200) return (v) => Math.min(0.95, Math.max(0.05, 0.5 + 0.16 * v));
+  const a = [...vals].sort((p, q) => p - q);
+  return (v) => {
+    let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < v) lo = m + 1; else hi = m; }
+    let lo2 = lo, hi2 = a.length; while (lo2 < hi2) { const m = (lo2 + hi2) >> 1; if (a[m] <= v) lo2 = m + 1; else hi2 = m; }
+    return 0.07 + 0.86 * ((lo + lo2) / 2) / a.length;
+  };
+}
+function feelMore(fm, tr, W, H) {
+  const car = document.createElement("div"); car.className = "fcar";
+  car.innerHTML = `<div class="fcar-trk"><div class="fcar-sl"></div></div><span class="fcar-n">1/4</span>`;
+  fm.replaceWith(car);
+  const trk = car.firstElementChild; trk.firstElementChild.appendChild(fm);
+  // a phone still on yesterday's style.css has no carousel styles: keep the one map as it was
+  if (getComputedStyle(trk).overflowX !== "auto") { car.replaceWith(fm); return; }
+  const maps = FEEL_MAPS.map((m) => {
+    const sl = document.createElement("div"); sl.className = "fcar-sl";
+    sl.innerHTML = `<div class="fm" style="height:${H}px;--ft:${m.ft};--fb:${m.fb}"><div class="fm-bg"></div><svg class="fm-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true"></svg><span class="fm-ax fm-l">${m.ax[0]}</span><span class="fm-ax fm-h">${m.ax[1]}</span><span class="fm-ax fm-c">${m.ax[2]}</span><span class="fm-ax fm-i">${m.ax[3]}</span></div>`;
+    trk.appendChild(sl);
+    return { m, svg: sl.querySelector("svg"), drawn: false, shown: false };
+  });
+  const dotsEl = document.createElement("div"); dotsEl.className = "fcar-d"; dotsEl.innerHTML = "<i class=\"on\"></i><i></i><i></i><i></i>";
+  car.after(dotsEl);
+  const draw = (all) => {
+    for (const mp of maps) {
+      if (mp.drawn) continue; mp.drawn = true;
+      const { x, y } = mp.m, sx = feelScaleZ(all.map((d) => +d[x])), sy = feelScaleZ(all.map((d) => +d[y]));
+      const P = (v) => [sx(+v[x]) * W, (1 - sy(+v[y])) * H];
+      mp.svg.insertAdjacentHTML("afterbegin", `<g class="fm-dots">${all.map((d) => { const [a, b] = P(d); return `<circle cx="${a.toFixed(1)}" cy="${b.toFixed(1)}" r="1.7"/>`; }).join("")}</g>`);
+      fmTrail(mp.svg, P(tr.start), P(tr.peak), P(tr.dot), W, H);
+      if (mp.shown && !calm()) fmAnim(mp.svg, true);
+    }
+  };
+  Promise.race([feelSpaceDots(), new Promise((r) => setTimeout(() => r(null), 2500))]).then((d) => { if (car.isConnected) draw(d || []); });
+  let cur = 0, nT = 0;
+  const n = car.querySelector(".fcar-n");
+  const fade = () => { clearTimeout(nT); n.style.opacity = "1"; nT = setTimeout(() => { n.style.opacity = "0"; }, 2200); };
+  fade();
+  trk.addEventListener("scroll", () => {
+    const i = Math.round(trk.scrollLeft / Math.max(1, trk.clientWidth)); if (i === cur) return;
+    cur = i; n.textContent = `${i + 1}/4`; fade();
+    [...dotsEl.children].forEach((d, k) => d.classList.toggle("on", k === i));
+    const mp = maps[i - 1];
+    if (mp && !mp.shown) { mp.shown = true; if (mp.drawn && !calm()) fmAnim(mp.svg, true); }
+  }, { passive: true });
+}
 async function feelView(body, t) {
   const tok = body._fk = {};
   body.innerHTML = `<div class="fm"><div class="fm-bg"></div><svg class="fm-svg" aria-hidden="true"></svg><span class="fm-ax fm-l">Bright</span><span class="fm-ax fm-h">Dark</span><span class="fm-ax fm-c">Slow</span><span class="fm-ax fm-i">Fast</span></div><div class="ftiles">${'<div class="ft sk"></div>'.repeat(6)}</div>`;
@@ -2199,14 +2282,8 @@ async function feelView(body, t) {
     return;
   }
   const sc = feelScale(dots), P = (s) => [sc.x(+s[1]) * W, sc.y(+s[0]) * H];
-  const S0 = P(f.map.start), K = P(f.map.peak), D = P(f.map.dot);
-  const clamp = (v, m) => Math.min(m, Math.max(0, v));
-  const C = [clamp(2 * K[0] - (S0[0] + D[0]) / 2, W), clamp(2 * K[1] - (S0[1] + D[1]) / 2, H)];
-  const id = "fg" + ++feelUid;
-  svg.insertAdjacentHTML("beforeend", `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${S0[0]}" y1="${S0[1]}" x2="${D[0]}" y2="${D[1]}"><stop offset="0" stop-color="#fff" stop-opacity=".18"/><stop offset="1" stop-color="#fff" stop-opacity=".95"/></linearGradient></defs>
-    <circle class="fm-start" cx="${S0[0].toFixed(1)}" cy="${S0[1].toFixed(1)}" r="4.5"/>
-    <path class="fm-trail" d="M${S0[0].toFixed(1)} ${S0[1].toFixed(1)} Q${C[0].toFixed(1)} ${C[1].toFixed(1)} ${D[0].toFixed(1)} ${D[1].toFixed(1)}" stroke="url(#${id})"/>
-    <circle class="fm-halo" cx="${D[0].toFixed(1)}" cy="${D[1].toFixed(1)}" r="13"/><circle class="fm-dot" cx="${D[0].toFixed(1)}" cy="${D[1].toFixed(1)}" r="6"/>`);
+  fmTrail(svg, P(f.map.start), P(f.map.peak), P(f.map.dot), W, H);
+  if (f.space?.trail?.dot?.length === 6) feelMore(fm, f.space.trail, W, H);
   const tiles = (f.tiles || []).slice(0, 6);
   // v2 tiles are free words: [word, level, emoji, family, base]; v1 tiles were base words only: [word, level]
   tilesEl.innerHTML = tiles.map(([w, lv, e, fm, base]) => {
@@ -2217,10 +2294,7 @@ async function feelView(body, t) {
   if (!tiles.length) tilesEl.remove();
   if (calm()) return;
   // the trail draws in from the start ring, the dot lands, then the feelings pop in one after another
-  const path = svg.querySelector(".fm-trail"), len = path.getTotalLength?.() || 200;
-  path.animate([{ strokeDasharray: `${len}`, strokeDashoffset: `${len}` }, { strokeDasharray: `${len}`, strokeDashoffset: "0" }], { duration: known ? 520 : 720, easing: "cubic-bezier(.3,.7,.2,1)" });
-  svg.querySelector(".fm-start").animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
-  for (const el of svg.querySelectorAll(".fm-dot, .fm-halo")) el.animate([{ transform: "scale(0)", opacity: 0 }, { transform: "scale(1.25)", opacity: 1, offset: 0.7 }, { transform: "scale(1)", opacity: 1 }], { duration: 380, delay: known ? 440 : 620, easing: "ease-out", fill: "backwards" });
+  fmAnim(svg, known);
   if (tiles.length) anim([...tilesEl.children], { opacity: [0, 1], scale: [0.86, 1], y: [8, 0] }, { ...SPRING_OPEN, step: 0.06, startDelay: known ? 0.25 : 0.45 });
 }
 

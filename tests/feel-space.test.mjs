@@ -34,4 +34,14 @@ const { values } = SP.eigSym([[2, 1], [1, 2]]); assert.deepEqual(values.map((v) 
 assert.deepEqual(SP.plainOf({ map: { dot: [3, 7] }, funny: 8, space: { raw: { edge: 8, heart: 3, mind: 3, romance: 6, world: 6 } } }), [3, 7, 8, 8, 3, 3, 6, 6]);
 assert.equal(SP.plainOf({ map: { dot: [3, 7] }, funny: 8 }), null, "no new scales yet: nothing");
 assert.equal(SP.NEW.length, 5);
+// trails (v2): a direction that doesn't change through the watch stays put; one that does moves by its own change only
+{
+  const z = SP.applySpace(w, testRows[0]);
+  const spots = { start: [3, 5, 4, 4, 2, 6], peak: [3, 8, 7, 4, 2, 6], end: [3, 5, 6, 4, 2, 6], overall: [3, 6, 5, 4, 2, 6] };
+  const tr = SP.trailOf(w, z, spots);
+  for (const j of [0, 3, 4, 5]) assert.equal(tr.start[j], tr.peak[j], SP.DIRS[2 + j] + " stays put");
+  assert.ok(tr.peak[1] > tr.start[1] && tr.peak[2] > tr.start[2], "edge and heart rise at the peak");
+  assert.ok(Math.abs(tr.dot[1] - (0.4 * tr.peak[1] + 0.4 * tr.end[1] + 0.2 * z[3])) < 0.02, "dot = 40% peak, 40% end, 20% overall");
+  assert.equal(SP.TRAIL_KEYS.length, 6); assert.deepEqual(Object.keys(SP.ASK), ["mood", "pace", "funny", "edge", "heart", "mind", "romance", "world"]);
+}
 console.log("feel space ok: plain max |r|", plainMax.toFixed(2), "-> new titles", maxPair(zTest).toFixed(2));

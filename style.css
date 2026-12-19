@@ -1209,8 +1209,8 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 
 /* How it feels: across = slow → fast, down = bright → dark; each corner keeps its own colour */
 .fm { position: relative; border-radius: 14px; overflow: hidden; background: #101014; }
-.fm-bg { position: absolute; inset: 0; opacity: .5; background: linear-gradient(to right, #3b3a9e, #a3203f); }
-.fm-bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to right, #2bb39a, #e2a23a);
+.fm-bg { position: absolute; inset: 0; opacity: .5; background: linear-gradient(to right, var(--fb, #3b3a9e, #a3203f)); }
+.fm-bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to right, var(--ft, #2bb39a, #e2a23a));
   -webkit-mask-image: linear-gradient(#000 12%, transparent 88%); mask-image: linear-gradient(#000 12%, transparent 88%); }
 .fm-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .fm-dots circle { fill: rgba(255,255,255,.24); }
@@ -1225,6 +1225,16 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .fm-c { left: 8px; top: 50%; transform: translateY(-50%); } .fm-i { right: 8px; top: 50%; transform: translateY(-50%); }
 .fm-retry { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(255,255,255,.4);
   background: rgba(0,0,0,.45); color: #fff; font-size: 22px; line-height: 1; }
+/* four maps to swipe (Dec 19, owner: "swipe through charts like instagram images ... all exactly like 1st chart"):
+   Feel, Tone, Heart & head, Story; a 1/4 counter on the map and dots under it, as Instagram does */
+.fcar { position: relative; }
+.fcar-trk { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; border-radius: 14px; touch-action: pan-x pan-y; overscroll-behavior-x: contain; }
+.fcar-trk::-webkit-scrollbar { display: none; }
+.fcar-sl { flex: 0 0 100%; scroll-snap-align: center; scroll-snap-stop: always; }
+.fcar-n { position: absolute; top: 8px; right: 8px; z-index: 2; padding: 2px 8px; border-radius: 999px; background: rgba(0,0,0,.55); color: #fff; font-size: 11px; font-weight: 700; pointer-events: none; transition: opacity .3s; }
+.fcar-d { display: flex; justify-content: center; gap: 5px; margin: 9px 0 0; }
+.fcar-d i { width: 6px; height: 6px; border-radius: 3px; background: rgba(255,255,255,.28); transition: width .25s, background .25s; }
+.fcar-d i.on { width: 16px; background: #fff; }
 .ftiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
 .ft { min-width: 0; background: rgba(255,255,255,.07); border-radius: 12px; padding: 10px 6px 9px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .ft .fe { font-size: 20px; line-height: 1.1; }

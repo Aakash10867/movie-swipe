@@ -13,7 +13,7 @@
 // The formula is fitted on the whole scored catalogue and kept in server_keys('feel_space'); z is in catalogue
 // standard deviations (0 = a typical title).
 
-export const SPACE_V = 1;
+export const SPACE_V = 2; // v2 (Dec 19, owner: "Build it"): start / peak / end on six directions, so every map has a trail
 export const DIRS = ["mood", "pace", "laughs", "edge", "heart", "mind", "romance", "world"] as const;
 // the five new scales, worded and pinned as in the Dec 19 test (the pins are films the model knows well)
 export const SCALES: Record<string, string> = {
@@ -24,6 +24,29 @@ export const SCALES: Record<string, string> = {
   world: "how far its world is from everyday life: 1 it could happen next door, today; 9 magic, fantasy, space or dreamlike strangeness. Pins: 1 Manchester by the Sea, 2 Knives Out, 4 John Wick, 6 Spider-Man: Into the Spider-Verse, 8 Inception, 9 Spirited Away",
 };
 export const NEW = Object.keys(SCALES);
+// v2 asks all eight scales at three moments and overall, worded exactly as in the Dec 19 trail test (25 titles asked
+// twice: each moment back in the same place at 0.79-0.99). Mood and pace are asked for context only: the first map keeps
+// its own trail. The six trail directions come back in TRAIL order; "funny" is the asked key for Laughs.
+export const ASK: Record<string, string> = {
+  mood: "how it leaves you feeling when it ends: 1 light, warm and happy; 9 heavy, sad or bleak. The aftertaste only: not how violent, crude or rough it is along the way (a gory comedy can leave you grinning). Pins: 1 Paddington 2, 2 Spider-Man: Into the Spider-Verse, 3 Superbad, 5 The Social Network, 8 Manchester by the Sea, 9 Grave of the Fireflies",
+  pace: "how fast the story and its scenes move: 1 slow (long, quiet scenes, little happens quickly); 9 fast (one event straight after another, constant motion). Pace only: not mood and not tension. Pins: 1 Lost in Translation, 2 My Neighbor Totoro, 2 Manchester by the Sea, 3 Prisoners, 5 Knives Out, 8 Spider-Man: Into the Spider-Verse, 8 Uncut Gems, 9 Mad Max: Fury Road",
+  funny: "how much it makes you laugh: 1 no laughs at all; 9 laugh-out-loud all the way. Laughs only, not how light or warm it is. Pins: 1 Schindler's List, 1 Mad Max: Fury Road, 2 Coco, 4 Knives Out, 7 Paddington 2, 9 Superbad",
+  ...SCALES,
+};
+export const TRAIL_KEYS = ["funny", ...NEW]; // laughs, edge, heart, mind, romance, world (DIRS 2-7)
+export const MOMENTS = ["start", "peak", "end", "overall"] as const;
+export type Spots = Record<(typeof MOMENTS)[number], number[]>;
+
+/** Each map's trail in the independent directions: the map sits where the title's eight directions put it (z), and moves
+ *  through the watch by each direction's own change on its plain scale (catalogue SDs), so a change in mood or pace never
+ *  drags another map. dot = 40% peak, 40% end, 20% overall, as on the first map. Six numbers each, DIRS 2-7. */
+export function trailOf(w: Weights, z: number[], spots: Spots) {
+  const at = (m: "start" | "peak" | "end") => spots[m].map((v, j) => z[2 + j] + (v - spots.overall[j]) / w.sd[2 + j]);
+  const start = at("start"), peak = at("peak"), end = at("end");
+  const dot = peak.map((p, j) => 0.4 * p + 0.4 * end[j] + 0.2 * z[2 + j]);
+  const r2 = (a: number[]) => a.map((v) => Math.round(v * 100) / 100);
+  return { start: r2(start), peak: r2(peak), end: r2(end), dot: r2(dot) };
+}
 
 export type Weights = { v: number; n: number; mu: number[]; sd: number[]; B: number[][]; T: number[][]; at?: string };
 
