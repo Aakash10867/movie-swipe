@@ -286,7 +286,7 @@ export class Funnel {
     return this.steps.filter((s) => s.kind === "q" && !s.offer && !s.open && s.chosen?.size && !s.chosen.has("*")).map((s) => `${s.question} → ${s.map ? this.spotText(s) : [...s.chosen].join(" or ")}`);
   }
 
-  /** The rings in words: "bright and chill" (one), or each person's on movie night. */
+  /** The rings in words: "bright and slow" (one), or each person's on movie night. */
   spotText(s) { const v = [...s.spots.values()]; return v.length === 1 ? FE.spotWords(v[0]) : s.mode === "mid" ? `halfway: ${FE.spotWords(FE.middle(v))}` : v.map(FE.spotWords).join(" / "); }
   /** Everything asked so far and what came of it, newest first (so the picker never asks the same thing again, in any
    *  words): an answer, "doesn't matter", their own words, or skipped; and the offers they passed on. */

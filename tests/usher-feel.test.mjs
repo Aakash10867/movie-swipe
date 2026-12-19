@@ -20,7 +20,7 @@ assert.ok(FE.fit(feels.get("movie:1"), { spot: [2, 2], want: ["Cozy"] }) < 0, "a
 assert.equal(FE.cleanTarget({ heavy: null, intense: null, want: ["Nope"] }), null, "nothing about feeling: no target");
 assert.deepEqual(FE.cleanTarget({ heavy: 3, want: ["Cozy", "x"] }).spot, [3, null]);
 assert.ok(FE.overlap([[3, 3], [4, 4]]) && !FE.overlap([[2, 2], [8, 8]]));
-assert.equal(FE.spotWords([2, 8]), "bright and wild");
+assert.equal(FE.spotWords([2, 8]), "bright and fast");
 const pq = FE.pairQuestion(ts.map((t) => t.id), feels);
 assert.ok(pq && /tonight\?$/.test(pq.question) && pq.answers.length === 3, "a pair of feelings that splits them: " + pq?.question);
 
@@ -70,7 +70,7 @@ assert.ok(q?.map, "the map question comes when it helps");
 f.answerSpot(q.id, [5, 2]);
 assert.ok(f.alive().every((id) => flat.get(id).map.dot[1] < 5), "outside the ring moves back");
 assert.equal(f.all().length, 40, "and nothing is cut");
-assert.ok(f.answers().some((a) => a.includes("chill")));
+assert.ok(f.answers().some((a) => a.includes("slow")));
 f.back(); assert.equal(f.mapStep().spots.size, 0, "back clears the ring");
 // all on one spot: the map doesn't help, so it isn't asked
 const same = new Map(ts.map((t) => [t.id, { v: 1, map: { dot: [5, 5], start: [5, 5], peak: [5, 5.5], end: [5, 5] }, tiles: [["Epic", 3]] }]));

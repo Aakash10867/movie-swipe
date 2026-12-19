@@ -1207,7 +1207,7 @@ textarea.input { font-size: 16px; } /* under 16 px the iPhone zooms the page whe
 .gb-yt { display: inline-block; margin-top: 10px; font-size: 13px; color: #bbb; }
 .gb-none { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; color: #bbb; font-size: 14px; padding: 8px 0; }
 
-/* How it feels: across = chill → wild, down = bright → dark; each corner keeps its own colour */
+/* How it feels: across = slow → fast, down = bright → dark; each corner keeps its own colour */
 .fm { position: relative; border-radius: 14px; overflow: hidden; background: #101014; }
 .fm-bg { position: absolute; inset: 0; opacity: .5; background: linear-gradient(to right, #3b3a9e, #a3203f); }
 .fm-bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to right, #2bb39a, #e2a23a);

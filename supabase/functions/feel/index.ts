@@ -6,10 +6,11 @@
 //     The test showed B says yes to almost every word, so it is used only to drop hard words and clearly wrong ones.
 //     On screen: words rated 2+ that pass, most distinctive first (words already common in the catalogue go later),
 //     at most 6, never fewer than 3 (base words fill in). Hidden: base levels for Usher's questions and the check films.
-//   - v2 axes (Dec 19, owner "Switch the map"): across is energy (chill to fast), down is dark (bright to dark), separate
+//   - v2 axes (Dec 19, owner "Switch the map"): across is pace (Slow to Fast since v3), down is dark (Bright to Dark), separate
 //     scales that move together at 0.05 in a test where the first pair (heavy, intense) moved together at 0.77. Plus a
-//     hidden funny score (1-9) for Usher. Field names stay heavy / intense in code and data. feel.axes = 2 marks a title
-//     on the new axes; older ones are moved by remapRound (spots and funny only, the words stay).
+//     hidden funny score (1-9) for Usher. Field names stay heavy / intense in code and data. feel.axes = AXES_V marks a title
+//     on the current axes; older ones are moved by remapRound (spots and funny only, the words stay). v3 changed only the
+//     across scale, so a v2 title keeps its Bright-Dark side and gets a new Slow-Fast side.
 //   - The map learns from side-by-side calls ("which is darker? which is faster?"): each scored title is compared
 //     with 3 near titles and 3 random ones, every pair asked twice with A and B swapped (the "more intense" call flipped
 //     1 time in 5 in the test, so calls that contradict each other are dropped). Every night all dots are refitted
@@ -98,7 +99,7 @@ JSON only: {"titles":[{"n":1,"known":"well","words":[{"word":"Bubbly","level":2,
 function pairsPrompt(pairs: [Pick<T, "title" | "year" | "media_type">, Pick<T, "title" | "year" | "media_type">][]) {
   return `For a movie-night app, compare how pairs of films and series FEEL to sit through, for the whole watch.
 darker = which leaves you in a darker mood (sad, grim, bleak) rather than a bright, happy one. Colour only, not speed.
-faster = which has more pace and adrenaline (pulse-pounding rather than slow and chill). Speed only, not colour.
+faster = which moves at a quicker pace: scenes and story events come faster. Pace only: not which is more tense, scarier or darker.
 For each pair answer A, B or same for each. Answer "same" only when they are truly close.
 
 Pairs:
@@ -373,7 +374,7 @@ async function scoredTitles(): Promise<Pt[]> {
   return out;
 }
 async function allPairs() {
-  const out: { a: string; b: string; heavy: string; intense: string }[] = [];
+  const out: { a: string; b: string; heavy: string; intense: string | null }[] = [];
   for (let from = 0; ; from += 1000) {
     const { data } = await admin.from("feel_pairs").select("a,b,heavy,intense").order("id").range(from, from + 999);
     out.push(...(data ?? []) as any);
@@ -387,8 +388,9 @@ async function pairRound(maxCalls = PAIR_CALLS): Promise<number> {
   const ts = await scoredTitles(); if (ts.length < 4) return 0;
   const have = await allPairs();
   const key = (x: string, y: string) => x < y ? `${x}|${y}` : `${y}|${x}`;
-  const done = new Set(have.map((p) => key(p.a, p.b)));
-  const partners = new Map<string, number>(); for (const p of have) { partners.set(p.a, (partners.get(p.a) ?? 0) + 1); partners.set(p.b, (partners.get(p.b) ?? 0) + 1); }
+  const live = have.filter((p) => p.intense != null); // pace answers from before v3 were cleared: those pairs are asked again
+  const done = new Set(live.map((p) => key(p.a, p.b)));
+  const partners = new Map<string, number>(); for (const p of live) { partners.set(p.a, (partners.get(p.a) ?? 0) + 1); partners.set(p.b, (partners.get(p.b) ?? 0) + 1); }
   const want = new Map<string, [Pt, Pt]>(), cap = (maxCalls / 2) * PAIRS_PER_CALL;
   const d = (x: Pt, y: Pt) => Math.hypot(x.place.dot[0] - y.place.dot[0], x.place.dot[1] - y.place.dot[1]);
   for (const t of ts.filter((t) => (partners.get(t.id) ?? 0) < 2 * (PAIR_NEAR + PAIR_RANDOM))) {
@@ -424,7 +426,7 @@ async function refit(): Promise<number> {
   for (const p of await allPairs()) {
     const i = idx.get(p.a), j = idx.get(p.b); if (i == null || j == null) continue;
     const k = `${p.a}|${p.b}`, g = grouped.get(k) ?? { a: i, b: j, ans: [[], []] };
-    g.ans[0].push(p.heavy); g.ans[1].push(p.intense); grouped.set(k, g);
+    g.ans[0].push(p.heavy); if (p.intense != null) g.ans[1].push(p.intense); grouped.set(k, g);
   }
   for (const g of grouped.values()) for (const ax of [0, 1]) {
     const ans = g.ans[ax]; if (ans.includes("a") && ans.includes("b")) continue;
@@ -459,7 +461,7 @@ async function refit(): Promise<number> {
 // side. Its side-by-side answers were on the old questions, so feel_pairs was emptied at the switch.
 const REMAP_N = 16;
 async function remapRound(calls = 1): Promise<number> {
-  const { data } = await admin.from("titles").select(TCOLS).eq("feel_v", FEEL_V).is("feel->axes", null).order("id").limit(REMAP_N * calls);
+  const { data } = await admin.from("titles").select(TCOLS).eq("feel_v", FEEL_V).or(`feel->axes.is.null,feel->>axes.neq.${AXES_V}`).order("id").limit(REMAP_N * calls);
   const ts = (data ?? []) as any[]; if (!ts.length) return 0;
   const chunks: any[][] = []; for (let i = 0; i < ts.length; i += REMAP_N) chunks.push(ts.slice(i, i + REMAP_N));
   let done = 0;
@@ -470,9 +472,14 @@ async function remapRound(calls = 1): Promise<number> {
     out.forEach((x, i) => {
       const t = ch[nOf(x, i)], sp = spotsOf(x); if (!t || !sp) return;
       const r = (s: Spot) => s.map(r1) as Spot;
-      const map = { start: r(sp.start), peak: r(sp.peak), end: r(sp.end), dot: dotOf(r(sp.peak), r(sp.end), r(sp.overall)) };
-      const funny = clamp9(x?.funny);
-      rows.push({ id: t.id, set: { map, place: map, axes: AXES_V, ...(funny != null ? { funny: r1(funny) } : {}) } });
+      const fresh = { start: r(sp.start), peak: r(sp.peak), end: r(sp.end), dot: dotOf(r(sp.peak), r(sp.end), r(sp.overall)) };
+      // a v2 title keeps its Bright-Dark side (and what the side-by-side checks taught it); only Slow-Fast is new
+      const keepDark = Number(t.feel?.axes) === 2 && t.feel?.place?.dot && t.feel?.map?.dot;
+      const mix = (old: any, k: "start" | "peak" | "end" | "dot"): Spot => Array.isArray(old?.[k]) ? [old[k][0], fresh[k][1]] : fresh[k];
+      const place = keepDark ? { start: mix(t.feel.place, "start"), peak: mix(t.feel.place, "peak"), end: mix(t.feel.place, "end"), dot: mix(t.feel.place, "dot") } : fresh;
+      const map = keepDark ? { start: mix(t.feel.map, "start"), peak: mix(t.feel.map, "peak"), end: mix(t.feel.map, "end"), dot: mix(t.feel.map, "dot") } : fresh;
+      const funny = t.feel?.funny ?? clamp9(x?.funny);
+      rows.push({ id: t.id, set: { map, place, axes: AXES_V, ...(funny != null ? { funny: r1(funny) } : {}) } });
     });
     if (rows.length) { const { data: n } = await admin.rpc("feel_remap", { rows }); done += Number(n) || 0; }
   }));

@@ -4,7 +4,8 @@
 //   - Feeling is a soft target, never a firm limit: it moves titles forward or back, it never cuts one.
 //   - Each saved feel (titles.feel) has a remembered spot on the map, dot = [heavy, intense] on 1-9 scales. Since Dec 19
 //     (v2 axes, "Switch the map") heavy means dark (Bright 1, Paddington 2 ... Dark 9, Grave of the Fireflies) and
-//     intense means energy (Chill 1, Lost in Translation ... Wild 9, Mad Max: Fury Road): two separate scales. f.funny
+//     intense means pace only (Slow 1, Lost in Translation ... Fast 9, Mad Max: Fury Road; tension doesn't count, so a
+//     slow-burn thriller is slow): two separate scales. f.funny
 //     (1-9) is a third, hidden one for "Laughs or serious?".
 //     and up to 6 feeling tiles with a strength 1-3. Since Dec 19 the tiles are free words; f.base keeps the strength of
 //     each of the 30 base words behind them, which is what the questions here use.
@@ -201,10 +202,10 @@ export function pickEach(ranked, spots, feels, n = 3) {
   for (const id of ranked) { if (out.length >= n) break; if (!out.includes(id)) out.push(id); }
   return out;
 }
-/** A spot in a few words, in the map's own words: "bright and chill", "dark and wild", "in between". */
+/** A spot in a few words, in the map's own words: "bright and slow", "dark and fast", "in between". */
 export function spotWords(p) {
   if (!p) return "";
-  const h = p[0] < 4 ? "bright" : p[0] > 6 ? "dark" : "", i = p[1] < 4 ? "chill" : p[1] > 6 ? "wild" : "";
+  const h = p[0] < 4 ? "bright" : p[0] > 6 ? "dark" : "", i = p[1] < 4 ? "slow" : p[1] > 6 ? "fast" : "";
   return h && i ? `${h} and ${i}` : h || i || "in between";
 }
 
@@ -227,15 +228,15 @@ const SAY = [
   [/\b(nostalgi[ac]|nostalgia|childhood)\b/, "Nostalgic"],
   [/\b(bleak|hopeless|depressing)\b/, "Bleak", { heavy: 8 }],
   [/\b(dark|grim)\b/, "Dark", { heavy: 7 }],
-  [/\b(tense|nail[- ]?biting|edge of (my|our|the) seat)\b/, "Tense", { intense: 7 }],
-  [/\b(suspense(ful)?|keeps? (me|us) guessing)\b/, "Suspenseful", { intense: 6 }],
-  [/\b(scary|horror|terrifying|spooky|creepy|frightening)\b/, "Scary", { intense: 7 }],
+  [/\b(tense|nail[- ]?biting|edge of (my|our|the) seat)\b/, "Tense", {}],
+  [/\b(suspense(ful)?|keeps? (me|us) guessing)\b/, "Suspenseful", {}],
+  [/\b(scary|horror|terrifying|spooky|creepy|frightening)\b/, "Scary", {}],
   [/\b(eerie|unsettling|haunting|uncanny)\b/, "Eerie"],
   [/\b(disturbing|messed up|twisted)\b/, "Disturbing", { heavy: 7 }],
   [/\b(thrill(ing|er)?|adrenaline|action[- ]?packed|exciting)\b/, "Thrilling", { intense: 7 }],
-  [/\b(epic|grand|sweeping)\b/, "Epic", { intense: 6 }],
+  [/\b(epic|grand|sweeping)\b/, "Epic", {}],
   [/\b(wild|crazy|chaotic|bonkers|unhinged)\b/, "Wild", { intense: 7 }],
-  [/\b(gritty|raw|brutal)\b/, "Gritty", { intense: 6 }],
+  [/\b(gritty|raw|brutal)\b/, "Gritty", {}],
   [/\b(dreamy|whimsical|magical)\b/, "Dreamy", { intense: 3 }],
   [/\b(myster(y|ious)|whodunn?it|puzzle)\b/, "Mysterious"],
   [/\b(thought[- ]?provoking|makes? (me|you|us) think|deep|philosophical|mind[- ]?bending)\b/, "Thought-provoking"],
@@ -245,8 +246,8 @@ const SAY = [
 const AX = [
   [/\b(light|easy|breezy|not (too )?(heavy|serious|dark|sad))\b/, { heavy: 2 }],
   [/\b(heavy|serious|intense drama|hard[- ]hitting)\b/, { heavy: 7 }],
-  [/\b(calm|slow|quiet|relax(ing|ed)?|mellow|slow[- ]?burn|not (too )?(intense|scary|violent))\b/, { intense: 2 }],
-  [/\b(intense|gripping|fast[- ]?paced|high[- ]?octane|non[- ]?stop)\b/, { intense: 8 }],
+  [/\b(calm|slow|quiet|relax(ing|ed)?|mellow|slow[- ]?burn|unhurried|gentle pace)\b/, { intense: 2 }],
+  [/\b(fast|fast[- ]?paced|quick|high[- ]?octane|non[- ]?stop|action[- ]?packed)\b/, { intense: 8 }],
 ];
 const NOT = /\b(no|not|nothing|don'?t|without|avoid|skip|never|too)\s+(\w+\s+){0,2}$/;
 /** {heavy, intense, want, avoid, like, shift} from their own words, or null when they said nothing about feeling. */
@@ -263,8 +264,8 @@ export function readWish(text) {
   for (const [re, h] of AX) { const m = s.match(re); if (m && !(NOT.test(s.slice(Math.max(0, m.index - 20), m.index)) && !/^not/.test(m[0]))) lean(h); }
   const like = s.match(/\blike ([a-z0-9][^,.!?]*?)(?:,|\s+but\b|\s+only\b|\s+just\b|[.!?]|\s*$)/);
   if (like && like[1].trim().split(/\s+/).length <= 7 && !/^(a|an|the way|that|this|it|something|to|when|what)\b/.test(like[1].trim())) out.like = like[1].trim();
-  const sh = s.match(/\b(?:but|only|just|bit|little|more|less)\b[^.]*?\b(lighter|less (?:dark|heavy|sad)|happier|heavier|darker|sadder|calmer|less intense|slower|gentler|wilder|more intense|crazier|faster|scarier)\b/);
-  if (sh) out.shift = /lighter|less (dark|heavy|sad)|happier/.test(sh[1]) ? "lighter" : /heavier|darker|sadder/.test(sh[1]) ? "heavier" : /calmer|less intense|slower|gentler/.test(sh[1]) ? "calmer" : "wilder";
+  const sh = s.match(/\b(?:but|only|just|bit|little|more|less)\b[^.]*?\b(lighter|less (?:dark|heavy|sad)|happier|heavier|darker|sadder|calmer|slower|gentler|wilder|crazier|faster|quicker)\b/);
+  if (sh) out.shift = /lighter|less (dark|heavy|sad)|happier/.test(sh[1]) ? "lighter" : /heavier|darker|sadder/.test(sh[1]) ? "heavier" : /calmer|slower|gentler/.test(sh[1]) ? "calmer" : "wilder";
   out.want = out.want.slice(0, 4); out.avoid = out.avoid.slice(0, 4);
   return out.heavy != null || out.intense != null || out.want.length || out.avoid.length || (out.like && out.shift) ? out : null;
 }

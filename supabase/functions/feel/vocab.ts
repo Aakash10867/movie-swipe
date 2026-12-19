@@ -22,12 +22,15 @@ export const FAM_TEXT = "joy (fun, warmth, comfort), love (romance, closeness), 
 // and energy (pace only), pinned with films that cross the other scale, moved together at 0.05. Field names stay
 // heavy / intense in code and data: heavy now means dark, intense now means energy. Funny is a third, hidden scale for
 // Usher ("laughs or serious?"); it follows mood (0.77) but catches bright titles that aren't funny and dark ones that are.
+// v3 (Dec 19, owner "Let's do slow and fast... it needs to be independent of bright and dark"): the across scale is pace
+// only (Slow to Fast), no adrenaline or tension, so tense slow-burns sit on the slow side. On 110 titles it moved with
+// dark at -0.04 (the energy wording: 0.25), and dark itself stayed put (0.98 between runs).
 export const AXES = {
   heavy: "dark = its emotional colour, how it leaves you feeling: 1 bright, warm and happy; 9 grim, sad or bleak. Colour only, not speed: a fast, loud title can be bright and a slow, quiet one can be dark. Pins: 1 Paddington 2, 2 Spider-Man: Into the Spider-Verse, 5 The Social Network, 8 Saving Private Ryan, 8 Manchester by the Sea, 9 Grave of the Fireflies",
-  intense: "energy = pace and adrenaline, how hard it pumps your pulse: 1 slow and chill; 9 pulse-pounding. Speed only, not colour: a dark title can be slow and a cheerful one can be fast. Pins: 1 Lost in Translation, 2 Manchester by the Sea, 4 Paddington 2, 5 Knives Out, 8 Spider-Man: Into the Spider-Verse, 9 Mad Max: Fury Road",
+  intense: "pace = how fast the story and its scenes move: 1 slow (long, quiet scenes, time to sit with people, little happens quickly); 9 fast (scenes cut fast, one event straight after another, constant motion). Pace only: not mood and not tension. A dark title can be fast and a bright one slow; a tense slow-burn thriller is still slow, a cheerful chase comedy is still fast. Pins: 1 Lost in Translation, 2 My Neighbor Totoro, 2 Manchester by the Sea, 3 Prisoners, 5 Knives Out, 8 Spider-Man: Into the Spider-Verse, 8 Uncut Gems, 9 Mad Max: Fury Road",
   funny: "funny = how much it makes you laugh: 1 no laughs at all; 9 laugh-out-loud all the way. Pins: 1 Schindler's List, 1 Mad Max: Fury Road, 4 Knives Out, 7 Paddington 2, 8 Deadpool, 9 Superbad",
 };
-export const AXES_V = 2;
+export const AXES_V = 3;
 
 // Hidden check films with a known answer: one rides along in every batch. any = at least one of these at 2+;
 // heavy (dark) / intense (energy) = [min, max] for the end spot (with one step of slack added when checked).
@@ -38,5 +41,5 @@ export const CHECKS: Check[] = [
   { title: "Pride & Prejudice", year: 2005, kind: "film", any: ["Romantic", "Yearning"], intense: [1, 6] },
   { title: "John Wick", year: 2014, kind: "film", any: ["Thrilling", "Gritty"], intense: [6, 9] },
   { title: "Ratatouille", year: 2007, kind: "film", any: ["Heartwarming", "Joyful", "Cozy", "Uplifting"], heavy: [1, 4] },
-  { title: "The Conjuring", year: 2013, kind: "film", any: ["Scary", "Tense", "Eerie"], intense: [6, 9] },
+  { title: "The Conjuring", year: 2013, kind: "film", any: ["Scary", "Tense", "Eerie"] },
 ];
