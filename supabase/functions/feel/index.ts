@@ -62,7 +62,7 @@ const MAP_TEXT = `Two map scales, 1 to 9, pinned to reference films (place a tit
 - ${AXES.intense}
 Give four spots: "start" (how the opening feels), "peak" (the strongest stretch), "end" (how the ending leaves you), "overall". For a series, Season 1 only, from the first episode to how the season leaves you.
 Also give "funny", 1 to 9, for the whole watch: ${AXES.funny}`;
-const SPOTS = `"start":{"dark":3,"energy":4},"peak":{"dark":6,"energy":7},"end":{"dark":5,"energy":5},"overall":{"dark":4,"energy":5},"funny":3`;
+const SPOTS = `"start":{"dark":3,"pace":4},"peak":{"dark":6,"pace":7},"end":{"dark":5,"pace":5},"overall":{"dark":4,"pace":5},"funny":3`;
 function writePrompt(items: (T | Check)[], common: string[]) {
   return `You describe how films and series FEEL to sit through, for a movie-night app. People pick what to watch from this, so be precise and true.
 
@@ -171,7 +171,7 @@ type Word = { word: string; level: number; emoji: string | null; family: string;
 type PassA = { known: "well" | "blurb"; spots: Spots; words: Word[]; funny?: number | null; axes?: number };
 type PassB = { known: "well" | "blurb"; spots: Spots | null; rate: Record<string, [number, boolean]>; funny?: number | null; axes?: number };
 function spotsOf(a: any): Spots | null {
-  const spot = (s: any): Spot | null => { const h = clamp9(s?.dark ?? s?.heavy), i = clamp9(s?.energy ?? s?.intense); return h == null || i == null ? null : [h, i]; };
+  const spot = (s: any): Spot | null => { const h = clamp9(s?.dark ?? s?.heavy), i = clamp9(s?.pace ?? s?.energy ?? s?.intense); return h == null || i == null ? null : [h, i]; };
   const start = spot(a?.start), peak = spot(a?.peak), end = spot(a?.end);
   const overall = spot(a?.overall) ?? (start && peak && end ? [(start[0] + peak[0] + end[0]) / 3, (start[1] + peak[1] + end[1]) / 3] as Spot : null);
   return start && peak && end && overall ? { start, peak, end, overall } : null;
