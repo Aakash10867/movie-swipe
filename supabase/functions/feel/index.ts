@@ -612,9 +612,14 @@ let groqRest = 0;
 async function groqAsk(text: string, n: number): Promise<any[]> {
   const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST", signal: AbortSignal.timeout(60000), headers: { "Content-Type": "application/json", Authorization: `Bearer ${GROQ_KEY}` },
-    body: JSON.stringify({ model: CHECK_MODEL, temperature: 0.2, messages: [{ role: "user", content: text }], response_format: { type: "json_object" } }),
+    body: JSON.stringify({ model: CHECK_MODEL, temperature: 0.2, max_completion_tokens: 600 * n, messages: [{ role: "user", content: text }], response_format: { type: "json_object" } }),
   });
-  if (r.status === 429) { const s = Number(r.headers.get("retry-after") || 0); groqRest = Date.now() + Math.max(60, s || 900) * 1000; throw new Error(`groq 429, resting ${Math.max(60, s || 900)} s`); }
+  // Groq counts the longest possible answer against its per-minute token limit, so the answer is capped near its real size
+  if (r.status === 429) {
+    const s = Number(r.headers.get("retry-after") || 0), why = (await r.text()).slice(0, 200);
+    groqRest = Date.now() + Math.max(30, s || 300) * 1000;
+    throw new Error(`groq 429, resting ${Math.max(30, s || 300)} s: ${why}`);
+  }
   if (!r.ok) throw new Error(`groq ${r.status} ${(await r.text()).slice(0, 200)}`);
   const d = await r.json();
   const out = parseJson(d.choices?.[0]?.message?.content ?? "");
