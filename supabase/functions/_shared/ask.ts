@@ -16,7 +16,10 @@
 import { gfetch, GEMINI_KEYS } from "./gemini.ts";
 
 export type Kind = "overloaded" | "minute_limit" | "day_limit" | "retired" | "auth" | "timeout" | "network" | "blocked" | "empty" | "bad_json" | "bad_request" | "other";
-export type Try = { model: string; kind: Kind | "ok"; ms: number; note?: string };
+export type Try = { model: string; kind: Kind | "ok" | "resting"; ms: number; note?: string };
+// the last calls' tries, newest last (for tests and logs; at most 60 kept)
+export const recent: Try[][] = [];
+const keepTries = (t: Try[]) => { recent.push(t); if (recent.length > 60) recent.shift(); };
 const rest = new Map<string, number>(); // model -> time it can be asked again (this instance)
 const GROQ_KEY = (Deno.env.get("GROQ_API_KEY") || "").trim();
 
@@ -97,11 +100,14 @@ export async function askJson(prompt: string, o: { gemini: string[]; groq?: stri
   const timeout = o.timeout ?? 15000, until = Date.now() + (o.budget ?? 40000), temperature = o.temperature ?? 0.3;
   const chain = [...o.gemini.map((m) => ({ m, g: true })), ...(o.groq ?? GROQ_BACKUP).map((m) => ({ m, g: false }))];
   const tries: Try[] = [];
+  // slow Gemini models must not eat the whole budget: part of it is kept for the backup (a third, at most 10 s)
+  const keep = (o.groq ?? GROQ_BACKUP).length && GROQ_KEY ? Math.min(10000, ((o.budget ?? 40000)) / 3) : 0;
   for (const { m, g } of chain) {
-    if ((rest.get(m) ?? 0) > Date.now()) { tries.push({ model: m, kind: "other", ms: 0, note: "resting" }); continue; }
+    if ((rest.get(m) ?? 0) > Date.now()) { tries.push({ model: m, kind: "resting", ms: 0 }); continue; }
+    if (g && until - Date.now() - keep < 2000) { tries.push({ model: m, kind: "timeout", ms: 0, note: "time kept for the backup" }); continue; }
     for (let attempt = 0; attempt < 2; attempt++) {
-      const left = until - Date.now();
-      if (left < 2000) { tries.push({ model: m, kind: "timeout", ms: 0, note: "out of time" }); throw Object.assign(new Error("no model: " + tries.map((t) => `${t.model} ${t.kind}`).join(" | ")), { tries }); }
+      const left = (g ? until - keep : until) - Date.now();
+      if (left < 2000) { tries.push({ model: m, kind: "timeout", ms: 0, note: "out of time" }); keepTries(tries); throw Object.assign(new Error("no model: " + tries.map((t) => `${t.model} ${t.kind}`).join(" | ")), { tries }); }
       const t0 = Date.now();
       try {
         const sim = Object.entries(o.simulate ?? {}).find(([p]) => m.startsWith(p) || (p === "groq" && !g))?.[1];
@@ -110,6 +116,7 @@ export async function askJson(prompt: string, o: { gemini: string[]; groq?: stri
         const p = strict ? prompt + "\nYour last answer was not valid JSON. Reply with valid JSON only, nothing else." : prompt;
         const out = g ? await gemini(m, p, temperature, AbortSignal.timeout(Math.min(timeout, left))) : await groq(m, p, temperature, AbortSignal.timeout(Math.min(timeout, left)), strict);
         tries.push({ model: m, kind: "ok", ms: Date.now() - t0 });
+        keepTries(tries);
         return { out, model: m, tries };
       } catch (e) {
         const kind: Kind = e instanceof Fail ? e.kind : "other";
@@ -120,6 +127,7 @@ export async function askJson(prompt: string, o: { gemini: string[]; groq?: stri
       }
     }
   }
+  keepTries(tries);
   console.error("askJson no model:", tries.map((t) => `${t.model} ${t.kind}`).join(" | "));
   throw Object.assign(new Error("no model: " + tries.map((t) => `${t.model} ${t.kind}`).join(" | ")), { tries });
 }

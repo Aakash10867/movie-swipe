@@ -7,6 +7,7 @@
 // Secrets: GEMINI_API_KEY (+ optional _2..5), TMDB_TOKEN (all shared with deck), optional USHER_PICK_MODEL to force one.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
+import { askJson, type Kind } from "../_shared/ask.ts";
 export { json };
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
@@ -34,7 +35,6 @@ async function genreNames(media: "movie" | "tv") {
 const ORDER = [/^gemini-3\.1-flash-lite/, /^gemini-3\.5-flash-lite/, /^gemini-2\.5-flash-lite/, /^gemini-3-flash/, /^gemini-3\.6-flash/, /^gemma-4-31b/];
 const STATIC = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3-flash", "gemini-3.6-flash", "gemma-4-31b-it"];
 let modelIds: string[] | null = null, listedAt = 0;
-const cooldown = new Map<string, number>();
 async function models(): Promise<string[]> {
   if (!modelIds || Date.now() - listedAt > 6 * 3600e3) {
     try {
@@ -53,39 +53,18 @@ async function models(): Promise<string[]> {
   const forced = Deno.env.get("USHER_PICK_MODEL");
   return [...new Set([forced, ...modelIds].filter(Boolean) as string[])];
 }
-function parseJson(text: string) {
-  try { return JSON.parse(text); } catch { /* fall through */ }
-  const m = text.match(/[\[{][\s\S]*[\]}]/);
-  if (m) return JSON.parse(m[0]);
-  throw new Error("bad json");
-}
 // timeout: per model; budget: the whole call gives up after this long (Dec 15 2026: a cut once tried every model for 39 s)
+// (Dec 21 2026, owner: "build mechanisms to handle when gemini stops answering too") askJson sorts each failure by kind
+// (overloaded, per-minute or daily limit, retired, timeout, blocked, empty, bad JSON...) and handles each its own way;
+// when every Gemini model fails, Groq's models answer the same prompt. Only when those fail too does Usher say it's busy.
 async function ask(prompt: string, { timeout = 9000, budget = 30000 } = {}): Promise<{ out: any; model: string }> {
-  const errors: string[] = [], until = Date.now() + budget;
-  for (const m of await models()) {
-    if ((cooldown.get(m) ?? 0) > Date.now()) continue;
-    const left = until - Date.now();
-    if (left < 2500) { errors.push("out of time"); break; }
-    const gemma = m.startsWith("gemma");
-    try {
-      const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${GEMINI}`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(Math.min(timeout, left)),
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt + (gemma ? "\nReply with the JSON only." : "") }] }],
-          generationConfig: { temperature: 0.8, ...(gemma ? {} : { responseMimeType: "application/json" }) } }),
-      });
-      if (!r.ok) {
-        const body = (await r.text()).slice(0, 160);
-        cooldown.set(m, Date.now() + (r.status === 404 ? 24 * 3600e3 : r.status === 429 ? (/day|PerDay/i.test(body) ? 3600e3 : 60e3) : 20e3));
-        errors.push(`${m} ${r.status}`); continue;
-      }
-      const d = await r.json();
-      const text = d.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("") ?? "";
-      return { out: parseJson(text), model: m };
-    } catch (e) { errors.push(`${m}: ${(e as Error).message}`); cooldown.set(m, Date.now() + 20e3); }
-  }
-  console.error("usher-pick no model:", errors.join(" | "));
-  throw new Error("no model: " + errors.join(" | "));
+  const r = await askJson(prompt, { gemini: await models(), timeout, budget, temperature: 0.8, simulate: SIMULATE });
+  if (r.tries.length > 1) console.log("usher-pick ask:", r.tries.map((t) => `${t.model} ${t.kind}${t.ms ? " " + t.ms + "ms" : ""}`).join(" | "));
+  return { out: r.out, model: r.model };
 }
+// tests only: the admin lab sets this to pretend a kind of failure (never set by the app)
+let SIMULATE: Record<string, Kind> | undefined;
+export function simulate(s?: Record<string, Kind>) { SIMULATE = s; }
 
 const list = (a: unknown, n: number) => (Array.isArray(a) ? a : []).map((x) => String(x).slice(0, 200)).filter(Boolean).slice(0, n);
 
