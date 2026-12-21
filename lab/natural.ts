@@ -98,7 +98,7 @@ export async function run(b: any) {
     const top = left.slice(0, 12);
     let judged: any = null;
     if (top.length && layers.length) {
-      const j = await askJudge(`Someone asked for: "${[b.words, ...(b.turns ?? [])].join(" … then: ")}". Their layers, each a must:\n${layers.map((l, k) => `L${k}: ${l.says}`).join("\n")}\nFor each film below, judge each layer on its own from what you know of the film: does the film clearly have it? (A layer that says "not X" is met when the film does not have X.)\n${top.map((t, i) => `${i}. ${t.title} (${t.year})`).join("\n")}\nReturn JSON: {${layers.map((_, k) => `"L${k}": [numbers of films that clearly have it]`).join(", ")}}`, JUDGE, ["openai/gpt-oss-120b"]);
+      const j = await askJudge(`Someone asked for: "${[b.words, ...(b.turns ?? [])].join(" … then: ")}". Their layers, each a must:\n${layers.map((l, k) => `L${k}: ${l.says}`).join("\n")}\nFor each film below, judge each layer on its own from what you know of the film: does the film clearly have it? (A layer that says "not X" is met when the film does not have X.)\n${top.map((t, i) => `${i}. ${t.title} (${t.year})`).join("\n")}\nReturn JSON: {${layers.map((_, k) => `"L${k}": [numbers of films that clearly have it]`).join(", ")}}`, JUDGE, GROQ_BACKUP);
       const per = layers.map((_, k) => new Set((j.out[`L${k}`] ?? []).map(Number)));
       judged = { model: j.model, allLayers: top.filter((_, i) => per.every((s) => s.has(i))).length, of: top.length, missed: top.map((t, i) => ({ t: t.title, miss: layers.filter((_, k) => !per[k].has(i)).map((l) => l.says) })).filter((x) => x.miss.length) };
     }
