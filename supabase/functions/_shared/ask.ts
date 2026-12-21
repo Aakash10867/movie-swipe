@@ -1,7 +1,7 @@
 // askJson (Dec 21 2026, owner: "build mechanisms to handle when gemini stops answering too. Reasons of not answering are various")
 // One call that asks for a JSON answer and keeps going when a model doesn't answer. Every failure is sorted by kind, and
 // each kind gets its own handling:
-//   overloaded (503/500/502/504, Google's "high demand")  model rests 30 s here, next model now
+//   overloaded (503/500/502/504, Google's "high demand")  model rests 30 s here, next model now, asked once more after 1.5 s
 //   minute_limit (429 per minute, or our own pacer full)  model rests until the next minute, next model now
 //   day_limit (429 per day)                               model rests until Google's day ends (Pacific midnight)
 //   retired (404)                                         model rests a day
@@ -74,8 +74,18 @@ export async function askJson(prompt: string, o: { gemini: string[]; timeout?: n
   Promise<{ out: any; model: string; tries: Try[] }> {
   const timeout = o.timeout ?? 15000, until = Date.now() + (o.budget ?? 40000), temperature = o.temperature ?? 0.3;
   const tries: Try[] = [];
-  for (const m of o.gemini) {
-    if ((rest.get(m) ?? 0) > Date.now()) { tries.push({ model: m, kind: "resting", ms: 0 }); continue; }
+  // pass 1 skips models resting after a recent failure; pass 2 (after a short wait) asks again the models that were only
+  // overloaded, slow or resting, since Google's overload spikes come and go in seconds and a second try often lands.
+  // Limits for the day, retired models and bad keys are never retried.
+  const again = new Set<Kind | "resting">(["overloaded", "timeout", "network", "resting", "minute_limit", "empty", "other"]);
+  for (let pass = 0; pass < 2; pass++) {
+  if (pass === 1) {
+    const retry = o.gemini.filter((m) => { const t = tries.filter((x) => x.model === m).pop(); return t && again.has(t.kind as any) && !(t.kind === "minute_limit" && (rest.get(m) ?? 0) > Date.now() + 5000); });
+    if (!retry.length || until - Date.now() < 5000) break;
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  for (const m of pass === 0 ? o.gemini : o.gemini.filter((m) => { const t = tries.filter((x) => x.model === m).pop(); return t && again.has(t.kind as any); })) {
+    if (pass === 0 && (rest.get(m) ?? 0) > Date.now()) { tries.push({ model: m, kind: "resting", ms: 0 }); continue; }
     for (let attempt = 0; attempt < 2; attempt++) {
       const left = until - Date.now();
       if (left < 2000) { tries.push({ model: m, kind: "timeout", ms: 0, note: "out of time" }); keepTries(tries); throw Object.assign(new Error("no model: " + tries.map((t) => `${t.model} ${t.kind}`).join(" | ")), { tries }); }
@@ -97,6 +107,7 @@ export async function askJson(prompt: string, o: { gemini: string[]; timeout?: n
         break;
       }
     }
+  }
   }
   keepTries(tries);
   console.error("askJson no model:", tries.map((t) => `${t.model} ${t.kind}`).join(" | "));
