@@ -4,6 +4,8 @@
 // core, and turns each piece into checks against what the app already knows of every title: the saved feel scores,
 // plain facts (genre, language, year, length) or, when nothing else covers it, the story (left to the core-need check).
 // A title must pass every layer. Tested on the real Gemini API on Dec 21: 17 of 19 kinds of everyday ask read right.
+// (Dec 21 2026, owner: an Ice Age film but not the first one drifted after round 1) a film series, its part number, the
+// latest part, the cast and the director are plain facts too; his words now leave exactly Ice Age parts 2 to 6.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 export type Layer = { says: string; checks: any[] };
