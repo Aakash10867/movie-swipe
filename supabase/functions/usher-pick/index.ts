@@ -90,8 +90,27 @@ const list = (a: unknown, n: number) => (Array.isArray(a) ? a : []).map((x) => S
 
 // ---------- the wall's first fill (Dec 14 2026): what they first say decides which ~100 titles appear ----------
 // Same embedding model and settings as the catalogue (deck/extras/labels), so a wish can be compared with every title's vector.
+// (Dec 21 2026, owner: asked for a fast comedy, got romances) the catalogue's vectors are made by the newest embedding
+// model (extras/labels/deck pick /embedding-2/ first); this used gemini-embedding-001, a different space, so every search
+// by meaning came back close to random (The Hangover's own text scored 0.03 against its stored vector). Same pick as the
+// catalogue now, and never a different model as a fallback: a vector from another model finds nothing real.
+let embedModel: string | null = null;
+async function pickEmbedModel() {
+  if (embedModel) return embedModel;
+  const ids: string[] = [];
+  try {
+    const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI}`);
+    for (const m of (await r.json()).models ?? []) if ((m.supportedGenerationMethods ?? []).includes("embedContent")) ids.push(String(m.name).replace("models/", ""));
+  } catch { /* the fallback below */ }
+  for (const re of [/embedding-2/, /embedding-1|embedding-001/, /embedding/]) {
+    const hit = ids.filter((i) => re.test(i) && !/exp|preview/.test(i))[0] ?? ids.find((i) => re.test(i));
+    if (hit) return (embedModel = hit);
+  }
+  return "gemini-embedding-2";
+}
 async function embedOne(text: string): Promise<number[] | null> {
-  for (const m of ["gemini-embedding-001", "text-embedding-004"]) {
+  const m = await pickEmbedModel();
+  for (let i = 0; i < 2; i++) {
     try {
       const r = await gfetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:embedContent?key=${GEMINI}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(8000),
@@ -100,10 +119,46 @@ async function embedOne(text: string): Promise<number[] | null> {
       if (!r.ok) continue;
       const v = (await r.json()).embedding?.values;
       if (v?.length) { const n = Math.hypot(...v) || 1; return v.map((x: number) => x / n); }
-    } catch { /* next */ }
+    } catch { /* try once more */ }
   }
   return null;
 }
+
+// ---------- the core need (Dec 21 2026, owner: "find out what this person is talking about, and that is the thing which
+// needs to be satisfied"): whatever they say (a genre, a feeling, a story, a reference), the picker works out what every
+// title must mainly give them and what would make a title wrong even when it looks close. Every title that joins the wall
+// is checked against it (the first fill, more found later, titles named from outside the app), so a round can't drift.
+type Need = { need: string; main: string; breaks: string[] };
+function cleanNeed(n: any): Need | null {
+  if (!n || typeof n !== "object" || typeof n.need !== "string" || n.need.length < 8) return null;
+  return { need: n.need.slice(0, 300), main: String(n.main ?? "").slice(0, 120), breaks: list(n.breaks, 4).map((x) => x.slice(0, 120)) };
+}
+const needText = (n: Need) => `The core need: ${n.need}\nThe ${"title"} must mainly be: ${n.main}\nIt is wrong for this need when: ${n.breaks.join("; ") || "(nothing listed)"}`;
+const NEED_ASK = `"need": the core need behind their words: the experience every pick must give them above all, the way a friend who knows films would hear it (not the literal words: what has to be satisfied), one plain sentence.
+"main": what each title must mainly be or do (its main pull), a few words.
+"breaks": 2 to 4 short things that would make a title wrong for this need even when it looks close (for example a different main pull taking over).`;
+/** Which of these rows give the need as their MAIN experience: indexes best fit first, plus a short why for the top few.
+ *  Null when no model answered (the caller says so; nothing unchecked is let through). */
+async function checkNeed(need: Need, rows: any[], kind: string, more = ""): Promise<{ yes: number[]; why: Record<string, string> } | null> {
+  const parts: number[][] = [];
+  for (let k = 0; k < rows.length; k += 40) parts.push(rows.slice(k, k + 40).map((_, i) => k + i));
+  const outs = await Promise.all(parts.map(async (idx) => {
+    const cp = `${needText(need)}
+${more}
+For each of these ${kind}, use what you know of it (not only the summary): does watching it give this need as its MAIN experience? Say yes only if it clearly does. No if it gives it only partly, only in places, or if something on the "wrong" list is its main pull. When you don't know it, judge from the summary.
+${idx.map((i) => `${i}. ${rows[i].line}`).join("\n")}
+Return JSON: {"yes": [numbers of the ones that clearly give it, best fit first], "why": {"<number>": string (max 10 words), for the first 6 in "yes" only}}`;
+    try { const r = await ask(cp, { timeout: 25000, budget: 40000 }); return r.out; } catch { return null; }
+  }));
+  if (outs.some((o) => !o)) return null;
+  const yes: number[] = [], why: Record<string, string> = {};
+  for (const o of outs) {
+    for (const i of (Array.isArray(o.yes) ? o.yes : []).map(Number)) if (rows[i] && !yes.includes(i)) yes.push(i);
+    for (const [k, v] of Object.entries(o.why ?? {})) if (rows[Number(k)]) why[k] = String(v).slice(0, 80);
+  }
+  return { yes, why };
+}
+
 // run jobs a few at a time (TMDB doesn't like a hundred requests at once)
 async function pool<T, R>(items: T[], n: number, f: (x: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length); let i = 0;
@@ -167,8 +222,10 @@ ${notes.map((n) => "- " + n).join("\n") || "- (nothing)"}
 2) "only_agreed": true only if they asked to choose from ${b.group ? "their matches (titles they all already said yes to)" : "their own list (titles they already want to watch)"}, like "${b.group ? "pick from our matches" : "something from my list"}".
 3) "kind": "story" when the wish is about what happens or what it's about (characters, situations, a theme, a lesson, what it leaves you with); "mood" for a feel or genre; "like" for "like <title>"; "other" otherwise.
 4) "look_for": 40 to 80 words describing the ${kind} that fit, in the words a film summary would use: situations, character arcs, themes, tone, the kind of ending. Keep every detail they gave. No titles.
-Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look_for": string}`;
-      let specific = !!wish, onlyAg = false, wkind = "other", lookFor = wish, degraded = false;
+5) the core need, read from all of it (the CORE ASK sets it; later lines only sharpen it):
+${NEED_ASK}
+Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look_for": string, "need": string, "main": string, "breaks": [string]}`;
+      let specific = !!wish, onlyAg = false, wkind = "other", lookFor = wish, need: Need | null = cleanNeed(b.need);
       // b.more (Dec 15 2026, owner: "movies can be added after finding out more info"): the wish was read already; search
       // with it plus what they've said since, leave out what's on the wall, and judge only the new ones
       const more = b.more === true && typeof b.look_for === "string" && b.look_for.length > 10;
@@ -180,11 +237,13 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
           specific = r.out?.specific !== false; onlyAg = r.out?.only_agreed === true;
           wkind = ["story", "mood", "like", "other"].includes(r.out?.kind) ? r.out.kind : "other";
           if (typeof r.out?.look_for === "string" && r.out.look_for.length > 10) lookFor = r.out.look_for.slice(0, 700);
-        } catch { degraded = true; }
+          need = cleanNeed(r.out) ?? need;
+        } catch { return json({ busy: true, ids: [], why: "the picker couldn't read the wish (no model answered)" }); }
       }
       if (!specific) return json({ specific: false, only_agreed: false, kind: wkind, ids: [], model: "read" });
-      const v = await embedOne(`${kind}: ${lookFor}`) ?? (lookFor !== wish ? await embedOne(`${kind} someone wants to watch: ${wish}`) : null);
-      if (!v) degraded = true;
+      if (!need) return json({ busy: true, ids: [], why: "no core need" });
+      const v = await embedOne(`${kind}: ${lookFor}`);
+      if (!v) return json({ busy: true, ids: [], why: "search by meaning unavailable" });
       const q = v ? JSON.stringify(v) : null;
       const [ag, nr] = await Promise.all([
         q && agreedIds.length ? admin.rpc("rank_ids_by_vector", { q, ids: agreedIds, n: onlyAg ? 80 : 40 })
@@ -200,24 +259,14 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
       const rows = [...agreed, ...near], nA = agreed.length;
       const story = wkind === "story";
       const line = (r: any, i: number) => `${i}. ${r.title} (${r.year ?? "?"}; ${(r.genres ?? []).slice(0, 3).join("/")}; ${r.original_language ?? "?"}): ${String(r.overview ?? "").slice(0, small ? (story ? 160 : 100) : story ? 220 : 140)}${r.keywords?.length ? ` [${r.keywords.slice(0, 5).join(", ")}]` : ""}`;
-      const np = `${who} wants ${kind} to watch. What they said (the CORE ASK first: what they came for, it always holds; then oldest first, and "NOW" lines matter most, always within the CORE ASK):
-${notes.map((n) => "- " + n).join("\n")}
-In film terms they want: ${lookFor}
-${b.limits ? `Hard limits: ${String(b.limits).slice(0, 300)}\n` : ""}
-Which of these titles fit? Read each summary. ${story ? "Their wish is about the STORY: keep a title only if its story clearly fits (what the characters go through and what it leaves the viewer with). Same genre is not enough. When unsure, leave it out." : "Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it."}
-${rows.map(line).join("\n") || "(no titles)"}
-Return JSON: {"fits": [numbers, best fit first], "why": {"<number>": string (max 10 words) for the top 6 only}}`;
       const out = (fits: number[], why: Record<string, string> = {}) => fits.map((i) => ({ id: rows[i].id, agreed: i < nA, why: why[String(i)] ? String(why[String(i)]).slice(0, 80) : undefined }));
-      const meta = { specific: true, only_agreed: onlyAg, kind: wkind, look_for: lookFor };
-      if (!rows.length) return json({ ...meta, ids: [], degraded: true, model: "none" });
-      try {
-        const r = await ask(np, { timeout: 22000, budget: 40000 });
-        const fits = [...new Set((Array.isArray(r.out?.fits) ? r.out.fits : []).map(Number))].filter((i) => rows[i as number]) as number[];
-        return json({ ...meta, ids: out(fits, r.out?.why ?? {}), degraded, model: r.model });
-      } catch {   // no model: the nearest by meaning only (saved ones that are close too), and say it was rough
-        const top = Math.max(near[0]?.sim ?? 0, agreed[0]?.sim ?? 0);
-        return json({ ...meta, ids: out(rows.map((_, i) => i).filter((i) => (rows[i].sim ?? 0) >= top - (story ? 0.05 : 0.08))), degraded: true, model: "embedding" });
-      }
+      const meta = { specific: true, only_agreed: onlyAg, kind: wkind, look_for: lookFor, need };
+      if (!rows.length) return json({ ...meta, ids: [], model: "none" });
+      const checked = await checkNeed(need, rows.map((r, i) => ({ ...r, line: line(r, i).replace(/^\d+\. /, "") })), kind,
+        `What they said, in their words: ${notes.join(" | ").slice(0, 600)}${b.limits ? `\nHard limits: ${String(b.limits).slice(0, 300)}` : ""}`);
+      // (Dec 21 2026) no model to check against the need: nothing unchecked goes on the wall; the app says Gemini is busy
+      if (!checked) return json({ ...meta, ids: [], busy: true });
+      return json({ ...meta, ids: out(checked.yes, checked.why), model: "need" });
     }
 
     // wall, step 2: when the app has too few that fit, fresh titles from outside it, checked on TMDB, with what the questions need
@@ -225,7 +274,7 @@ Return JSON: {"fits": [numbers, best fit first], "why": {"<number>": string (max
       const need = Math.max(1, Math.min(100, Number(b.need) || 40)), ask_n = Math.min(70, need + 10);
       const fp = `Name ${ask_n} ${kind} that fit what ${b.group ? "a small group in India" : "a person in India"} said they want:
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing specific)"}
-${b.look_for ? `In film terms they want: ${String(b.look_for).slice(0, 700)}\n` : ""}${b.limits ? `Hard limits (never break these): ${String(b.limits).slice(0, 300)}\n` : ""}Make them varied: different years, famous ones and lesser-known gems, different lengths. ${b.kind === "story" ? "Their wish is about the STORY: name only titles whose story clearly fits (what the characters go through and what it leaves the viewer with), not just the same genre." : "Match tone and feel, not just genre."} Real titles only, with the original release year.
+${b.look_for ? `In film terms they want: ${String(b.look_for).slice(0, 700)}\n` : ""}${cleanNeed(b.need) ? needText(cleanNeed(b.need)!) + "\nName only titles that give this need as their main experience.\n" : ""}${b.limits ? `Hard limits (never break these): ${String(b.limits).slice(0, 300)}\n` : ""}Make them varied: different years, famous ones and lesser-known gems, different lengths. ${b.kind === "story" ? "Their wish is about the STORY: name only titles whose story clearly fits (what the characters go through and what it leaves the viewer with), not just the same genre." : "Match tone and feel, not just genre."} Real titles only, with the original release year.
 Do NOT name any of these: ${avoid.join("; ") || "(none)"}
 Return JSON: {"picks": [{"title": string, "year": number}]}`;
       let named: any[] = [], model = "";
@@ -238,11 +287,9 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
           return (r.results ?? []).filter((x: any) => x.poster_path).sort((a: any, c: any) => (c.vote_count ?? 0) - (a.vote_count ?? 0))[0] ?? null;
         } catch { return null; }
       });
-      if (!hits.some(Boolean)) {   // nothing from the models: well-loved titles within the languages
-        const d = await tmdb(`/discover/${media}`, { include_adult: "false", sort_by: "vote_count.desc", "vote_average.gte": 6.5, page: 1 + Math.floor(Math.random() * 4),
-          with_original_language: Array.isArray(b.langs) && b.langs.length ? b.langs.join("|") : undefined });
-        hits = (d.results ?? []).filter((x: any) => x.poster_path).slice(0, need);
-      }
+      // (Dec 21 2026, owner: round 2 drifted) no model answered: nothing joins. This used to fill the wall with the most-voted
+      // titles of any genre, which had nothing to do with what they asked for.
+      if (!hits.some(Boolean)) return json({ cands: [], busy: true, model: model || "none" });
       const seen = new Set<number>();
       hits = hits.filter((x) => x && !seen.has(x.id) && (seen.add(x.id), true));
       const cands = (await pool(hits, 10, async (x: any) => {
@@ -253,7 +300,13 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
             rating: d.vote_average ? Math.round(d.vote_average * 10) / 10 : null, votes: d.vote_count ?? 0, original_language: d.original_language,
             genres: (d.genres ?? []).map((g: any) => g.name), runtime: d.runtime ?? d.episode_run_time?.[0] ?? null, fresh: true };
         } catch { return null; }
-      })).filter(Boolean);
+      })).filter(Boolean) as any[];
+      const nd = cleanNeed(b.need);
+      if (nd && cands.length) {   // named by a model, still checked like every other title
+        const checked = await checkNeed(nd, cands.map((c) => ({ line: `${c.title} (${c.year ?? "?"}; ${(c.genres ?? []).slice(0, 3).join("/")}; ${c.original_language ?? "?"}): ${String(c.overview ?? "").slice(0, 160)}` })), kind);
+        if (!checked) return json({ cands: [], busy: true, model });
+        return json({ cands: checked.yes.map((i) => cands[i]), model, checked: cands.length });
+      }
       return json({ cands, model: model || "fallback" });
     }
 
@@ -275,7 +328,7 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
       const qp = `${b.group ? "A small group in India is" : "A person in India is"} choosing ${kind} to watch, and you help them narrow down by asking questions, like a friend who has seen everything.
 What they asked for (their own words; the CORE ASK is what they came for and every question must stay within it):
 ${notes.map((x) => "- " + x).join("\n") || "- (nothing particular)"}
-${lookFor ? `What that means in film terms: ${lookFor}\n` : ""}${tasteLines.length ? `Their taste (from their swipes):\n${tasteLines.map((x) => "- " + x).join("\n")}\n` : ""}${answered.length ? `Already asked and answered (don't ask these again, build on them):\n${answered.map((x) => "- " + x).join("\n")}\n` : ""}
+${lookFor ? `What that means in film terms: ${lookFor}\n` : ""}${cleanNeed(b.need) ? needText(cleanNeed(b.need)!) + "\nEvery title on screen already gives this need; ask about what differs within it.\n" : ""}${tasteLines.length ? `Their taste (from their swipes):\n${tasteLines.map((x) => "- " + x).join("\n")}\n` : ""}${answered.length ? `Already asked and answered (don't ask these again, build on them):\n${answered.map((x) => "- " + x).join("\n")}\n` : ""}
 The titles ${next ? "still left" : "on their screen"}:
 ${ts.map((t: any, i: number) => `${i}. ${t.line}`).join("\n")}
 
@@ -355,8 +408,8 @@ ${rows.join("\n")}
 What they've said (the CORE ASK first: what they came for, it always holds; then oldest first, and "NOW" lines matter most, always within the CORE ASK):
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing yet)"}
 
-Which of the titles above fit what they said, especially the NOW lines? A title that doesn't fit the CORE ASK (what they came for) doesn't fit, whatever the NOW lines say. ${b.kind === "story" ? "Their wish is about the STORY: keep a title only if its story clearly fits, not just its genre; when unsure, leave it out." : "Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it."}
-${b.soft ? `Also list in "against" only the titles that clearly go AGAINST what they said (not ones you're unsure about): they move back, nothing is removed.\n` : ""}${b.read_limits ? limitsAsk(media, b.limits_now) : ""}Return JSON: {"fits": [numbers, best fit first], ${b.soft ? `"against": [numbers], ` : ""}${b.read_limits ? `"limits": {only the keys their words set or lift}, ` : ""}"why": {"<number>": string (max 10 words) for the top 4 only}}`;
+${cleanNeed(b.need) ? needText(cleanNeed(b.need)!) + "\n" : ""}Which of the titles above fit what they said, especially the NOW lines? A title that doesn't fit the CORE ASK (what they came for)${cleanNeed(b.need) ? " or doesn't give the core need as its main experience" : ""} doesn't fit, whatever the NOW lines say. ${b.kind === "story" ? "Their wish is about the STORY: keep a title only if its story clearly fits, not just its genre; when unsure, leave it out." : "Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it."}
+${b.soft ? `Also list in "against" only the titles that clearly go AGAINST what they said${cleanNeed(b.need) ? " or the core need" : ""} (not ones you're unsure about): they move back, nothing is removed.\n` : ""}${b.read_limits ? limitsAsk(media, b.limits_now) : ""}Return JSON: {"fits": [numbers, best fit first], ${b.soft ? `"against": [numbers], ` : ""}${b.read_limits ? `"limits": {only the keys their words set or lift}, ` : ""}"why": {"<number>": string (max 10 words) for the top 4 only}}`;
       try {
         const r = await ask(rp, { timeout: 18000, budget: 30000 });
         const valid = new Set(b.rank.map((x: any) => Number(x.i)));

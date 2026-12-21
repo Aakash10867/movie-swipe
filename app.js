@@ -5295,7 +5295,7 @@ async function startWall({ fresh = false, first = [], gen = U.fillGen } = {}) {
 // written for the stories on this wall. A wish that grows while the wall fills starts the fill again with all of it.
 async function fillWall({ fresh = false } = {}) {
   const gen = ++U.fillGen, stale = () => gen !== U.fillGen;
-  U.wall = "filling"; U.fun = null; U.final = null; U.why = new Map(); U.refill = false; U.wish = null; U.feelWish = null;
+  U.wall = "filling"; U.fun = null; U.final = null; U.why = new Map(); U.refill = false; U.wish = null; U.feelWish = null; U.busyMore = false; U.toldBusy = false;
   const grid = $("u-wall"); buildWall(grid, []); renderQ();
   fillSteps(0); narrateStart(gen);
   try {
@@ -5310,7 +5310,13 @@ async function fillWall({ fresh = false } = {}) {
     const base = { media_type: media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night" };
     const near = await fn({ ...base, wall: "near", small: true, agreed: agreedIds.slice(0, 400) }, "usher-pick");
     if (stale()) return { stale: true };
-    U.wish = near?.specific ? { kind: near.kind || "other", look_for: near.look_for || "" } : null;
+    // (Dec 21 2026, owner: "find out what this person is talking about, and that is the thing which needs to be satisfied")
+    // the core need the picker read from their words goes with every later call (more titles, questions, their answers),
+    // and every title that joins is checked against it on the server. No model to check with: say so, show nothing unchecked.
+    if (near?.busy) return { busy: true };
+    U.wish = near?.specific ? { kind: near.kind || "other", look_for: near.look_for || "", need: near.need || null } : null;
+    base.need = U.wish?.need || undefined;
+    logStep("wish", `${(B.askText?.(U.brief) || "").slice(0, 120)} → need: ${U.wish?.need?.need || "-"}`, [], "need");
     U.feelWish = FE?.readWish((U.brief.ask?.length ? B.askText(U.brief) : (U.brief.notes || []).slice(-3).map((x) => x.text).join(". "))) || null;
     const rowsFor = async (ids) => {
       if (!ids.length) return [];
@@ -5347,14 +5353,17 @@ async function fillWall({ fresh = false } = {}) {
       fillSteps(1); narrate(`${nearN} on the wall so far. Now looking beyond the app for more ${kindW} like this, ones they may not know yet.`);
       const have = new Set(set.map((t) => t.id)), seen = seenIds();
       const avoid = [...set, ...[...seen].map((id) => S.titles.get(id)).filter(Boolean)].map(nameYear).slice(0, 150);
-      const r = await fn({ ...base, wall: "fresh", need: F.START - set.length, avoid, kind: U.wish?.kind, look_for: U.wish?.look_for }, "usher-pick");
+      const r = await fn({ ...base, wall: "fresh", need: F.START - set.length, avoid, kind: U.wish?.kind, look_for: U.wish?.look_for }, "usher-pick").catch(() => ({ cands: [], busy: true }));
       if (stale()) return { stale: true };
       more = (r?.cands || []).filter((t) => !have.has(t.id) && !seen.has(t.id) && ok(t)).slice(0, F.START - set.length);
+      if (r?.busy) U.busyMore = true;
       set = [...set, ...more];
       if (more.length) narrate(`${more.length} more found from outside the app; they're joining the wall now.`);
       await growWall(more, gen); if (stale()) return { stale: true };
     }
-    if (set.length < 8) { buildWall(grid, []); const w = await startWall({ fresh, gen }); return w === true ? { degraded: near?.specific ? "taste" : false } : w; }   // too little fits: their taste, and Usher says so
+    // (Dec 21 2026) too little fits: what does fit stays (no padding from their taste, which has nothing to do with the ask);
+    // nothing at all: Usher says so
+    if (!set.length) return near?.specific ? { none: true, busy: !!U.busyMore } : (buildWall(grid, []), await startWall({ fresh, gen }));
     const sc = new Map(set.map((t, i) => [t.id, (i < nearN ? 1 - 0.5 * i / nearN : 0.8 - 0.5 * (i - nearN) / (set.length - nearN)) + 0.4 * score(t) + (U.agreed.has(t.id) ? 0.3 : 0)]));
     let story;
     fillSteps(2); if (!earlyDone) narrate(`All ${set.length} are on the wall. Now reading every one of their stories to work out the best first question to ask.`);
@@ -5368,7 +5377,7 @@ async function fillWall({ fresh = false } = {}) {
     return { from: set.length, inApp: nearN, agreed: first.length, degraded: near?.degraded ? "rough" : false };
   } catch (e) {
     console.warn("fill:", e.message); if (stale()) return { stale: true };
-    buildWall(grid, []); const w = await startWall({ fresh, gen }); return w === true ? { degraded: "taste" } : w;
+    return { busy: true };   // (Dec 21 2026) never a wall that ignores the ask
   }
 }
 // questions written for this wish and this person (owner, Dec 15 2026): ~12, broad to specific, about the titles on the
@@ -5781,15 +5790,20 @@ async function rankBoost(still = null) {
     for (const [n, plot] of [[36, 110]]) {
       try {
         const fun = U.fun;
-        const r = await fn({ media_type: U.brief.media, notes: B.notesForPicker(U.brief), rank: rowsOf(n, plot), kind: U.wish?.kind, soft: true, group: U.mode === "night", people,
+        const r = await fn({ media_type: U.brief.media, notes: B.notesForPicker(U.brief), rank: rowsOf(n, plot), kind: U.wish?.kind, need: U.wish?.need || undefined, soft: true, group: U.mode === "night", people,
           read_limits: true, limits_now: B.limitsText(U.brief) }, "usher-pick");
         if (r?.limits && Object.keys(r.limits).length && U.fun === fun && (!still || still())) applyLimits(r.limits, fun);
         if (!r || r.error || !Array.isArray(r.fits)) throw new Error(r?.error || "no answer");
         const fits = r.fits.map((i) => ids[i]).filter(Boolean), against = (r.against || []).map((i) => ids[i]).filter((id) => id && !fits.includes(id));
         for (const [k, v] of Object.entries(r.why || {})) if (ids[k]) U.why.set(ids[k], v);
         if ((fits.length || against.length) && (!still || still())) U.fun.keep(fits, fits, against);
+        U.toldBusy = false;
         return true;
-      } catch (e) { console.warn("rank:", e.message); }
+      } catch (e) {
+        console.warn("rank:", e.message);
+        // (Dec 21 2026, owner: his typed answers did nothing while Gemini was overloaded, and nobody told him)
+        if (!U.toldBusy) { U.toldBusy = true; logStep("busy", "Gemini didn't answer: their words couldn't be read", [], "app"); uSay("(App: Google's AI is overloaded right now, so what they just said couldn't be used yet. Tell them in one short sentence and ask them to say it again in a moment.)"); }
+      }
     }
     return false;
   } finally { $("u-wall").classList.remove("busy"); }
@@ -5851,7 +5865,7 @@ async function addMore({ need = 0 } = {}) {
   U.moreBusy = true;
   try {
     const { ok, score } = wallRules(false), media = U.brief.media, on = new Set(fun.order), seen = seenIds();
-    const base = { media_type: media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night" };
+    const base = { media_type: media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night", need: U.wish.need || undefined };
     const room = Math.min(need || F.ADD_N || 3, (F.CAP || 40) - fun.all().length); if (room <= 0) return;
     const r = await fn({ ...base, wall: "near", more: true, small: true, look_for: U.wish.look_for, kind: U.wish.kind, exclude: [...on].slice(0, 400),
       agreed: [...U.agreed].filter((id) => !on.has(id) && id.startsWith(media + ":")).slice(0, 300) }, "usher-pick");
@@ -5863,6 +5877,7 @@ async function addMore({ need = 0 } = {}) {
     if (rows.length < 3) {   // few in the app: a few fresh ones from outside it
       const avoid = [...on].map((id) => fun.titles.get(id)).filter(Boolean).map(nameYear).slice(0, 150);
       const f2 = await fn({ ...base, wall: "fresh", need: room + 2, avoid, kind: U.wish.kind, look_for: U.wish.look_for }, "usher-pick");
+      if ((f2?.busy || r?.busy) && !U.toldBusy) { U.toldBusy = true; logStep("busy", "Gemini didn't answer: no films added", [], "app"); uSay("(App: Google's AI is overloaded right now, so no new films could be checked and added; what's on screen still fits. Say that in one short sentence.)"); }
       if (U.fun !== fun) return;
       rows.push(...(f2?.cands || []).filter((t) => !on.has(t.id) && !seen.has(t.id) && ok(t)));
     }
@@ -5893,7 +5908,10 @@ async function afterFill(r) {
   if (r?.degraded) {
     if (U.fun) return goQuiet(`In a few words first: the picker couldn't read their wish properly just now, so the wall of ${U.wallFrom} is ${r.degraded === "taste" ? "from their taste instead" : "only a rough match by meaning"}; they can say it again.`, { tell: true });
   }
+  if (!U.fun && r?.busy) { logStep("busy", "Gemini didn't answer: nothing shown", [], "app"); return uSay("(App: Google's AI that reads their wish and checks every film against it is overloaded right now, so nothing was put on screen: no guesses. Tell them that in one or two short sentences, and that they can say it again in a minute.)"); }
+  if (!U.fun && r?.none) return uSay("(App: no film in the app or outside it gives what they asked for. Say so in a few words and ask them to put it another way.)");
   if (!U.fun) return uSay("(App: the wall couldn't be filled just now. Say so in a few words and offer to just suggest a few: call recommend if they want that.)");
+  if (U.busyMore) goQuiet(`In a few words: Google's AI was overloaded, so only ${U.wallFrom} films that clearly fit are on the wall for now; more can join once it answers.`, { tell: true });
   const ag = U.mode === "night" ? "the room's matches" : "their own Want/Maybe list";
   const how = r?.only ? ` (only ${ag}, as they asked)` : r?.inApp != null ? ` (${r.agreed ? `${r.agreed} from ${ag}, marked, then ` : ""}${r.inApp - (r.agreed || 0)} more from the app, ${U.wallFrom - r.inApp} new ones from outside it)`
     : ` (${U.agreed.size ? `${ag} first, marked, then ` : ""}picked from their taste)`;
@@ -6090,7 +6108,7 @@ function renderQ() {
   box.classList.toggle("hidden", !q);
   $("u-ask").classList.toggle("hidden", !U.fun || !!U.final || off);
   applyMic();
-  if (q && !q.waiting && U.logged && !U.logged.has(q)) { U.logged.add(q); logStep("question", q.question, q.options.map((o) => o.label), q.source || null); }
+  if (q && !q.waiting && U.logged && !U.logged.has(q)) { U.logged.add(q); logStep("question", q.question, q.offer ? (q.top || []).map((id) => tOf(id)?.title || id) : q.options.map((o) => o.label), q.source || null); }
   if (!q && U.finding && U.fun && !U.final && !off) {
     box.classList.remove("hidden"); box.classList.add("thinking");
     if (box.dataset.key !== "finding") { box.dataset.key = "finding"; box.innerHTML = `<div class="q-think" role="status"><span class="q-dots"><i></i><i></i><i></i></span><span class="q-shim">Finding more films that fit…</span></div>`; }
