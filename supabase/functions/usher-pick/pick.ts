@@ -314,7 +314,8 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
           return { id: `${media}:${d.id}`, tmdb_id: d.id, media_type: media, title: d.title ?? d.name, overview: d.overview ?? "",
             year: Number((d.release_date ?? d.first_air_date ?? "").slice(0, 4)) || null, poster_path: d.poster_path,
             rating: d.vote_average ? Math.round(d.vote_average * 10) / 10 : null, votes: d.vote_count ?? 0, original_language: d.original_language,
-            genres: (d.genres ?? []).map((g: any) => g.name), runtime: d.runtime ?? d.episode_run_time?.[0] ?? null, fresh: true };
+            genres: (d.genres ?? []).map((g: any) => g.name), runtime: d.runtime ?? d.episode_run_time?.[0] ?? null, fresh: true,
+            ...(media === "movie" ? { collection_name: d.belongs_to_collection?.name ?? null } : {}) };
         } catch { return null; }
       })).filter(Boolean) as any[];
       const nd = cleanNeed(b.core_need);
