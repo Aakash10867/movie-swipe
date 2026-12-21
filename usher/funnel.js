@@ -36,10 +36,11 @@ const FEEL_WISH = 0.5, FEEL_LEAD = -0.12, MAP_WHEN = 0.3;
 
 export class Funnel {
   /** titles: light rows (id, genres, year, runtime, original_language, votes, media_type); score: id -> number (higher = better). */
-  constructor(titles, { score = new Map(), media = "movie", limits = () => true, story = [], feel = new Map(), night = false, anchors = [] } = {}) {
+  constructor(titles, { score = new Map(), media = "movie", limits = () => true, unsure = () => false, story = [], feel = new Map(), night = false, anchors = [] } = {}) {
     this.anchors = anchors;   // films this person has seen and liked, shown beside a direction question's answers (never on movie night)
     this.titles = new Map(); this.order = []; this.joined = new Map();
     this.score = score; this.media = media; this.limits = limits;
+    this.unsure = unsure;   // (Dec 21 2026) a firm ask its saved feel can't confirm yet (pace, big laughs): behind the ones that fit
     this.feel = feel; this.night = night; this.feelTarget = null;   // feel: id -> saved feel (a live Map: feels that arrive later count)
     this.steps = []; this.qid = 0; this.done = false; this.offeredAt = -1;
     this.extra = {}; this.nx = 0;
@@ -97,7 +98,7 @@ export class Funnel {
   rank() {
     const rejected = new Set(this.steps.filter((s) => s.kind === "reject").map((s) => s.id));
     const ids = this.order.filter((id) => !rejected.has(id) && this.limits(this.titles.get(id)));
-    const sc = new Map(ids.map((id) => [id, this.score.get(id) || 0])), miss = new Map(ids.map((id) => [id, 0]));
+    const sc = new Map(ids.map((id) => [id, this.score.get(id) || 0])), miss = new Map(ids.map((id) => [id, this.unsure(this.titles.get(id)) ? 1 : 0]));
     if (this.feelTarget) for (const id of ids) sc.set(id, sc.get(id) + FEEL_WISH * FE.fit(this.feel.get(id), this.feelTarget));
     for (const s of this.steps) {
       if (s.kind === "q" && s.map && s.spots?.size && !s.chosen?.has("*")) {   // the rings: closer moves up, outside every ring moves back
