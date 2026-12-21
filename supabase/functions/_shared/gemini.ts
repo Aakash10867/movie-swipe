@@ -91,8 +91,8 @@ function why429(text: string): { reason: string; daily: boolean } {
 // next model. A model that answers 503 (overloaded) or 404 (retired) is marked down for every function and key for a while,
 // and calls to it are answered here at once without going to Google.
 // (Dec 21 2026) 15 minutes was too long: one spike of "high demand" took a model away from every function for a quarter
-// hour, and Usher said it was busy all that time. Overload spikes usually pass in seconds, so a model now rests 45 seconds.
-const DOWN_FOR = { 503: 45, 404: 24 * 3600 } as Record<number, number>;
+// hour, and Usher said it was busy all that time. Overload spikes usually pass in seconds, so a model now rests 10 seconds (one 503 used to block a model for everyone even when the next call would land).
+const DOWN_FOR = { 503: 10, 404: 24 * 3600 } as Record<number, number>;
 const down = (model: string) => new Response(JSON.stringify({ error: { code: 503, status: "UNAVAILABLE", message: `paced: ${model} is down right now` } }),
   { status: 503, headers: { "Content-Type": "application/json" } });
 

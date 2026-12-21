@@ -1,7 +1,7 @@
 // askJson (Dec 21 2026, owner: "build mechanisms to handle when gemini stops answering too. Reasons of not answering are various")
 // One call that asks for a JSON answer and keeps going when a model doesn't answer. Every failure is sorted by kind, and
 // each kind gets its own handling:
-//   overloaded (503/500/502/504, Google's "high demand")  model rests 30 s here, next model now, asked once more after 1.5 s
+//   overloaded (503/500/502/504, Google's "high demand")  model rests 10 s here, next model now, asked once more after 2 s
 //   minute_limit (429 per minute, or our own pacer full)  model rests until the next minute, next model now
 //   day_limit (429 per day)                               model rests until Google's day ends (Pacific midnight)
 //   retired (404)                                         model rests a day
@@ -29,7 +29,7 @@ function pacificMidnight(): number {
   return now.getTime() + (next.getTime() - p.getTime());
 }
 const restFor: Partial<Record<Kind, () => number>> = {
-  overloaded: () => Date.now() + 30_000,
+  overloaded: () => Date.now() + 10_000,
   minute_limit: () => (Math.floor(Date.now() / 60_000) + 1) * 60_000 + 1_000,
   day_limit: pacificMidnight,
   retired: () => Date.now() + 24 * 3600_000,
@@ -82,7 +82,7 @@ export async function askJson(prompt: string, o: { gemini: string[]; timeout?: n
   if (pass === 1) {
     const retry = o.gemini.filter((m) => { const t = tries.filter((x) => x.model === m).pop(); return t && again.has(t.kind as any) && !(t.kind === "minute_limit" && (rest.get(m) ?? 0) > Date.now() + 5000); });
     if (!retry.length || until - Date.now() < 5000) break;
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 2000));
   }
   for (const m of pass === 0 ? o.gemini : o.gemini.filter((m) => { const t = tries.filter((x) => x.model === m).pop(); return t && again.has(t.kind as any); })) {
     if (pass === 0 && (rest.get(m) ?? 0) > Date.now()) { tries.push({ model: m, kind: "resting", ms: 0 }); continue; }
