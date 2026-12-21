@@ -5315,7 +5315,7 @@ async function fillWall({ fresh = false } = {}) {
     // and every title that joins is checked against it on the server. No model to check with: say so, show nothing unchecked.
     if (near?.busy) return { busy: true };
     U.wish = near?.specific ? { kind: near.kind || "other", look_for: near.look_for || "", need: near.need || null } : null;
-    base.need = U.wish?.need || undefined;
+    base.core_need = U.wish?.need || undefined;
     logStep("wish", `${(B.askText?.(U.brief) || "").slice(0, 120)} → need: ${U.wish?.need?.need || "-"}`, [], "need");
     U.feelWish = FE?.readWish((U.brief.ask?.length ? B.askText(U.brief) : (U.brief.notes || []).slice(-3).map((x) => x.text).join(". "))) || null;
     const rowsFor = async (ids) => {
@@ -5500,7 +5500,7 @@ async function tagMore(qs, titles, base) {
 function prepareAhead() {
   const fun = U.fun, q = fun?.open();
   if (!q || q.offer || q.open || U.final || !U.ahead) return;
-  const base = { media_type: U.brief.media, notes: B.notesForPicker(U.brief), group: U.mode === "night" };
+  const base = { media_type: U.brief.media, notes: B.notesForPicker(U.brief), group: U.mode === "night", core_need: U.wish?.need || undefined };
   for (const o of q.options) {
     const key = q.id + "|" + o.label; if (U.ahead.has(key)) continue;
     const ids = fun.preview(o.label); if (ids.length < 6) continue;
@@ -5790,7 +5790,7 @@ async function rankBoost(still = null) {
     for (const [n, plot] of [[36, 110]]) {
       try {
         const fun = U.fun;
-        const r = await fn({ media_type: U.brief.media, notes: B.notesForPicker(U.brief), rank: rowsOf(n, plot), kind: U.wish?.kind, need: U.wish?.need || undefined, soft: true, group: U.mode === "night", people,
+        const r = await fn({ media_type: U.brief.media, notes: B.notesForPicker(U.brief), rank: rowsOf(n, plot), kind: U.wish?.kind, core_need: U.wish?.need || undefined, soft: true, group: U.mode === "night", people,
           read_limits: true, limits_now: B.limitsText(U.brief) }, "usher-pick");
         if (r?.limits && Object.keys(r.limits).length && U.fun === fun && (!still || still())) applyLimits(r.limits, fun);
         if (!r || r.error || !Array.isArray(r.fits)) throw new Error(r?.error || "no answer");
@@ -5838,7 +5838,7 @@ function askFresh(none = null) {
   (async () => {
     const ts = await withPlots([...ids, ...fun.rank().back.slice(0, Math.max(0, 12 - ids.length))].map((id) => fun.titles.get(id) || S.titles.get(id)).filter(Boolean));
     if (ts.length < 6) return none?.();
-    const r = await fn({ media_type: U.brief.media, notes: B.notesForPicker(U.brief), group: U.mode === "night", wall: "next", titles: ts.map((t) => ({ id: t.id, line: qLine(t) })),
+    const r = await fn({ media_type: U.brief.media, notes: B.notesForPicker(U.brief), group: U.mode === "night", core_need: U.wish?.need || undefined, wall: "next", titles: ts.map((t) => ({ id: t.id, line: qLine(t) })),
       answered: fun.asked(12), look_for: U.wish?.look_for, kind: U.wish?.kind, taste: tasteForQs() }, "usher-pick");
     if (U.fun !== fun) return;
     addQs(toQs(r?.questions));
@@ -5865,7 +5865,7 @@ async function addMore({ need = 0 } = {}) {
   U.moreBusy = true;
   try {
     const { ok, score } = wallRules(false), media = U.brief.media, on = new Set(fun.order), seen = seenIds();
-    const base = { media_type: media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night", need: U.wish.need || undefined };
+    const base = { media_type: media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night", core_need: U.wish.need || undefined };
     const room = Math.min(need || F.ADD_N || 3, (F.CAP || 40) - fun.all().length); if (room <= 0) return;
     const r = await fn({ ...base, wall: "near", more: true, small: true, look_for: U.wish.look_for, kind: U.wish.kind, exclude: [...on].slice(0, 400),
       agreed: [...U.agreed].filter((id) => !on.has(id) && id.startsWith(media + ":")).slice(0, 300) }, "usher-pick");

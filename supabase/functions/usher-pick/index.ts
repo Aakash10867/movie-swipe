@@ -225,7 +225,7 @@ ${notes.map((n) => "- " + n).join("\n") || "- (nothing)"}
 5) the core need, read from all of it (the CORE ASK sets it; later lines only sharpen it):
 ${NEED_ASK}
 Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look_for": string, "need": string, "main": string, "breaks": [string]}`;
-      let specific = !!wish, onlyAg = false, wkind = "other", lookFor = wish, need: Need | null = cleanNeed(b.need);
+      let specific = !!wish, onlyAg = false, wkind = "other", lookFor = wish, need: Need | null = cleanNeed(b.core_need);
       // b.more (Dec 15 2026, owner: "movies can be added after finding out more info"): the wish was read already; search
       // with it plus what they've said since, leave out what's on the wall, and judge only the new ones
       const more = b.more === true && typeof b.look_for === "string" && b.look_for.length > 10;
@@ -274,7 +274,7 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
       const need = Math.max(1, Math.min(100, Number(b.need) || 40)), ask_n = Math.min(70, need + 10);
       const fp = `Name ${ask_n} ${kind} that fit what ${b.group ? "a small group in India" : "a person in India"} said they want:
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing specific)"}
-${b.look_for ? `In film terms they want: ${String(b.look_for).slice(0, 700)}\n` : ""}${cleanNeed(b.need) ? needText(cleanNeed(b.need)!) + "\nName only titles that give this need as their main experience.\n" : ""}${b.limits ? `Hard limits (never break these): ${String(b.limits).slice(0, 300)}\n` : ""}Make them varied: different years, famous ones and lesser-known gems, different lengths. ${b.kind === "story" ? "Their wish is about the STORY: name only titles whose story clearly fits (what the characters go through and what it leaves the viewer with), not just the same genre." : "Match tone and feel, not just genre."} Real titles only, with the original release year.
+${b.look_for ? `In film terms they want: ${String(b.look_for).slice(0, 700)}\n` : ""}${cleanNeed(b.core_need) ? needText(cleanNeed(b.core_need)!) + "\nName only titles that give this need as their main experience.\n" : ""}${b.limits ? `Hard limits (never break these): ${String(b.limits).slice(0, 300)}\n` : ""}Make them varied: different years, famous ones and lesser-known gems, different lengths. ${b.kind === "story" ? "Their wish is about the STORY: name only titles whose story clearly fits (what the characters go through and what it leaves the viewer with), not just the same genre." : "Match tone and feel, not just genre."} Real titles only, with the original release year.
 Do NOT name any of these: ${avoid.join("; ") || "(none)"}
 Return JSON: {"picks": [{"title": string, "year": number}]}`;
       let named: any[] = [], model = "";
@@ -301,7 +301,7 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
             genres: (d.genres ?? []).map((g: any) => g.name), runtime: d.runtime ?? d.episode_run_time?.[0] ?? null, fresh: true };
         } catch { return null; }
       })).filter(Boolean) as any[];
-      const nd = cleanNeed(b.need);
+      const nd = cleanNeed(b.core_need);
       if (nd && cands.length) {   // named by a model, still checked like every other title
         const checked = await checkNeed(nd, cands.map((c) => ({ line: `${c.title} (${c.year ?? "?"}; ${(c.genres ?? []).slice(0, 3).join("/")}; ${c.original_language ?? "?"}): ${String(c.overview ?? "").slice(0, 160)}` })), kind);
         if (!checked) return json({ cands: [], busy: true, model });
@@ -328,7 +328,7 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
       const qp = `${b.group ? "A small group in India is" : "A person in India is"} choosing ${kind} to watch, and you help them narrow down by asking questions, like a friend who has seen everything.
 What they asked for (their own words; the CORE ASK is what they came for and every question must stay within it):
 ${notes.map((x) => "- " + x).join("\n") || "- (nothing particular)"}
-${lookFor ? `What that means in film terms: ${lookFor}\n` : ""}${cleanNeed(b.need) ? needText(cleanNeed(b.need)!) + "\nEvery title on screen already gives this need; ask about what differs within it.\n" : ""}${tasteLines.length ? `Their taste (from their swipes):\n${tasteLines.map((x) => "- " + x).join("\n")}\n` : ""}${answered.length ? `Already asked and answered (don't ask these again, build on them):\n${answered.map((x) => "- " + x).join("\n")}\n` : ""}
+${lookFor ? `What that means in film terms: ${lookFor}\n` : ""}${cleanNeed(b.core_need) ? needText(cleanNeed(b.core_need)!) + "\nEvery title on screen already gives this need; ask about what differs within it.\n" : ""}${tasteLines.length ? `Their taste (from their swipes):\n${tasteLines.map((x) => "- " + x).join("\n")}\n` : ""}${answered.length ? `Already asked and answered (don't ask these again, build on them):\n${answered.map((x) => "- " + x).join("\n")}\n` : ""}
 The titles ${next ? "still left" : "on their screen"}:
 ${ts.map((t: any, i: number) => `${i}. ${t.line}`).join("\n")}
 
@@ -408,8 +408,8 @@ ${rows.join("\n")}
 What they've said (the CORE ASK first: what they came for, it always holds; then oldest first, and "NOW" lines matter most, always within the CORE ASK):
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing yet)"}
 
-${cleanNeed(b.need) ? needText(cleanNeed(b.need)!) + "\n" : ""}Which of the titles above fit what they said, especially the NOW lines? A title that doesn't fit the CORE ASK (what they came for)${cleanNeed(b.need) ? " or doesn't give the core need as its main experience" : ""} doesn't fit, whatever the NOW lines say. ${b.kind === "story" ? "Their wish is about the STORY: keep a title only if its story clearly fits, not just its genre; when unsure, leave it out." : "Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it."}
-${b.soft ? `Also list in "against" only the titles that clearly go AGAINST what they said${cleanNeed(b.need) ? " or the core need" : ""} (not ones you're unsure about): they move back, nothing is removed.\n` : ""}${b.read_limits ? limitsAsk(media, b.limits_now) : ""}Return JSON: {"fits": [numbers, best fit first], ${b.soft ? `"against": [numbers], ` : ""}${b.read_limits ? `"limits": {only the keys their words set or lift}, ` : ""}"why": {"<number>": string (max 10 words) for the top 4 only}}`;
+${cleanNeed(b.core_need) ? needText(cleanNeed(b.core_need)!) + "\n" : ""}Which of the titles above fit what they said, especially the NOW lines? A title that doesn't fit the CORE ASK (what they came for)${cleanNeed(b.core_need) ? " or doesn't give the core need as its main experience" : ""} doesn't fit, whatever the NOW lines say. ${b.kind === "story" ? "Their wish is about the STORY: keep a title only if its story clearly fits, not just its genre; when unsure, leave it out." : "Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it."}
+${b.soft ? `Also list in "against" only the titles that clearly go AGAINST what they said${cleanNeed(b.core_need) ? " or the core need" : ""} (not ones you're unsure about): they move back, nothing is removed.\n` : ""}${b.read_limits ? limitsAsk(media, b.limits_now) : ""}Return JSON: {"fits": [numbers, best fit first], ${b.soft ? `"against": [numbers], ` : ""}${b.read_limits ? `"limits": {only the keys their words set or lift}, ` : ""}"why": {"<number>": string (max 10 words) for the top 4 only}}`;
       try {
         const r = await ask(rp, { timeout: 18000, budget: 30000 });
         const valid = new Set(b.rank.map((x: any) => Number(x.i)));
