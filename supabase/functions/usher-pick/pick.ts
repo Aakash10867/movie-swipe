@@ -8,6 +8,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { gfetch, GEMINI_KEYS } from "../_shared/gemini.ts";
 import { askJson, type Kind } from "../_shared/ask.ts";
+import { readLayers, passLayer, passAll, catalogue, thinnest, type Layer } from "./layers.ts";
 export { json };
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
@@ -56,12 +57,15 @@ async function models(): Promise<string[]> {
 // timeout: per model; budget: the whole call gives up after this long (Dec 15 2026: a cut once tried every model for 39 s)
 // (Dec 21 2026, owner: "build mechanisms to handle when gemini stops answering too") askJson sorts each failure by kind
 // (overloaded, per-minute or daily limit, retired, timeout, blocked, empty, bad JSON...) and handles each its own way;
-// when every Gemini model fails, Groq's models answer the same prompt. Only when those fail too does Usher say it's busy.
-async function ask(prompt: string, { timeout = 9000, budget = 30000 } = {}): Promise<{ out: any; model: string }> {
-  const r = await askJson(prompt, { gemini: await models(), timeout, budget, temperature: 0.8, simulate: SIMULATE });
+// it moves through the Gemini models; only when none answers does Usher say it's busy (Groq was taken out on Dec 21).
+async function ask(prompt: string, { timeout = 9000, budget = 30000, order = null as string[] | null, temperature = 0.8 } = {}): Promise<{ out: any; model: string }> {
+  const ms = await models(), gemini = order ? [...order.filter((m) => ms.includes(m)), ...ms.filter((m) => !order.includes(m))] : ms;
+  const r = await askJson(prompt, { gemini, timeout, budget, temperature, simulate: SIMULATE });
   if (r.tries.length > 1) console.log("usher-pick ask:", r.tries.map((t) => `${t.model} ${t.kind}${t.ms ? " " + t.ms + "ms" : ""}`).join(" | "));
   return { out: r.out, model: r.model };
 }
+// layers are read best by the bigger models; flash-lite first because it has the most calls a day
+const LAYER_ORDER = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.1-flash-lite"];
 // tests only: the admin lab sets this to pretend a kind of failure (never set by the app)
 let SIMULATE: Record<string, Kind> | undefined;
 export function simulate(s?: Record<string, Kind>) { SIMULATE = s; }
@@ -108,12 +112,19 @@ async function embedOne(text: string): Promise<number[] | null> {
 // needs to be satisfied"): whatever they say (a genre, a feeling, a story, a reference), the picker works out what every
 // title must mainly give them and what would make a title wrong even when it looks close. Every title that joins the wall
 // is checked against it (the first fill, more found later, titles named from outside the app), so a round can't drift.
-type Need = { need: string; main: string; breaks: string[] };
+// (Dec 21 2026) the need also carries the layers read from their words: every title must have every one of them
+type Need = { need: string; main: string; breaks: string[]; layers?: Layer[]; core?: string };
+function cleanLayers(a: any): Layer[] {
+  return (Array.isArray(a) ? a : []).slice(0, 6).map((l: any) => ({ says: String(l?.says ?? "").slice(0, 60), checks: (Array.isArray(l?.checks) ? l.checks : []).slice(0, 5)
+    .filter((c: any) => c && typeof c === "object" && JSON.stringify(c).length <= 300) })).filter((l) => l.says && l.checks.length);
+}
 function cleanNeed(n: any): Need | null {
   if (!n || typeof n !== "object" || typeof n.need !== "string" || n.need.length < 8) return null;
-  return { need: n.need.slice(0, 300), main: String(n.main ?? "").slice(0, 120), breaks: list(n.breaks, 4).map((x) => x.slice(0, 120)) };
+  const out: Need = { need: n.need.slice(0, 300), main: String(n.main ?? "").slice(0, 120), breaks: list(n.breaks, 4).map((x) => x.slice(0, 120)) };
+  const ls = cleanLayers(n.layers); if (ls.length) { out.layers = ls; if (typeof n.core === "string") out.core = n.core.slice(0, 60); }
+  return out;
 }
-const needText = (n: Need) => `The core need: ${n.need}\nThe ${"title"} must mainly be: ${n.main}\nIt is wrong for this need when: ${n.breaks.join("; ") || "(nothing listed)"}`;
+const needText = (n: Need) => `The core need: ${n.need}\nThe ${"title"} must mainly be: ${n.main}\nIt is wrong for this need when: ${n.breaks.join("; ") || "(nothing listed)"}${n.layers?.length ? `\nEvery pick must have ALL of these, each one a must: ${n.layers.map((l) => l.says).join("; ")}${n.core ? ` (what they stress most: ${n.core})` : ""}` : ""}`;
 const NEED_ASK = `"need": the core need behind their words: the experience every pick must give them above all, the way a friend who knows films would hear it (not the literal words: what has to be satisfied), one plain sentence.
 "main": what each title must mainly be or do (its main pull), a few words.
 "breaks": 2 to 4 short things that would make a title wrong for this need even when it looks close (for example a different main pull taking over).`;
@@ -206,6 +217,8 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
       const more = b.more === true && typeof b.look_for === "string" && b.look_for.length > 10;
       const exclude = new Set(list(b.exclude, 400));
       if (more) { lookFor = `${String(b.look_for).slice(0, 600)} They have since said: ${notes.slice(-5).join("; ")}`.slice(0, 900); wkind = ["story", "mood", "like", "other"].includes(b.kind) ? b.kind : "other"; }
+      // (Dec 21 2026) the layers, read from all they've said so far (answers stack, a change of mind wins), alongside the wish
+      const layersP = wish ? readLayers(notes, media, (p) => ask(p, { timeout: 12000, budget: 25000, order: LAYER_ORDER, temperature: 0.3 })) : Promise.resolve(null);
       if (wish && !more) {
         try {
           const r = await ask(up, { timeout: 9000, budget: 16000 });
@@ -217,8 +230,12 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
       }
       if (!specific) return json({ specific: false, only_agreed: false, kind: wkind, ids: [], model: "read" });
       if (!need) return json({ busy: true, ids: [], why: "no core need" });
+      const lr = await layersP;   // null: no model answered, the layers already in force stay
+      if (lr) { if (lr.layers.length) { need.layers = lr.layers; need.core = lr.core ?? undefined; } else { delete need.layers; delete need.core; } }
+      const ls = need.layers ?? [];
       const v = await embedOne(`${kind}: ${lookFor}`);
-      if (!v) return json({ busy: true, ids: [], why: "search by meaning unavailable" });
+      // with layers the catalogue can still be searched by them when search by meaning is down
+      if (!v && !ls.length) return json({ busy: true, ids: [], why: "search by meaning unavailable" });
       const q = v ? JSON.stringify(v) : null;
       const [ag, nr] = await Promise.all([
         q && agreedIds.length ? admin.rpc("rank_ids_by_vector", { q, ids: agreedIds, n: onlyAg ? 80 : 40 })
@@ -231,11 +248,27 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
       const small = b.small === true;
       const agreed: any[] = ((ag as any).data ?? []).filter((r: any) => !exclude.has(r.id)).slice(0, more ? (small ? 6 : 10) : small ? 30 : 80), have = new Set(agreed.map((r) => r.id));
       const near: any[] = ((nr as any).data ?? []).filter((r: any) => !have.has(r.id) && !exclude.has(r.id)).slice(0, more ? (small ? 14 : 30) : small ? 30 : 70);
-      const rows = [...agreed, ...near], nA = agreed.length;
+      let rows = [...agreed, ...near], thin: any = null;
+      if (ls.length) {
+        // every title must pass every layer; titles that do join from the whole catalogue (best known first), not only the
+        // ones the search by meaning found
+        const cat = await catalogue(media), byId = new Map(cat.map((t) => [t.id, t]));
+        rows = rows.filter((r) => { const t = byId.get(r.id); return !t || passAll(t, ls); });
+        const inRows = new Set(rows.map((r) => r.id));
+        const fit = cat.filter((t) => passAll(t, ls));
+        const add = onlyAg ? [] : fit.filter((t) => !inRows.has(t.id) && !exclude.has(t.id)).sort((a, c) => (c.votes ?? 0) - (a.votes ?? 0)).slice(0, more ? (small ? 10 : 20) : small ? 30 : 50);
+        if (add.length) {
+          const { data } = await admin.from("titles").select("id,title,year,genres,keywords,overview,original_language").in("id", add.map((t) => t.id));
+          const by = new Map((data ?? []).map((d: any) => [d.id, d]));
+          rows.push(...add.map((t) => by.get(t.id)).filter(Boolean));
+        }
+        if (fit.length < 8) thin = { fit: fit.length, ...thinnest(cat, ls) };
+      }
+      const nA = rows.filter((r) => have.has(r.id)).length;
       const story = wkind === "story";
       const line = (r: any, i: number) => `${i}. ${r.title} (${r.year ?? "?"}; ${(r.genres ?? []).slice(0, 3).join("/")}; ${r.original_language ?? "?"}): ${String(r.overview ?? "").slice(0, small ? (story ? 160 : 100) : story ? 220 : 140)}${r.keywords?.length ? ` [${r.keywords.slice(0, 5).join(", ")}]` : ""}`;
       const out = (fits: number[], why: Record<string, string> = {}) => fits.map((i) => ({ id: rows[i].id, agreed: i < nA, why: why[String(i)] ? String(why[String(i)]).slice(0, 80) : undefined }));
-      const meta = { specific: true, only_agreed: onlyAg, kind: wkind, look_for: lookFor, need };
+      const meta = { specific: true, only_agreed: onlyAg, kind: wkind, look_for: lookFor, need, thin };
       if (!rows.length) return json({ ...meta, ids: [], model: "none" });
       const checked = await checkNeed(need, rows.map((r, i) => ({ ...r, line: line(r, i).replace(/^\d+\. /, "") })), kind,
         `What they said, in their words: ${notes.join(" | ").slice(0, 600)}${b.limits ? `\nHard limits: ${String(b.limits).slice(0, 300)}` : ""}`);
@@ -267,7 +300,7 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
       if (!hits.some(Boolean)) return json({ cands: [], busy: true, model: model || "none" });
       const seen = new Set<number>();
       hits = hits.filter((x) => x && !seen.has(x.id) && (seen.add(x.id), true));
-      const cands = (await pool(hits, 10, async (x: any) => {
+      let cands = (await pool(hits, 10, async (x: any) => {
         try {
           const d = await tmdb(`/${media}/${x.id}`);
           return { id: `${media}:${d.id}`, tmdb_id: d.id, media_type: media, title: d.title ?? d.name, overview: d.overview ?? "",
@@ -277,6 +310,10 @@ Return JSON: {"picks": [{"title": string, "year": number}]}`;
         } catch { return null; }
       })).filter(Boolean) as any[];
       const nd = cleanNeed(b.core_need);
+      if (nd?.layers?.length && cands.length) {   // every layer holds for titles from outside the app too, where the app can tell
+        const byId = new Map((await catalogue(media)).map((t) => [t.id, t]));
+        cands = cands.filter((c) => passAll({ ...c, ...(byId.get(c.id) ?? {}) }, nd.layers!));
+      }
       if (nd && cands.length) {   // named by a model, still checked like every other title
         const checked = await checkNeed(nd, cands.map((c) => ({ line: `${c.title} (${c.year ?? "?"}; ${(c.genres ?? []).slice(0, 3).join("/")}; ${c.original_language ?? "?"}): ${String(c.overview ?? "").slice(0, 160)}` })), kind);
         if (!checked) return json({ cands: [], busy: true, model });

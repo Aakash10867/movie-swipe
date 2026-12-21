@@ -10,9 +10,9 @@
 //   blocked (safety stop, no answer) / empty              next model now (another model may answer the same prompt)
 //   bad_json (cut short or not JSON)                      same model once more with a stricter ask, then next model
 //   bad_request (400)                                     next model now
-// Gemini models go first (gfetch spreads them over every key); when all of them fail, Groq models answer instead
-// (GROQ_API_KEY, separate free quota). When everything fails inside the time budget it throws, with every try listed,
-// and the caller says so plainly.
+// Gemini models are asked in order (gfetch spreads each over every key). When all of them fail inside the time budget it
+// throws, with every try listed, and the caller says so plainly. (A Groq backup was tried on Dec 21 and taken out on the
+// owner's word: "Remove groq please".)
 import { gfetch, GEMINI_KEYS } from "./gemini.ts";
 
 export type Kind = "overloaded" | "minute_limit" | "day_limit" | "retired" | "auth" | "timeout" | "network" | "blocked" | "empty" | "bad_json" | "bad_request" | "other";
@@ -21,7 +21,6 @@ export type Try = { model: string; kind: Kind | "ok" | "resting"; ms: number; no
 export const recent: Try[][] = [];
 const keepTries = (t: Try[]) => { recent.push(t); if (recent.length > 60) recent.shift(); };
 const rest = new Map<string, number>(); // model -> time it can be asked again (this instance)
-const GROQ_KEY = (Deno.env.get("GROQ_API_KEY") || "").trim();
 
 function pacificMidnight(): number {
   const now = new Date();
@@ -70,52 +69,23 @@ async function gemini(model: string, prompt: string, temperature: number, signal
   if (!text.trim()) throw new Fail("empty", c?.finishReason ?? "no text");
   try { return parseJson(text); } catch { throw new Fail("bad_json", `${c?.finishReason ?? ""} ${text.slice(0, 80)}`); }
 }
-async function groq(model: string, prompt: string, temperature: number, signal: AbortSignal, strict: boolean): Promise<any> {
-  if (!GROQ_KEY) throw new Fail("auth", "no Groq key");
-  let r: Response;
-  try {
-    r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST", signal, headers: { "Content-Type": "application/json", Authorization: `Bearer ${GROQ_KEY}` },
-      // json mode makes Groq refuse a reply that isn't valid JSON; the second try goes without it and is parsed here
-      body: JSON.stringify({ model, temperature, max_completion_tokens: 4000, messages: [{ role: "user", content: prompt + "\nReply with the JSON only." }],
-        ...(strict ? {} : { response_format: { type: "json_object" } }), ...(/gpt-oss/.test(model) ? { reasoning_effort: "low" } : {}), ...(/qwen/.test(model) ? { reasoning_effort: "none" } : {}) }),
-    });
-  } catch (e) { throw new Fail(/timed? ?out|abort/i.test(String((e as Error)?.name) + String(e)) ? "timeout" : "network", String(e).slice(0, 120)); }
-  if (!r.ok) {
-    const body = await r.text(), k = kindOfStatus(r.status, body);
-    if (k === "minute_limit" || k === "day_limit") { const s = Number(r.headers.get("retry-after") || 0); if (s) rest.set(model, Date.now() + Math.min(s, 24 * 3600) * 1000); }
-    throw new Fail(k, `${r.status} ${body.slice(0, 120)}`);
-  }
-  const d = await r.json();
-  const text = String(d.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "");
-  if (!text.trim()) throw new Fail("empty", d.choices?.[0]?.finish_reason ?? "no text");
-  try { return parseJson(text); } catch { throw new Fail("bad_json", `${d.choices?.[0]?.finish_reason ?? ""} ${text.slice(0, 80)}`); }
-}
-
-// gpt-oss-120b first (tested Dec 21: read everyday asks like Gemini); Qwen last, since the nightly Feel check uses its quota
-export const GROQ_BACKUP = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"];
-
 // simulate: kinds to pretend for models whose name starts with a key (tests only), e.g. { "gemini": "overloaded" }
-export async function askJson(prompt: string, o: { gemini: string[]; groq?: string[]; timeout?: number; budget?: number; temperature?: number; simulate?: Record<string, Kind> } ):
+export async function askJson(prompt: string, o: { gemini: string[]; timeout?: number; budget?: number; temperature?: number; simulate?: Record<string, Kind> } ):
   Promise<{ out: any; model: string; tries: Try[] }> {
   const timeout = o.timeout ?? 15000, until = Date.now() + (o.budget ?? 40000), temperature = o.temperature ?? 0.3;
-  const chain = [...o.gemini.map((m) => ({ m, g: true })), ...(o.groq ?? GROQ_BACKUP).map((m) => ({ m, g: false }))];
   const tries: Try[] = [];
-  // slow Gemini models must not eat the whole budget: part of it is kept for the backup (a third, at most 10 s)
-  const keep = (o.groq ?? GROQ_BACKUP).length && GROQ_KEY ? Math.min(10000, ((o.budget ?? 40000)) / 3) : 0;
-  for (const { m, g } of chain) {
+  for (const m of o.gemini) {
     if ((rest.get(m) ?? 0) > Date.now()) { tries.push({ model: m, kind: "resting", ms: 0 }); continue; }
-    if (g && until - Date.now() - keep < 2000) { tries.push({ model: m, kind: "timeout", ms: 0, note: "time kept for the backup" }); continue; }
     for (let attempt = 0; attempt < 2; attempt++) {
-      const left = (g ? until - keep : until) - Date.now();
+      const left = until - Date.now();
       if (left < 2000) { tries.push({ model: m, kind: "timeout", ms: 0, note: "out of time" }); keepTries(tries); throw Object.assign(new Error("no model: " + tries.map((t) => `${t.model} ${t.kind}`).join(" | ")), { tries }); }
       const t0 = Date.now();
       try {
-        const sim = Object.entries(o.simulate ?? {}).find(([p]) => m.startsWith(p) || (p === "groq" && !g))?.[1];
+        const sim = Object.entries(o.simulate ?? {}).find(([p]) => m.startsWith(p))?.[1];
         if (sim) throw new Fail(sim, "simulated");
         const strict = attempt > 0;
         const p = strict ? prompt + "\nYour last answer was not valid JSON. Reply with valid JSON only, nothing else." : prompt;
-        const out = g ? await gemini(m, p, temperature, AbortSignal.timeout(Math.min(timeout, left))) : await groq(m, p, temperature, AbortSignal.timeout(Math.min(timeout, left)), strict);
+        const out = await gemini(m, p, temperature, AbortSignal.timeout(Math.min(timeout, left)));
         tries.push({ model: m, kind: "ok", ms: Date.now() - t0 });
         keepTries(tries);
         return { out, model: m, tries };
