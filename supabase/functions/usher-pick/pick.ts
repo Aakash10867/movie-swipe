@@ -130,7 +130,10 @@ const NEED_ASK = `"need": the core need behind their words: the experience every
 "breaks": 2 to 4 short things that would make a title wrong for this need even when it looks close (for example a different main pull taking over).`;
 /** Which of these rows give the need as their MAIN experience: indexes best fit first, plus a short why for the top few.
  *  Null when no model answered (the caller says so; nothing unchecked is let through). */
-async function checkNeed(need: Need, rows: any[], kind: string, more = ""): Promise<{ yes: number[]; why: Record<string, string> } | null> {
+// (Dec 21 2026, owner: "build mechanisms to handle when gemini stops answering") a batch no model answered no longer sinks
+// the others; its titles count only where fallback says they're already shown to fit (they pass every layer on their saved
+// scores and facts). Null only when no batch was answered and nothing passes that way.
+async function checkNeed(need: Need, rows: any[], kind: string, more = "", fallback?: (i: number) => boolean): Promise<{ yes: number[]; why: Record<string, string>; partial?: boolean } | null> {
   const parts: number[][] = [];
   for (let k = 0; k < rows.length; k += 40) parts.push(rows.slice(k, k + 40).map((_, i) => k + i));
   const outs = await Promise.all(parts.map(async (idx) => {
@@ -139,15 +142,18 @@ ${more}
 For each of these ${kind}, use what you know of it (not only the summary): does watching it give this need as its MAIN experience? Say yes only if it clearly does. No if it gives it only partly, only in places, or if something on the "wrong" list is its main pull. When you don't know it, judge from the summary.
 ${idx.map((i) => `${i}. ${rows[i].line}`).join("\n")}
 Return JSON: {"yes": [numbers of the ones that clearly give it, best fit first], "why": {"<number>": string (max 10 words), for the first 6 in "yes" only}}`;
-    try { const r = await ask(cp, { timeout: 25000, budget: 40000 }); return r.out; } catch { return null; }
+    try { const r = await ask(cp, { timeout: 15000, budget: 28000 }); return r.out; } catch { return null; }
   }));
-  if (outs.some((o) => !o)) return null;
   const yes: number[] = [], why: Record<string, string> = {};
+  const lost = parts.filter((_, k) => !outs[k]).flat().filter((i) => fallback?.(i));
+  if (outs.every((o) => !o) && !lost.length) return null;
   for (const o of outs) {
+    if (!o) continue;
     for (const i of (Array.isArray(o.yes) ? o.yes : []).map(Number)) if (rows[i] && !yes.includes(i)) yes.push(i);
     for (const [k, v] of Object.entries(o.why ?? {})) if (rows[Number(k)]) why[k] = String(v).slice(0, 80);
   }
-  return { yes, why };
+  for (const i of lost) if (!yes.includes(i)) yes.push(i);
+  return { yes, why, partial: outs.some((o) => !o) };
 }
 
 // run jobs a few at a time (TMDB doesn't like a hundred requests at once)
@@ -218,7 +224,7 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
       const exclude = new Set(list(b.exclude, 400));
       if (more) { lookFor = `${String(b.look_for).slice(0, 600)} They have since said: ${notes.slice(-5).join("; ")}`.slice(0, 900); wkind = ["story", "mood", "like", "other"].includes(b.kind) ? b.kind : "other"; }
       // (Dec 21 2026) the layers, read from all they've said so far (answers stack, a change of mind wins), alongside the wish
-      const layersP = wish ? readLayers(notes, media, (p) => ask(p, { timeout: 12000, budget: 25000, order: LAYER_ORDER, temperature: 0.3 })) : Promise.resolve(null);
+      const layersP = wish ? readLayers(notes, media, (p) => ask(p, { timeout: 10000, budget: 14000, order: LAYER_ORDER, temperature: 0.3 })) : Promise.resolve(null);
       if (wish && !more) {
         try {
           const r = await ask(up, { timeout: 9000, budget: 16000 });
@@ -248,11 +254,11 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
       const small = b.small === true;
       const agreed: any[] = ((ag as any).data ?? []).filter((r: any) => !exclude.has(r.id)).slice(0, more ? (small ? 6 : 10) : small ? 30 : 80), have = new Set(agreed.map((r) => r.id));
       const near: any[] = ((nr as any).data ?? []).filter((r: any) => !have.has(r.id) && !exclude.has(r.id)).slice(0, more ? (small ? 14 : 30) : small ? 30 : 70);
-      let rows = [...agreed, ...near], thin: any = null;
+      let rows = [...agreed, ...near], thin: any = null, byId = new Map<string, any>();
       if (ls.length) {
         // every title must pass every layer; titles that do join from the whole catalogue (best known first), not only the
         // ones the search by meaning found
-        const cat = await catalogue(media), byId = new Map(cat.map((t) => [t.id, t]));
+        const cat = await catalogue(media); byId = new Map(cat.map((t) => [t.id, t]));
         rows = rows.filter((r) => { const t = byId.get(r.id); return !t || passAll(t, ls); });
         const inRows = new Set(rows.map((r) => r.id));
         const fit = cat.filter((t) => passAll(t, ls));
@@ -270,11 +276,13 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
       const out = (fits: number[], why: Record<string, string> = {}) => fits.map((i) => ({ id: rows[i].id, agreed: i < nA, why: why[String(i)] ? String(why[String(i)]).slice(0, 80) : undefined }));
       const meta = { specific: true, only_agreed: onlyAg, kind: wkind, look_for: lookFor, need, thin };
       if (!rows.length) return json({ ...meta, ids: [], model: "none" });
+      // shown to fit without a model: every layer passes on the title's saved scores and facts (none left to the story)
+      const shown = (i: number) => { const t = byId.get(rows[i]?.id); return !!t && ls.length > 0 && ls.every((l) => passLayer(t, l) === true); };
       const checked = await checkNeed(need, rows.map((r, i) => ({ ...r, line: line(r, i).replace(/^\d+\. /, "") })), kind,
-        `What they said, in their words: ${notes.join(" | ").slice(0, 600)}${b.limits ? `\nHard limits: ${String(b.limits).slice(0, 300)}` : ""}`);
+        `What they said, in their words: ${notes.join(" | ").slice(0, 600)}${b.limits ? `\nHard limits: ${String(b.limits).slice(0, 300)}` : ""}`, shown);
       // (Dec 21 2026) no model to check against the need: nothing unchecked goes on the wall; the app says Gemini is busy
       if (!checked) return json({ ...meta, ids: [], busy: true });
-      return json({ ...meta, ids: out(checked.yes, checked.why), model: "need" });
+      return json({ ...meta, ids: out(checked.yes, checked.why), model: checked.partial ? "need+layers" : "need" });
     }
 
     // wall, step 2: when the app has too few that fit, fresh titles from outside it, checked on TMDB, with what the questions need
