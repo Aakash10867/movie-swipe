@@ -5317,6 +5317,7 @@ async function fillWall({ fresh = false } = {}) {
     U.wish = near?.specific ? { kind: near.kind || "other", look_for: near.look_for || "", need: near.need || null } : null;
     base.core_need = U.wish?.need || undefined;
     logStep("wish", `${(B.askText?.(U.brief) || "").slice(0, 120)} → need: ${U.wish?.need?.need || "-"}`, [], "need");
+    if (U.wish?.need?.layers?.length) logStep("layers", U.wish.need.layers.map((l) => l.says).join(" + ") + (near.thin ? ` (only ${near.thin.fit} fit all; tightest: ${near.thin.says})` : ""), [], "need");
     U.feelWish = FE?.readWish((U.brief.ask?.length ? B.askText(U.brief) : (U.brief.notes || []).slice(-3).map((x) => x.text).join(". "))) || null;
     const rowsFor = async (ids) => {
       if (!ids.length) return [];
@@ -5870,6 +5871,7 @@ async function addMore({ need = 0 } = {}) {
     const r = await fn({ ...base, wall: "near", more: true, small: true, look_for: U.wish.look_for, kind: U.wish.kind, exclude: [...on].slice(0, 400),
       agreed: [...U.agreed].filter((id) => !on.has(id) && id.startsWith(media + ":")).slice(0, 300) }, "usher-pick");
     if (U.fun !== fun) return;
+    if (r?.need && U.wish) { U.wish.need = r.need; base.core_need = r.need; }   // layers read again with the new answers
     let ids = (r?.ids || []).map((x) => x.id).filter((id) => !on.has(id) && !seen.has(id));
     for (const x of r?.ids || []) if (x.why) U.why.set(x.id, x.why);
     let rows = [];
