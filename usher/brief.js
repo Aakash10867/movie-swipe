@@ -86,11 +86,8 @@ export function clashesWithAsk(b, genre) {
 // a genre was asked for and it isn't romance: a title whose main pull is romance (a rom-com when they asked for a comedy)
 // isn't what they asked for. "Romance is fine" (allow_genres Romance) lifts it.
 const romanceLed = (h) => !!h.genres?.length && !h.romance_ok;
-// (checked on the catalogue, Dec 21 2026) fast: 22 Jump Street 7.4, The Hangover 6.4, Hera Pheri 5.2 pass, 50 First Dates
-// 4.4 and Hitch 4.8 don't; series run slower on the same scale (Friends 4.6, Big Bang Theory 4.4), so they get their own line.
-// Romance-led: Romantic or Steamy 2+ (Yearning alone isn't: Futurama has it)
-const FAST = { movie: 5, tv: 4.3 }, SLOW = { movie: 4.5, tv: 3.8 }, BIG_LAUGHS = 7.5;
-const love = (f) => Math.max(0, ...["Romantic", "Steamy"].map((w) => Number(f?.base?.[w]) || 0));
+const FAST = 5, SLOW = 4.5, BIG_LAUGHS = 7.5;
+const love = (f) => Math.max(0, ...["Romantic", "Steamy", "Yearning"].map((w) => Number(f?.base?.[w]) || 0));
 const hasFeel = (f) => Array.isArray(f?.map?.dot);
 /** A firm ask that needs the title's saved feel (pace, laughs, romance-led), and it has none yet: let through for now,
  *  but behind the titles known to fit (the feel is scored within a minute and then decides). */
@@ -111,9 +108,8 @@ export function passesHard(b, c, f) {
   f = f ?? c.feel;
   if (hasFeel(f)) {
     const pace = Number(f.map.dot[1]);
-    const m = b.media === "tv" ? "tv" : "movie";
-    if (h.pace === "fast" && pace < FAST[m]) return false;
-    if (h.pace === "slow" && pace > SLOW[m]) return false;
+    if (h.pace === "fast" && pace < FAST) return false;
+    if (h.pace === "slow" && pace > SLOW) return false;
     if (h.laughs && Number.isFinite(+f.funny) && +f.funny < BIG_LAUGHS) return false;
     if (romanceLed(h) && love(f) >= 2) return false;
   }
