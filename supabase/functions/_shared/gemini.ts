@@ -90,7 +90,9 @@ function why429(text: string): { reason: string; daily: boolean } {
 // (Dec 16 2026) gemini-3.5-flash-lite answered 503 on every call for a day, so each AI step paid for a failed call before the
 // next model. A model that answers 503 (overloaded) or 404 (retired) is marked down for every function and key for a while,
 // and calls to it are answered here at once without going to Google.
-const DOWN_FOR = { 503: 15 * 60, 404: 24 * 3600 } as Record<number, number>;
+// (Dec 21 2026) 15 minutes was too long: one spike of "high demand" took a model away from every function for a quarter
+// hour, and Usher said it was busy all that time. Overload spikes usually pass in seconds, so a model now rests 2 minutes.
+const DOWN_FOR = { 503: 2 * 60, 404: 24 * 3600 } as Record<number, number>;
 const down = (model: string) => new Response(JSON.stringify({ error: { code: 503, status: "UNAVAILABLE", message: `paced: ${model} is down right now` } }),
   { status: 503, headers: { "Content-Type": "application/json" } });
 
