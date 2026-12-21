@@ -15,7 +15,7 @@ async function one(L: any, notes: string[], media: "movie" | "tv") {
   const ids = pass.slice(0, 15).map((t: any) => t.id);
   const { data } = ids.length ? await admin.from("titles").select("id,title,year").in("id", ids) : { data: [] };
   const by = new Map((data ?? []).map((t: any) => [t.id, `${t.title} (${t.year})`]));
-  return { layers: r.layers.map((l: any) => `${l.says}: ${JSON.stringify(l.checks)}`), core: r.core, n: pass.length, top: ids.map((id: string) => by.get(id)) };
+  return { pieces: r.pieces, raw: JSON.stringify(r.raw ?? null).slice(0, 1500), layers: r.layers.map((l: any) => `${l.says}: ${JSON.stringify(l.checks)}`), core: r.core, n: pass.length, top: ids.map((id: string) => by.get(id)) };
 }
 Deno.serve(async (req) => {
   const { data: sec } = await admin.from("server_keys").select("value").eq("name", "cron").maybeSingle();
