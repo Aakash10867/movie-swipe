@@ -34,20 +34,3 @@ B.applyPatch(k, { fresh_start: true, note: "a slow romance", core: true });   //
 assert.equal(B.askText(k), "a slow romance");
 assert.equal(B.notesForPicker(B.newBrief()).length, 0);
 console.log("usher brief: all good");
-
-// (Dec 21 2026) what they ask for is firm: genre, pace, big laughs, and no rom-coms when they asked for a comedy
-{
-  const b = B.newBrief(); B.applyPatch(b, B.readAsk("high energy, fast paced comedy, I want to laugh my ass out"));
-  assert.match(B.limitsText(b), /only Comedy; fast-paced; big laughs; not romance-led/);
-  const f = (dot, funny, base = {}) => ({ map: { dot }, funny, base });
-  assert.ok(B.passesHard(b, { genres: ["Comedy"] }, f([3.2, 6.4], 9)));                       // The Hangover
-  assert.ok(B.passesHard(b, { genres: ["Comedy", "Romance", "Family"] }, f([1.9, 7], 9)));     // Andaz Apna Apna: tagged Romance, not romance-led
-  assert.ok(!B.passesHard(b, { genres: ["Comedy", "Romance"] }, f([2.1, 4.4], 7, { Romantic: 2 })));   // 50 First Dates
-  assert.ok(!B.passesHard(b, { genres: ["Comedy"] }, f([1, 8.2], 6)));                        // not big laughs
-  assert.ok(!B.passesHard(b, { genres: ["Thriller"] }, f([5, 8], 2)));                        // not a comedy
-  assert.ok(B.passesHard(b, { genres: ["Comedy"] }) && B.unsure(b, { genres: ["Comedy"] }));   // no feel yet: let in, behind
-  B.applyPatch(b, { allow_genres: ["Romance"] }); assert.doesNotMatch(B.limitsText(b), /romance-led/);
-  B.applyPatch(b, { pace: null, laughs: false, need_genres: [] }); assert.equal(B.limitsText(b), "");
-  assert.deepEqual(B.readAsk("no comedy please"), {});
-  assert.deepEqual(B.readAsk("a romantic comedy").need_genres, ["Comedy", "Romance"]);
-}

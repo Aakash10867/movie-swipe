@@ -13,7 +13,7 @@
 export const MAX_NOTES = 12;
 
 export function newBrief(media = "movie") {
-  return { media, ask: [], notes: [], hard: { not_genres: [], langs: [], year_from: null, year_to: null, max_minutes: null, genres: [], pace: null, laughs: false, romance_ok: false },
+  return { media, ask: [], notes: [], hard: { not_genres: [], langs: [], year_from: null, year_to: null, max_minutes: null },
     rejected: [], shown: [], shortlist: [], turns: 0 };
 }
 const clampYear = (y) => (Number.isInteger(y) && y > 1900 && y < 2100 ? y : null);
@@ -30,14 +30,7 @@ export function applyPatch(b, p = {}) {
   if (note && p.core && !b.ask.includes(note)) { b.ask.push(note); while (b.ask.length > 1 && b.ask.join(" ").length > 700) b.ask.splice(1, 1); }
   const h = b.hard;
   for (const g of p.never_genres || []) if (typeof g === "string" && !h.not_genres.includes(g)) h.not_genres.push(g);
-  for (const g of p.allow_genres || []) { h.not_genres = h.not_genres.filter((x) => x !== g); if (/^romance$/i.test(g)) h.romance_ok = true; }
-  // (Dec 21 2026, owner: "I want a comedy, fast paced comedy, I want to laugh my ass out. Why does it not follow that to the
-  // bones?") what they ask for is held as firmly as what they rule out: the genre (every title has it), the pace and big
-  // laughs (read from each title's saved feel), until they lift it
-  if (Array.isArray(p.need_genres)) h.genres = [...new Set(p.need_genres.filter((g) => typeof g === "string" && g))].slice(0, 3);
-  if ("pace" in p) h.pace = p.pace === "fast" || p.pace === "slow" ? p.pace : null;
-  if ("laughs" in p) h.laughs = p.laughs === true;
-  if ((h.genres || []).some((g) => /romance/i.test(g))) h.romance_ok = true;
+  for (const g of p.allow_genres || []) h.not_genres = h.not_genres.filter((x) => x !== g);
   if (Array.isArray(p.only_languages)) h.langs = p.only_languages.filter((l) => typeof l === "string" && l.length === 2).slice(0, 5);
   if ("year_from" in p) h.year_from = clampYear(p.year_from);
   if ("year_to" in p) h.year_to = clampYear(p.year_to);
@@ -49,10 +42,6 @@ export function applyPatch(b, p = {}) {
 
 export function limitsText(b) {
   const h = b.hard, lim = [];
-  if (h.genres?.length) lim.push("only " + h.genres.join(" + "));
-  if (h.pace) lim.push(h.pace === "fast" ? "fast-paced" : "slow and calm");
-  if (h.laughs) lim.push("big laughs");
-  if (romanceLed(h)) lim.push("not romance-led");
   if (h.not_genres.length) lim.push("no " + h.not_genres.join(", "));
   if (h.langs.length) lim.push("only languages: " + h.langs.join(", "));
   if (h.year_from) lim.push("released " + h.year_from + " or later");
@@ -83,56 +72,15 @@ export function clashesWithAsk(b, genre) {
   return stem.some((w) => a.includes(w)) || (g.includes("science") && /sci-?fi/.test(a));
 }
 
-// a genre was asked for and it isn't romance: a title whose main pull is romance (a rom-com when they asked for a comedy)
-// isn't what they asked for. "Romance is fine" (allow_genres Romance) lifts it.
-const romanceLed = (h) => !!h.genres?.length && !h.romance_ok;
-const FAST = 5, SLOW = 4.5, BIG_LAUGHS = 7.5;
-const love = (f) => Math.max(0, ...["Romantic", "Steamy", "Yearning"].map((w) => Number(f?.base?.[w]) || 0));
-const hasFeel = (f) => Array.isArray(f?.map?.dot);
-/** A firm ask that needs the title's saved feel (pace, laughs, romance-led), and it has none yet: let through for now,
- *  but behind the titles known to fit (the feel is scored within a minute and then decides). */
-export function unsure(b, c, f) {
-  const h = b.hard;
-  return !hasFeel(f ?? c?.feel) && !!(h.pace || h.laughs || romanceLed(h));
-}
-
-export function passesHard(b, c, f) {
+export function passesHard(b, c) {
   const h = b.hard;
   if (c.media_type && c.media_type !== b.media) return false;
   if ((c.genres || []).some((g) => h.not_genres.includes(g))) return false;
-  if (h.genres?.length && c.genres?.length && !h.genres.every((g) => c.genres.includes(g))) return false;
   if (h.langs.length && c.original_language && !h.langs.includes(c.original_language)) return false;
   if (h.year_from && (c.year ?? 0) < h.year_from) return false;
   if (h.year_to && (c.year ?? 9999) > h.year_to) return false;
   if (h.max_minutes && b.media === "movie" && c.runtime && c.runtime > h.max_minutes) return false;
-  f = f ?? c.feel;
-  if (hasFeel(f)) {
-    const pace = Number(f.map.dot[1]);
-    if (h.pace === "fast" && pace < FAST) return false;
-    if (h.pace === "slow" && pace > SLOW) return false;
-    if (h.laughs && Number.isFinite(+f.funny) && +f.funny < BIG_LAUGHS) return false;
-    if (romanceLed(h) && love(f) >= 2) return false;
-  }
   return true;
-}
-
-// what they came for, read straight from their words when the picker can't be reached (the genre named, fast or slow,
-// big laughs); a word after "no" / "not" doesn't count
-const GENRE_WORDS = [
-  [/\b(comed(y|ies)|comic|funny|hilarious|laugh)/, "Comedy"], [/\baction\b/, "Action"], [/\bhorror|scary\b/, "Horror"],
-  [/\bthriller/, "Thriller"], [/\bromance|romantic|rom-?com\b/, "Romance"], [/\banimat/, "Animation"], [/\bsci-?fi|science fiction/, "Science Fiction"],
-  [/\bdocumentar/, "Documentary"], [/\bmyster(y|ies)|whodunn?it/, "Mystery"], [/\bcrime\b/, "Crime"], [/\bfantasy\b/, "Fantasy"], [/\bwar (film|movie)/, "War"],
-];
-const NEG = /\b(no|not|nothing|don'?t|without|avoid|skip|never|but)\s+(\w+\s+){0,2}$/;
-export function readAsk(text, media = "movie") {
-  const s = ` ${String(text || "").toLowerCase()} `, out = {}, genres = [];
-  const said = (re) => { const m = s.match(re); return m && !NEG.test(s.slice(Math.max(0, m.index - 24), m.index)); };
-  for (const [re, g] of GENRE_WORDS) if (said(re)) genres.push(media === "tv" && g === "Science Fiction" ? "Sci-Fi & Fantasy" : media === "tv" && g === "Action" ? "Action & Adventure" : g);
-  if (genres.length) out.need_genres = genres.slice(0, 2);
-  if (said(/\b(fast[- ]?paced|fast|high[- ]?energy|non[- ]?stop|quick|high[- ]?octane|action[- ]?packed)\b/)) out.pace = "fast";
-  else if (said(/\b(slow[- ]?paced|slow[- ]?burn|slow|calm|unhurried)\b/)) out.pace = "slow";
-  if (said(/\b(laugh (my|our) (ass|butt|heart)s? (out|off)|lol|rofl|hilarious|laugh out loud|crack (me|us) up|big laughs|belly laugh|laugh (a lot|hard|till))/)) out.laughs = true;
-  return out;
 }
 
 /**

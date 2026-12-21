@@ -5111,7 +5111,7 @@ function wallRules(fresh) {
   const ok = (t) => {
     if (!t?.poster_path || t.media_type !== U.brief.media || old.has(t.id) || U.brief.rejected.includes(t.id)) return false;
     if (t.media_type === "movie" && t.runtime && t.runtime < 60) return false;          // shorts and odd entries don't belong on the wall
-    if (!B.passesHard(U.brief, t, FEEL.got.get(t.id)) || people.some((m) => neverVeto(m.id, t))) return false;
+    if (!B.passesHard(U.brief, t) || people.some((m) => neverVeto(m.id, t))) return false;
     const sig = people.map((m) => signal(m.id, t));
     if (sig.some((x) => x.veto)) return false;                                         // someone said no
     return !(U.mode === "night" ? sig.every((x) => x.watched) : sig.some((x) => x.watched));
@@ -5122,8 +5122,7 @@ function wallRules(fresh) {
 function wallReady(set, score, story = []) {
   for (const t of set) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
   const anchors = U.mode === "night" ? [] : likedAnchors(U.brief.media);
-  U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t, FEEL.got.get(t.id)),
-    unsure: (t) => !!B.unsure?.(U.brief, t, FEEL.got.get(t.id)), story, feel: FEEL.got, night: U.mode === "night" && !!FE, anchors });
+  U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t), story, feel: FEEL.got, night: U.mode === "night" && !!FE, anchors });
   if (FE && anchors.length) feelRead(anchors.map((a) => a.id)).catch(() => {});
   if (FE) { feelWall(set.map((t) => t.id)); applyFeelWish(U.fun); }
   U.final = null; U.wallFrom = set.length; U.wall = "ready"; U.ahead = new Map(); U.logged = new Set();
@@ -5312,15 +5311,10 @@ async function fillWall({ fresh = false } = {}) {
     const near = await fn({ ...base, wall: "near", small: true, agreed: agreedIds.slice(0, 400) }, "usher-pick");
     if (stale()) return { stale: true };
     U.wish = near?.specific ? { kind: near.kind || "other", look_for: near.look_for || "" } : null;
-    // (Dec 21 2026, owner: asked for a fast-paced comedy to laugh hard at, got romances) what the wish asks for (the genre,
-    // the pace, big laughs) is held firmly from the first wall on; read from their words when the picker didn't answer
-    firmAsk(near?.limits);
-    base.limits = B.limitsText(U.brief);
     U.feelWish = FE?.readWish((U.brief.ask?.length ? B.askText(U.brief) : (U.brief.notes || []).slice(-3).map((x) => x.text).join(". "))) || null;
     const rowsFor = async (ids) => {
       if (!ids.length) return [];
-      const { data } = await sb.from("titles").select(WALL_COLS + ",overview,feel").in("id", ids);
-      for (const t of data || []) { if (t.feel?.map && !FEEL.got.has(t.id)) FEEL.got.set(t.id, t.feel); delete t.feel; }   // the firm asks read the feel
+      const { data } = await sb.from("titles").select(WALL_COLS + ",overview").in("id", ids);
       const byId = new Map((data || []).map((t) => [t.id, t]));
       return ids.map((id) => byId.get(id)).filter(ok);
     };
@@ -5676,38 +5670,10 @@ function pivotApply(q, label) {
 // their words (how recent, how long, language, genres ruled out) become limits: titles that break them leave the running
 // (still on the wall, never picked or asked about), the open card is redone if it shows one, and when fewer than 3 are
 // left the app finds more that meet them before anything is offered. Mood and story stay with the picker, by meaning.
-// what they came for, held firmly: the picker's reading of the wish (genre, pace, big laughs, and any plain facts), or,
-// when it didn't answer, the same read straight from their words. Only the first wall of a wish sets these.
-function firmAsk(lim) {
-  const words = B.askText?.(U.brief) || (U.brief.notes || []).slice(-3).map((x) => x.text).join(" ");
-  const mine = B.readAsk ? B.readAsk(words, U.brief.media) : {};
-  lim = lim && typeof lim === "object" ? { ...lim } : {};
-  if (!Array.isArray(lim.need_genres) || !lim.need_genres.length) { if (mine.need_genres) lim.need_genres = mine.need_genres; }
-  if (!lim.pace && mine.pace) lim.pace = mine.pace;
-  if (!lim.laughs && mine.laughs) lim.laughs = true;
-  if (Array.isArray(lim.never_genres)) lim.never_genres = lim.never_genres.filter((g) => !B.clashesWithAsk?.(U.brief, g) && !(lim.need_genres || []).includes(g));
-  logStep("wish", words, [], "ask");
-  const before = B.limitsText(U.brief);
-  B.applyPatch(U.brief, { ...lim, note: "" }); U.brief.turns--;
-  const now = B.limitsText(U.brief);
-  if (now !== before) { saveBrief(); renderBrief(); logStep("limits", now || "none", [], "ask"); }
-}
 function applyLimits(lim, fun) {
   // (Dec 16 2026) a genre they came for is never ruled out by the picker's reading of a later answer ("no Comedy" turned
   // up after Keep going when he'd asked for an absurd comedy); they can still rule it out themselves, by voice
-  if (Array.isArray(lim?.never_genres)) lim = { ...lim, never_genres: lim.never_genres.filter((g) => !B.clashesWithAsk?.(U.brief, g) && !(U.brief.hard.genres || []).includes(g)) };
-  // (Dec 21 2026) what they came for (genre, pace, big laughs) is never swapped for the picker's reading of a tapped answer
-  // ("Witty action" isn't a new genre): a later reading may only add one that isn't set, or lift one when their latest
-  // words say so ("any genre is fine", "pace doesn't matter", "romance is fine")
-  if (lim) {
-    lim = { ...lim };
-    const last = String((U.brief.notes || []).slice(-1)[0]?.text || "").toLowerCase();
-    const lifts = /doesn'?t matter|don'?t care|any (genre|pace|kind)|(is|are|'s) (fine|ok|okay)|whatever|no need|not necessarily/.test(last);
-    const h = U.brief.hard;
-    if ("need_genres" in lim && !(lim.need_genres?.length ? !h.genres?.length : lifts)) delete lim.need_genres;
-    if ("pace" in lim && !(lim.pace ? !h.pace : lifts)) delete lim.pace;
-    if ("laughs" in lim && !(lim.laughs ? !h.laughs : lifts)) delete lim.laughs;
-  }
+  if (Array.isArray(lim?.never_genres)) lim = { ...lim, never_genres: lim.never_genres.filter((g) => !B.clashesWithAsk?.(U.brief, g)) };
   const before = B.limitsText(U.brief);
   B.applyPatch(U.brief, lim);
   const now = B.limitsText(U.brief); if (now === before) return;
@@ -6124,7 +6090,7 @@ function renderQ() {
   box.classList.toggle("hidden", !q);
   $("u-ask").classList.toggle("hidden", !U.fun || !!U.final || off);
   applyMic();
-  if (q && !q.waiting && U.logged && !U.logged.has(q)) { U.logged.add(q); logStep("question", q.question, q.offer ? (q.top || []).map((id) => tOf(id)?.title || id) : q.options.map((o) => o.label), q.source || null); }
+  if (q && !q.waiting && U.logged && !U.logged.has(q)) { U.logged.add(q); logStep("question", q.question, q.options.map((o) => o.label), q.source || null); }
   if (!q && U.finding && U.fun && !U.final && !off) {
     box.classList.remove("hidden"); box.classList.add("thinking");
     if (box.dataset.key !== "finding") { box.dataset.key = "finding"; box.innerHTML = `<div class="q-think" role="status"><span class="q-dots"><i></i><i></i><i></i></span><span class="q-shim">Finding more films that fit…</span></div>`; }

@@ -123,11 +123,8 @@ function limitsAsk(media: string, now: unknown) {
 - "year_from" / "year_to": release years. "new", "newer", "recent", "latest", "too old", "nothing old" mean year_from ${y - 9}, unless they name a year or decade ("90s" = 1990 to 1999). "Old is fine" or "any year" lifts it: null.
 - "max_minutes": a length they state ("under 2 hours" = 120). Lifting it: null.
 - "only_languages": ISO 639-1 codes when they ask for a language ("Hindi" = ["hi"]; "no subtitles" = ["en","hi"]). Lifting it: [].
-- "never_genres": genres they rule out, using only these names: ${GENRE_NAMES[media === "tv" ? "tv" : "movie"]}. "allow_genres": ruled-out genres they take back, and "Romance" when they say romance is fine.
-- "need_genres": the genre(s) they ASK for, same names ("a comedy" = ["Comedy"]; "an action comedy" = ["Action","Comedy"]; "something funny" or "make me laugh" = ["Comedy"]). Every title must have them. Only a genre they plainly ask for, at most 2; [] when they say any genre is fine.
-- "pace": "fast" when they ask for fast-paced, high-energy, non-stop, quick; "slow" for slow, calm, slow-burn; null when they say pace doesn't matter.
-- "laughs": true when they ask to laugh hard (laugh out loud, hilarious, laugh my ass off, big laughs); false when they lift it.
-Other mood, feel, tone, story and themes are never limits: leave those out. Never rule out a genre the CORE ASK asks for (if they came for a comedy, Comedy is never a never_genre). "Something new" means a recent release, not just one they haven't seen. Never write a key just to set it to null: null only when they lift that limit.
+- "never_genres": genres they rule out, using only these names: ${GENRE_NAMES[media === "tv" ? "tv" : "movie"]}. "allow_genres": ruled-out genres they take back.
+Mood, feel, tone, story and themes are never limits: leave those out. Never rule out a genre the CORE ASK asks for (if they came for a comedy, Comedy is never a never_genre). "Something new" means a recent release, not just one they haven't seen. Never write a key just to set it to null: null only when they lift that limit.
 Limits in force now: ${String(now || "none").slice(0, 200)}.
 `;
 }
@@ -136,9 +133,7 @@ function cleanLimits(l: any) {
   if (!l || typeof l !== "object") return out;
   for (const k of ["year_from", "year_to", "max_minutes"]) if (k in l) out[k] = l[k] === null ? null : Number.isFinite(Number(l[k])) ? Math.round(Number(l[k])) : undefined;
   if (Array.isArray(l.only_languages)) out.only_languages = l.only_languages.filter((x: unknown) => typeof x === "string" && x.length === 2).slice(0, 5);
-  for (const k of ["never_genres", "allow_genres", "need_genres"]) if (Array.isArray(l[k])) out[k] = l[k].filter((x: unknown) => typeof x === "string").slice(0, k === "need_genres" ? 2 : 6);
-  if ("pace" in l) out.pace = l.pace === "fast" || l.pace === "slow" ? l.pace : null;
-  if (l.laughs === true || l.laughs === false) out.laughs = l.laughs;
+  for (const k of ["never_genres", "allow_genres"]) if (Array.isArray(l[k])) out[k] = l[k].filter((x: unknown) => typeof x === "string").slice(0, 6);
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
   return out;
 }
@@ -172,10 +167,8 @@ ${notes.map((n) => "- " + n).join("\n") || "- (nothing)"}
 2) "only_agreed": true only if they asked to choose from ${b.group ? "their matches (titles they all already said yes to)" : "their own list (titles they already want to watch)"}, like "${b.group ? "pick from our matches" : "something from my list"}".
 3) "kind": "story" when the wish is about what happens or what it's about (characters, situations, a theme, a lesson, what it leaves you with); "mood" for a feel or genre; "like" for "like <title>"; "other" otherwise.
 4) "look_for": 40 to 80 words describing the ${kind} that fit, in the words a film summary would use: situations, character arcs, themes, tone, the kind of ending. Keep every detail they gave. No titles.
-5) "limits": what a title MUST be, read from the CORE ASK (and the other lines), only keys their words clearly set:
-${limitsAsk(media, b.limits).split("\n").slice(1).join("\n")}
-Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look_for": string, "limits": {only the keys their words set}}`;
-      let specific = !!wish, onlyAg = false, wkind = "other", lookFor = wish, degraded = false, firm: Record<string, unknown> | null = null;
+Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look_for": string}`;
+      let specific = !!wish, onlyAg = false, wkind = "other", lookFor = wish, degraded = false;
       // b.more (Dec 15 2026, owner: "movies can be added after finding out more info"): the wish was read already; search
       // with it plus what they've said since, leave out what's on the wall, and judge only the new ones
       const more = b.more === true && typeof b.look_for === "string" && b.look_for.length > 10;
@@ -187,14 +180,9 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
           specific = r.out?.specific !== false; onlyAg = r.out?.only_agreed === true;
           wkind = ["story", "mood", "like", "other"].includes(r.out?.kind) ? r.out.kind : "other";
           if (typeof r.out?.look_for === "string" && r.out.look_for.length > 10) lookFor = r.out.look_for.slice(0, 700);
-          firm = cleanLimits(r.out?.limits);
         } catch { degraded = true; }
       }
-      if (!specific) return json({ specific: false, only_agreed: false, kind: wkind, ids: [], model: "read", ...(firm ? { limits: firm } : {}) });
-      // (Dec 21 2026, owner: asked for a fast-paced comedy to laugh hard at and got romances) the firm asks, in words, for the judge
-      const firmWords = firm ? [firm.need_genres && (firm.need_genres as string[]).length ? `it must be a ${(firm.need_genres as string[]).join(" ")} first and foremost` : "",
-        firm.pace === "fast" ? "it must be fast-paced, high energy" : firm.pace === "slow" ? "it must be slow and calm" : "",
-        firm.laughs ? "it must make you laugh out loud, all the way through" : ""].filter(Boolean) : [];
+      if (!specific) return json({ specific: false, only_agreed: false, kind: wkind, ids: [], model: "read" });
       const v = await embedOne(`${kind}: ${lookFor}`) ?? (lookFor !== wish ? await embedOne(`${kind} someone wants to watch: ${wish}`) : null);
       if (!v) degraded = true;
       const q = v ? JSON.stringify(v) : null;
@@ -215,12 +203,12 @@ Return JSON: {"specific": boolean, "only_agreed": boolean, "kind": string, "look
       const np = `${who} wants ${kind} to watch. What they said (the CORE ASK first: what they came for, it always holds; then oldest first, and "NOW" lines matter most, always within the CORE ASK):
 ${notes.map((n) => "- " + n).join("\n")}
 In film terms they want: ${lookFor}
-${b.limits ? `Hard limits: ${String(b.limits).slice(0, 300)}\n` : ""}${firmWords.length ? `What they asked for is firm: ${firmWords.join("; ")}. Leave out every title that isn't, even a good film: a romantic comedy, a family drama with jokes or a gentle feel-good film is NOT a fast, laugh-out-loud comedy. The genre they asked for must be what the title mainly is, not a side flavour, and romance can't be its main pull unless they asked for romance.\n` : ""}
+${b.limits ? `Hard limits: ${String(b.limits).slice(0, 300)}\n` : ""}
 Which of these titles fit? Read each summary. ${story ? "Their wish is about the STORY: keep a title only if its story clearly fits (what the characters go through and what it leaves the viewer with). Same genre is not enough. When unsure, leave it out." : "Judge tone and feel, not just genre. Leave out the ones that clearly don't fit; when in doubt, keep it."}
 ${rows.map(line).join("\n") || "(no titles)"}
 Return JSON: {"fits": [numbers, best fit first], "why": {"<number>": string (max 10 words) for the top 6 only}}`;
       const out = (fits: number[], why: Record<string, string> = {}) => fits.map((i) => ({ id: rows[i].id, agreed: i < nA, why: why[String(i)] ? String(why[String(i)]).slice(0, 80) : undefined }));
-      const meta = { specific: true, only_agreed: onlyAg, kind: wkind, look_for: lookFor, ...(firm ? { limits: firm } : {}) };
+      const meta = { specific: true, only_agreed: onlyAg, kind: wkind, look_for: lookFor };
       if (!rows.length) return json({ ...meta, ids: [], degraded: true, model: "none" });
       try {
         const r = await ask(np, { timeout: 22000, budget: 40000 });
@@ -237,7 +225,7 @@ Return JSON: {"fits": [numbers, best fit first], "why": {"<number>": string (max
       const need = Math.max(1, Math.min(100, Number(b.need) || 40)), ask_n = Math.min(70, need + 10);
       const fp = `Name ${ask_n} ${kind} that fit what ${b.group ? "a small group in India" : "a person in India"} said they want:
 ${notes.map((n) => "- " + n).join("\n") || "- (nothing specific)"}
-${b.look_for ? `In film terms they want: ${String(b.look_for).slice(0, 700)}\n` : ""}${b.limits ? `Hard limits (never break these; "only Comedy" means it must mainly BE a comedy, "not romance-led" means no romantic comedies or love stories, "big laughs" means laugh-out-loud all the way through): ${String(b.limits).slice(0, 300)}\n` : ""}Make them varied: different years, famous ones and lesser-known gems, different lengths. ${b.kind === "story" ? "Their wish is about the STORY: name only titles whose story clearly fits (what the characters go through and what it leaves the viewer with), not just the same genre." : "Match tone and feel, not just genre."} Real titles only, with the original release year.
+${b.look_for ? `In film terms they want: ${String(b.look_for).slice(0, 700)}\n` : ""}${b.limits ? `Hard limits (never break these): ${String(b.limits).slice(0, 300)}\n` : ""}Make them varied: different years, famous ones and lesser-known gems, different lengths. ${b.kind === "story" ? "Their wish is about the STORY: name only titles whose story clearly fits (what the characters go through and what it leaves the viewer with), not just the same genre." : "Match tone and feel, not just genre."} Real titles only, with the original release year.
 Do NOT name any of these: ${avoid.join("; ") || "(none)"}
 Return JSON: {"picks": [{"title": string, "year": number}]}`;
       let named: any[] = [], model = "";
