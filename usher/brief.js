@@ -16,6 +16,9 @@ export function newBrief(media = "movie") {
   return { media, ask: [], notes: [], hard: { not_genres: [], langs: [], year_from: null, year_to: null, max_minutes: null },
     rejected: [], shown: [], shortlist: [], turns: 0 };
 }
+const bare = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+/** Is `b` the start of `a`, said again with more after it? */
+export function growsFrom(a, b) { const x = bare(a), y = bare(b); return y.length > 0 && x.length > y.length && y.every((w, i) => x[i] === w); }
 const clampYear = (y) => (Number.isInteger(y) && y > 1900 && y < 2100 ? y : null);
 
 /** Apply what the person just said. `p.note` is their wish in (nearly) their own words. */
@@ -25,6 +28,9 @@ export function applyPatch(b, p = {}) {
   b.ask = b.ask || [];
   if (p.media === "film" || p.media === "series") { const m = p.media === "film" ? "movie" : "tv"; if (m !== b.media) { b.media = m; b.shortlist = []; } }
   const note = String(p.note || "").trim().slice(0, 300);
+  // (Dec 24 2026) the wish said again with more on the end ("very romantic", then "very romantic, very comedy, Christmas")
+  // replaces the shorter one, so it isn't kept three times over
+  if (note) { const old = b.notes.map((n) => n.text).filter((t) => growsFrom(note, t)); b.notes = b.notes.filter((n) => !old.includes(n.text)); b.ask = b.ask.filter((t) => !old.includes(t) || !p.core); }
   if (note) { b.notes.push({ text: note, turn: b.turns }); if (b.notes.length > MAX_NOTES) b.notes.shift(); }
   // p.core: these words are part of the wish they came with (said before the wall was ready, or a new start)
   if (note && p.core && !b.ask.includes(note)) { b.ask.push(note); while (b.ask.length > 1 && b.ask.join(" ").length > 700) b.ask.splice(1, 1); }

@@ -149,3 +149,24 @@ console.log("usher-feel wish: ok");
   assert.ok(nq && !nq.answers.some((a) => a.includes("like")));
 }
 console.log("feel space questions ok");
+
+// (Dec 24 2026) the opening map: one gesture, a tap (where it leaves you) or a drag (how it starts, how it leaves you)
+{
+  assert.equal(FE.openingMap("very romantic, very comedy, Christmas", { all: true }), "feel", "both ends unsaid: the map every title is on");
+  assert.equal(FE.openingMap("a slow scary film", { all: true }), "world"); assert.equal(FE.openingMap("a slow scary film"), "feel", "only the first map until the others are scored");
+  assert.equal(FE.mapWords([8, 5], null), "dark"); assert.equal(FE.mapWords([2, 8], [8, 2]), "starts dark and slow, ends bright and fast"); assert.equal(FE.mapWords([2, 8], [2, 8]), "bright and fast all the way");
+  assert.equal(FE.spotWords([8, 8], "heart"), "romantic and funny");
+  const fl = new Map([["movie:1", { map: { dot: [2, 5], start: [8, 5] } }], ["movie:2", { map: { dot: [2, 5], start: [2, 5] } }], ["movie:3", { map: { dot: [8, 5], start: [8, 5] } }]]);
+  const rows = [1, 2, 3].map((i) => ({ id: "movie:" + i, title: "T" + i, genres: [], media_type: "movie" }));
+  const g = new F.Funnel(rows, { feel: fl });
+  g.placeMap("feel", [2, 5], [8, 5]);
+  assert.deepEqual(g.alive(), ["movie:1", "movie:2"], "the start puts the darker-starting one first; it never pushes one back");
+  assert.equal(g.signals(), 1); assert.ok(g.answers()[0].includes("starts dark, ends bright"));
+  const back = g.back(); assert.ok(back.map && !back.spots.size && !back.starts.size);
+  const h = new F.Funnel(rows, { feel: fl }); h.placeMap("feel", null); assert.equal(h.signals(), 0); assert.equal(h.alive().length, 3, "skipped: nothing moves");
+  // a second map only about something new, once its scores are in and the films sit far apart on it
+  const sp = new Map(Array.from({ length: 10 }, (_, i) => ["movie:" + i, { map: { dot: [5, 5] }, space: { v: 3, trail: { dot: [5, 5, 5, 5, i % 2 ? 9 : 1, 5, 5, 5], start: [5, 5, 5, 5, 5, 5, 5, 5] } } }]));
+  const ids = [...sp.keys()];
+  assert.equal(FE.nextMap(ids, sp, ["feel"], ""), "heart"); assert.equal(FE.nextMap(ids, sp, ["feel"], "a funny love story"), null); assert.equal(FE.nextMap(ids, new Map(), ["feel"], ""), null);
+}
+console.log("opening map ok");

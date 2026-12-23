@@ -36,7 +36,8 @@ const FEEL_WISH = 0.5, FEEL_LEAD = -0.12, MAP_WHEN = 0.3;
 
 export class Funnel {
   /** titles: light rows (id, genres, year, runtime, original_language, votes, media_type); score: id -> number (higher = better). */
-  constructor(titles, { score = new Map(), media = "movie", limits = () => true, story = [], feel = new Map(), night = false, anchors = [] } = {}) {
+  constructor(titles, { score = new Map(), media = "movie", limits = () => true, story = [], feel = new Map(), night = false, anchors = [], wishText = "" } = {}) {
+    this.wishText = wishText;   // what they came for, so a second map isn't about something they already said
     this.anchors = anchors;   // films this person has seen and liked, shown beside a direction question's answers (never on movie night)
     this.titles = new Map(); this.order = []; this.joined = new Map();
     this.score = score; this.media = media; this.limits = limits;
@@ -80,18 +81,27 @@ export class Funnel {
   }
   /** The feeling their wish asked for ({spot, want, avoid}, usher/feel.js): a soft nudge, never a limit. */
   setFeel(target) { this.feelTarget = target && (target.spot || target.want?.length || target.avoid?.length) ? target : null; }
-  /** The map question, if it was asked. */
+  /** The map question, if it was asked (the first one: the opening map, and the only one rings are compared on). */
   mapStep() { return this.steps.find((s) => s.kind === "q" && s.map) || null; }
+  mapsAsked() { return this.steps.filter((s) => s.kind === "q" && s.map).map((s) => s.m || "feel"); }
+  /** (Dec 24 2026) the map they already answered (or skipped) while the films were loading: it counts as the first question. */
+  placeMap(key, spot, start = null) {
+    const step = this.pushMap(key);
+    if (!spot) { step.chosen = new Set(["*"]); step.closed = true; return step; }
+    this.answerSpot(step.id, spot, "me", true, start); return step;
+  }
   /** Someone put their ring on the map (who: "me" or a person on movie night). More rings add up; close ends the question. */
-  answerSpot(qid, spot, who = "me", close = true) {
+  answerSpot(qid, spot, who = "me", close = true, start = null) {
     const s = this.steps.find((x) => x.id === qid && x.map);
-    const p = Array.isArray(spot) ? [Math.min(9, Math.max(1, +spot[0])), Math.min(9, Math.max(1, +spot[1]))] : null;
+    const on = (v) => (Array.isArray(v) && v.length >= 2 && v.slice(0, 2).every((x) => Number.isFinite(+x)) ? [Math.min(9, Math.max(1, +v[0])), Math.min(9, Math.max(1, +v[1]))] : null);
+    const p = on(spot), st = on(start);
     if (!s || !p || p.some((v) => !Number.isFinite(v)) || (s.closed && s.chosen?.has("*"))) return null;
+    s.starts = s.starts || new Map(); if (st) s.starts.set(who, st); else s.starts.delete(who);
     s.spots.set(who, p); s.chosen = new Set(["placed"]); if (close) s.closed = true;
-    return { step: s, label: FE.spotWords(p) };
+    return { step: s, label: FE.mapWords(p, st, s.m) };
   }
   /** How many things they've told us (answers other than "doesn't matter", and their own words). */
-  signals() { return this.steps.filter((s) => (s.kind === "q" && !s.offer && !s.open && !s.meet && s.chosen?.size && !s.chosen.has("*")) || s.kind === "keep").length; }
+  signals() { return this.steps.filter((s) => (s.kind === "q" && !s.offer && !s.open && !s.meet && s.chosen?.size && !s.chosen.has("*")) || s.kind === "keep" || s.kind === "lead").length; }
 
   /** Everything in play, scored: { front: ids best first, back: ids best first, sc: id -> score, miss: id -> count }. */
   rank() {
@@ -102,8 +112,8 @@ export class Funnel {
     for (const s of this.steps) {
       if (s.kind === "q" && s.map && s.spots?.size && !s.chosen?.has("*")) {   // the rings: closer moves up, outside every ring moves back
         for (const id of ids) {
-          const r = FE.ringScore(FE.dotOf(this.feel.get(id)), s.spots.values(), s.mode || "all");
-          sc.set(id, sc.get(id) + r.add); if (r.miss) miss.set(id, miss.get(id) + 1);
+          const f = this.feel.get(id), r = FE.ringScore(FE.pointOf(f, s.m), s.spots.values(), s.mode || "all");
+          sc.set(id, sc.get(id) + r.add + FE.startScore(f, s.m, s.starts?.values())); if (r.miss) miss.set(id, miss.get(id) + 1);
         }
       } else if (s.kind === "q" && s.tags && s.chosen?.size && !s.chosen.has("*")) {
         const want = new Set([...s.chosen].map((l) => s.answers.indexOf(l)).filter((j) => j >= 0));
@@ -115,6 +125,9 @@ export class Funnel {
       } else if (s.kind === "keep") {
         (s.rank || []).forEach((id, i, all) => { if (sc.has(id)) sc.set(id, sc.get(id) + 0.8 * (1 - i / Math.max(1, all.length))); });
         for (const id of s.against || []) if (sc.has(id)) { sc.set(id, sc.get(id) - CLASH); miss.set(id, miss.get(id) + 1); }
+      } else if (s.kind === "lead") {   // (Dec 24 2026) what the Thinker found goes first, whatever was answered before it; later answers move it like any other
+        const m = Math.min(...ids.map((id) => miss.get(id))), t = Math.max(...ids.map((id) => sc.get(id)));
+        s.ids.forEach((id, i) => { if (sc.has(id)) { sc.set(id, t + 0.3 - 0.02 * i); miss.set(id, m); } });
       } else if (s.kind === "pass") {   // they saw these 3 and wanted to keep going: others get a turn up front (the 3 stay
         for (const id of s.ids || []) if (sc.has(id)) { sc.set(id, sc.get(id) - PASS); miss.set(id, miss.get(id) + 1); }   // on the wall, can come back)
       }
@@ -174,6 +187,11 @@ export class Funnel {
     const best = after ? null : this.bestWritten(front);
     // just me: the map only when it helps (the titles up front sit far apart on it) and story questions aren't doing better
     if (!after && !ms && n >= 2 && (!best || best.cost > MAP_WHEN) && FE.scored(front.slice(0, 16), this.feel) >= FE.SCORED_SHARE && FE.mapHelps(front, this.feel)) return this.pushMap();
+    // (Dec 24 2026) a second map, about something else, when the films up front sit far apart on it
+    const maps = this.mapsAsked();
+    if (!after && !this.night && maps.length === 1 && n >= 2 && (!best || best.cost > MAP_WHEN)) {
+      const k = FE.nextMap(front, this.feel, maps, this.wishText); if (k) return this.pushMap(k);
+    }
     if (best) {
       const f = this.extra[best.key];
       const step = { kind: "q", id: ++this.qid, facet: best.key, question: f.question, answers: f.answers, tags: f.tags, source: f.source,
@@ -187,14 +205,19 @@ export class Funnel {
       question: after ? "What's not quite right about these three?" : "", answers: [], options: [] };   // (Dec 16 2026, owner) the open "What else matters?" question is gone: this step is only the "thinking" moment before a tap question
     this.steps.push(step); return step;
   }
-  pushMap() {
-    const step = { kind: "q", id: ++this.qid, facet: "feel:map", map: true, source: "feel", question: "Where should it leave you?", answers: [], options: [], spots: new Map() };
+  pushMap(key = "feel") {
+    const step = { kind: "q", id: ++this.qid, facet: "feel:map" + (key === "feel" ? "" : ":" + key), map: true, m: key, starts: new Map(), source: "feel", question: "Where should it leave you?", answers: [], options: [], spots: new Map() };
     this.steps.push(step); return step;
   }
   /** Among the written questions not asked yet: the one whose answers split the titles up front most evenly. Looks at the
    *  top of the front when it's big (that's where the choice is). Null when none tells them apart. */
   bestWritten(front = this.alive()) {
     const asked = new Set(this.steps.filter((s) => s.kind === "q").map((s) => s.facet));
+    // what a map settled isn't asked again in words (the ending; the ride, when they drew it; the map's two directions)
+    for (const s of this.steps) if (s.map && s.chosen?.size && !s.chosen.has("*")) {
+      const m = FE.mapOf(s.m); if (m.y === "dark") asked.add("feel:ending"); if (s.starts?.size) asked.add("feel:ride");
+      asked.add(`feel:dir:${m.y}`); asked.add(`feel:dir:${m.x}`);
+    }
     const askedQs = this.steps.filter((s) => s.kind === "q" && !s.offer && !s.open);
     const top = front.slice(0, Math.max(12, Math.min(front.length, 40))), N = top.length;
     if (N < 2) return null;
@@ -248,7 +271,7 @@ export class Funnel {
     const s = this.steps[i];
     this.steps.splice(i + 1);
     delete s.chosen; delete s.said; s.closed = false; s.waiting = false;
-    if (s.map) { s.spots = new Map(); delete s.mode; }
+    if (s.map) { s.spots = new Map(); s.starts = new Map(); delete s.mode; }
     const m = this.mapStep(); if (m && !this.steps.some((x) => x.meet && x.chosen?.size)) delete m.mode;
     this.done = false;
     if (this.offeredAt > this.signals()) this.offeredAt = Math.max(-1, this.signals() - 2);
@@ -280,6 +303,7 @@ export class Funnel {
 
   /** Their own words: the picker's fits move up (best first), the ones that clearly clash move back. Nothing is removed. */
   keep(ids, rank = ids, against = []) { this.steps.push({ kind: "keep", ids: new Set(ids), rank, against }); }
+  lead(ids) { this.steps.push({ kind: "lead", ids: [...ids] }); }
   reject(id) { this.steps.push({ kind: "reject", id }); }
 
   /** The answers so far, in words (for the voice model, the picker and the final cards). */
@@ -288,7 +312,7 @@ export class Funnel {
   }
 
   /** The rings in words: "bright and slow" (one), or each person's on movie night. */
-  spotText(s) { const v = [...s.spots.values()]; return v.length === 1 ? FE.spotWords(v[0]) : s.mode === "mid" ? `halfway: ${FE.spotWords(FE.middle(v))}` : v.map(FE.spotWords).join(" / "); }
+  spotText(s) { const v = [...s.spots.values()]; return v.length === 1 ? FE.mapWords(v[0], [...(s.starts?.values() || [])][0] || null, s.m) : s.mode === "mid" ? `halfway: ${FE.spotWords(FE.middle(v))}` : v.map(FE.spotWords).join(" / "); }
   /** Everything asked so far and what came of it, newest first (so the picker never asks the same thing again, in any
    *  words): an answer, "doesn't matter", their own words, or skipped; and the offers they passed on. */
   asked(n = 20) {

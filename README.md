@@ -52,3 +52,12 @@ To hide the small address bar in the app, create a repo named `aakash10867.githu
   "target":{"namespace":"android_app","package_name":"io.github.aakash10867.movieswipe",
   "sha256_cert_fingerprints":["F7:E3:1D:D9:B6:E4:E8:94:C7:16:83:8C:98:8A:E3:48:82:E7:7B:BD:94:B8:E2:B8:19:A1:76:3B:21:CC:7C:49"]}}]
 ```
+
+## Usher's parts (Dec 24 2026)
+Voice (quick, light) → **Sorter** (`usher/sorter.js`; unclear ones go to `usher-brain` "sort") → one specialist. Before anything moves, what they said is an answer, a new wish, a question, a command, small talk or something odd.
+- **Finder** `usher-pick`: reads the wish once they've stopped talking, and again if it grows; a new wish mid-questions is read again and what fits joins the wall.
+- **Film expert** (`about_title`, `play_trailer` in app.js): facts from the app, never from the voice model's memory.
+- **Thinker** `usher-brain` "think": odd requests; one or two rounds of lookups (catalogue, subject, person, facts, similar), then every pick is scored against the request. It never changes anything itself.
+- **Library**, **Lost & Found**, **Movie Night**: as before. Only app.js moves the wall.
+- **Opening map**: on screen while films load. Tap = where it leaves you, drag = start → end (`MAPS` in `usher/feel.js`). The other four maps join by themselves once 70% of titles have v3 feel scores.
+- A genre is banned only when their own words name it (`namedBan`). `tests/usher-sorter.test.mjs` replays things really said: add to it whenever Usher mishears.

@@ -34,3 +34,12 @@ B.applyPatch(k, { fresh_start: true, note: "a slow romance", core: true });   //
 assert.equal(B.askText(k), "a slow romance");
 assert.equal(B.notesForPicker(B.newBrief()).length, 0);
 console.log("usher brief: all good");
+
+// (Dec 24 2026) the wish said again with more on the end replaces the shorter one
+{
+  const { newBrief: nb, applyPatch: ap, askText: at } = await import("../usher/brief.js");
+  const b = nb("movie");
+  for (const n of ["very romantic", "very romantic, very comedy", "very romantic, very comedy, English language, Christmas as well"]) ap(b, { note: n, core: true });
+  if (at(b) !== "very romantic, very comedy, English language, Christmas as well" || b.notes.length !== 1) throw new Error("wish kept three times: " + at(b));
+  console.log("growing wish ok");
+}

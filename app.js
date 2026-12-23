@@ -4740,6 +4740,7 @@ const hushed = () => !!(U.quiet && U.fun && !U.final && !U.fun.open()?.offer);
 const uSay = (text) => { const t = U.talk; if (!t || !text || hushed()) return; (t.say || t.nudge)(text); };
 const uSayNow = (text) => { const t = U.talk; if (!t || !text || hushed()) return; (t.sayNow || t.say || t.nudge)(text); };
 const uHush = () => U.talk?.hush?.();
+const uSayAny = (text) => { const t = U.talk; if (t && text) (t.sayNow || t.say || t.nudge)(text); };   // they asked something: the quiet while questions show doesn't apply
 // (Dec 16 2026, owner: don't turn the mic off) the mic stays as they set it (Mute / Unmute is always there); while the
 // questions are on screen, silence is normal, so the talk doesn't ask "Still there?"
 function applyMic() {
@@ -4786,6 +4787,8 @@ function warmUsher() {
   import("./usher/brief.js?v=" + Date.now()).then((m) => { B = B || m; }).catch(() => {});
   import("./usher/funnel.js?v=" + Date.now()).then((m) => { F = F || m; }).catch(() => {});
   import("./usher/feel.js?v=" + Date.now()).then((m) => { FE = FE || m; }).catch(() => {});
+  import("./usher/sorter.js?v=" + Date.now()).then((m) => { ST = ST || m; }).catch(() => {});
+  mapsReady();
 }
 $("btn-usher").onclick = () => { if (U.talk || U.paused) return $("usher").classList.remove("hidden"); uShow("u-start"); $("usher").classList.remove("hidden"); warmUsher(); };
 $("u-close").onclick = () => (U.paused && !U.talk ? $("usher").classList.add("hidden") : closeUsher());
@@ -4807,6 +4810,8 @@ async function startUsher(mode, find = null) {
   B = B || await import("./usher/brief.js?v=" + Date.now());
   F = F || await import("./usher/funnel.js?v=" + Date.now());
   FE = FE || await import("./usher/feel.js?v=" + Date.now()).catch(() => null);
+  ST = ST || await import("./usher/sorter.js?v=" + Date.now()).catch(() => null);
+  U.pre = null; U.thinking = false; U.wishAt = 0; U.lastWordAt = 0; mapsReady();
   U.brief = loadBrief(); U.qs = null; U.fun = null; U.final = null; U.why = new Map(); U.wall = null; U.agreed = new Set();
   buildWall($("u-wall"), []); $("u-count").textContent = "";   // the wall starts empty; their first words fill it (fillWall)
   if (mode === "find") { await lfStartState(); if (find?.media) U.lf.setMedia(find.media === "series" ? "tv" : "movie"); }
@@ -4947,6 +4952,15 @@ async function usherCall(name, a) {
   try {
     if (U.mode === "find" && ["remember", "verdict", "answer"].includes(name)) return await lfCall(name, a);
     if (name === "open_lost_found") return await lfFromJustMe(a);
+    // (Dec 24 2026) the film expert and the Thinker, and a question passed on as if it were a wish
+    if (name === "about_title") return await aboutTitle(a);
+    if (name === "play_trailer") return await usherTrailer(a);
+    if (name === "think") { U.voiceActAt = Date.now(); return thinkCall(a); }
+    if (name === "update_brief" && a.note && !a.fresh_start && ST && U.fun && U.wall === "ready") {
+      const k = ST.sortLocal(a.note, U.fun.open());
+      if (k.kind === "ask" && k.sure) return { ok: true, nothing_changed: true, next: "That was a question, not a wish, so nothing on screen moved. Answer it now, out loud, in one or two short sentences (about a film: call about_title first)." };
+      if (k.kind === "odd" && k.sure) return thinkCall({ request: a.note });
+    }
     if (["update_brief", "answer"].includes(name) && routedJustNow(a.note || a.option)) return { ok: true, next: "The app has already put what they said on the card. Say \"Got it\" at most, or nothing." };
     if (["update_brief", "answer", "add_to_list", "move_in_library", "recommend"].includes(name)) U.voiceActAt = Date.now();
     if (name === "update_brief") return await uUpdateBrief(a);
@@ -5035,6 +5049,9 @@ async function uUpdateBrief(a) {
   if (a.fresh_start && U.fun && (!String(a.note || "").trim() || (sayIntent(a.note) === "more" && String(a.note).trim().split(/\s+/).length <= 7))) delete a.fresh_start;
   const q0 = U.fun?.open();
   if (a.note && q0?.about && !a.fresh_start) a.note = aboutNote(q0, a.note);   // what's not right about the 3 they passed on
+  // (Dec 24 2026) a genre is ruled out only when they said so themselves
+  if (Array.isArray(a.never_genres)) a.never_genres = a.never_genres.filter((g) => saidNo(g, a.note));
+  if (a.note) U.wishAt = Date.now();
   const p = { ...a, core: !U.fun || U.wall === "filling" || !!a.fresh_start };   // the wish they came with (see usher/brief.js)
   if (Array.isArray(a.reject_ids)) p.reject_ids = a.reject_ids.map(fromShort).filter(Boolean);
   const media = U.brief.media;
@@ -5108,6 +5125,7 @@ async function uRecommend(a = {}) {   // without a wall (it couldn't be built): 
 // =====================================================================================================================
 let F = null; // the funnel module, loaded with Usher
 let FE = null; // how it feels, inside Usher (usher/feel.js)
+let ST = null; // the Sorter: what kind of thing did they just say (usher/sorter.js)
 const WALL_COLS = "id,tmdb_id,media_type,title,year,poster_path,rating,genres,runtime,original_language,votes,cast_names,directors,cert,mature,keywords,providers";
 const LANGN = { en: "English", hi: "Hindi", ta: "Tamil", te: "Telugu", ml: "Malayalam", ko: "Korean", ja: "Japanese", fr: "French", es: "Spanish" };
 // who counts and what may go on the wall: every person in play counts the same (Just Me: only you; Movie Night: everyone)
@@ -5129,7 +5147,8 @@ function wallRules(fresh) {
 function wallReady(set, score, story = []) {
   for (const t of set) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
   const anchors = U.mode === "night" ? [] : likedAnchors(U.brief.media);
-  U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t), story, feel: FEEL.got, night: U.mode === "night" && !!FE, anchors });
+  U.fun = new F.Funnel(set, { score, media: U.brief.media, limits: (t) => B.passesHard(U.brief, t), story, feel: FEEL.got, night: U.mode === "night" && !!FE, anchors, wishText: B.askText(U.brief) });
+  placePre();
   if (FE && anchors.length) feelRead(anchors.map((a) => a.id)).catch(() => {});
   if (FE) { feelWall(set.map((t) => t.id)); applyFeelWish(U.fun); }
   U.final = null; U.wallFrom = set.length; U.wall = "ready"; U.ahead = new Map(); U.logged = new Set();
@@ -5188,22 +5207,130 @@ async function applyFeelWish(fun) {
 }
 // the map: across slow to fast, down bright to dark (the same as the Feel button), drawn 100 x 60
 const RING_C = ["#ffffff", "#ff5c8a", "#2ec4b6", "#f6b73c", "#5b8def"];
-const padXY = (p) => [4 + (p[1] - 1) / 8 * 92, 4 + (p[0] - 1) / 8 * 52];
-function feelPad({ dots = [], rings = [], pick = null, nums = [], cls = "" } = {}) {
-  const r = FE?.RING || 1.5, rx = r / 8 * 92, ry = r / 8 * 52;
-  const ring = (p, c, dash) => { const [x, y] = padXY(p); return `<ellipse class="fm-ring" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" style="--rc:${c}"${dash ? ' stroke-dasharray="2 1.5"' : ""}/>`; };
-  return `<div class="fm upad ${cls}"><div class="fm-bg"></div><svg class="fm-svg" viewBox="0 0 100 60" aria-hidden="true">
-    <g class="fm-dots">${dots.map((p) => { const [x, y] = padXY(p); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r=".9"/>`; }).join("")}</g>
-    ${rings.map((g) => ring(g.p, g.c, g.dash)).join("")}${pick ? ring(pick, "#ffffff") + (() => { const [x, y] = padXY(pick); return `<circle class="fm-pin" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.6"/>`; })() : ""}
-    ${nums.map((n) => { const [x, y] = padXY(n.p); return `<g class="fm-num"><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2"/><text x="${x.toFixed(1)}" y="${(y + 1.2).toFixed(1)}">${esc(n.t)}</text></g>`; }).join("")}
-  </svg><span class="fm-ax fm-l">Bright</span><span class="fm-ax fm-h">Dark</span><span class="fm-ax fm-c">Slow</span><span class="fm-ax fm-i">Fast</span></div>`;
+const mapSpec = (key) => FE?.mapOf?.(key) || { down: true, ax: ["Bright", "Dark", "Slow", "Fast"] };
+const padXY = (p, key = "feel") => { const v = (p[0] - 1) / 8; return [4 + (p[1] - 1) / 8 * 92, 4 + (mapSpec(key).down ? v : 1 - v) * 52]; };
+// the way they drew: a hollow ring where it starts, a curve, the pin and its ring where it leaves you
+function padMark(end, start, key) {
+  if (!end) return "";
+  const r = FE?.RING || 1.5, rx = r / 8 * 92, ry = r / 8 * 52, [x, y] = padXY(end, key);
+  let way = "";
+  if (start) {
+    const [a, b] = padXY(start, key), mx = (a + x) / 2 - (y - b) * 0.16, my = (b + y) / 2 + (x - a) * 0.16;
+    way = `<path class="fm-way" pathLength="1" d="M${a.toFixed(1)} ${b.toFixed(1)} Q${mx.toFixed(1)} ${my.toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)}"/><circle class="fm-from" cx="${a.toFixed(1)}" cy="${b.toFixed(1)}" r="2"/>`;
+  }
+  return `<ellipse class="fm-ring" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" style="--rc:#ffffff"/>${way}<circle class="fm-pin" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.8"/>`;
+}
+const dotMarks = (dots, key) => dots.map((p) => { const [x, y] = padXY(p, key); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r=".9"/>`; }).join("");
+function feelPad({ dots = [], rings = [], pick = null, start = null, nums = [], cls = "", key = "feel" } = {}) {
+  const r = FE?.RING || 1.5, rx = r / 8 * 92, ry = r / 8 * 52, m = mapSpec(key);
+  const ring = (p, c, dash) => { const [x, y] = padXY(p, key); return `<ellipse class="fm-ring" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" style="--rc:${c}"${dash ? ' stroke-dasharray="2 1.5"' : ""}/>`; };
+  // until they've used it a couple of times, a finger shows what a drag does (no words needed)
+  const ghost = cls.includes("tap") && !pick && Number(store.get("mapUsed") || 0) < 2
+    ? `<g class="fm-ghost"><path pathLength="1" d="M26 42 Q44 38 68 18"/><circle class="fg-a" cx="26" cy="42" r="2"/><g class="fg-f"><circle r="4.6"/><circle r="2.4"/></g></g>` : "";
+  return `<div class="fm upad ${cls}" data-m="${esc(key)}"${m.ft ? ` style="--ft:${m.ft};--fb:${m.fb}"` : ""}><div class="fm-bg"></div><svg class="fm-svg" viewBox="0 0 100 60" aria-hidden="true">
+    <g class="fm-dots">${dotMarks(dots, key)}</g>
+    ${rings.map((g) => ring(g.p, g.c, g.dash)).join("")}${ghost}<g class="fm-live">${padMark(pick, start, key)}</g>
+    ${nums.map((n) => { const [x, y] = padXY(n.p, key); return `<g class="fm-num"><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2"/><text x="${x.toFixed(1)}" y="${(y + 1.2).toFixed(1)}">${esc(n.t)}</text></g>`; }).join("")}
+  </svg><span class="fm-ax fm-l">${m.ax[0]}</span><span class="fm-ax fm-h">${m.ax[1]}</span><span class="fm-ax fm-c">${m.ax[2]}</span><span class="fm-ax fm-i">${m.ax[3]}</span></div>`;
 }
 function padSpot(el, e) {
   const b = el.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * 100, y = (e.clientY - b.top) / b.height * 60;
-  const c = (v) => Math.round(Math.min(9, Math.max(1, v)) * 10) / 10;
-  return [c(1 + (y - 4) / 52 * 8), c(1 + (x - 4) / 92 * 8)];
+  const c = (v) => Math.round(Math.min(9, Math.max(1, v)) * 10) / 10, v = (y - 4) / 52;
+  return [c(1 + (mapSpec(el.dataset.m).down ? v : 1 - v) * 8), c(1 + (x - 4) / 92 * 8)];
 }
-const frontDots = () => (U.fun?.alive() || []).slice(0, 40).map((id) => FE?.dotOf(FEEL.got.get(id))).filter(Boolean);
+// (Dec 24 2026, owner: "place the pointer of where we want the movies to start or end, or maybe both") one gesture for both:
+// a tap says where it should leave you; a drag draws from how it starts to how it leaves you. moved(end, start) follows the
+// finger, placed(end, start) comes when it lifts.
+function wirePad(pad, { moved = () => {}, placed = () => {}, live = () => {} } = {}) {
+  if (!pad) return;
+  let from = null, at = null, x0 = 0, y0 = 0, drag = false;
+  const draw = () => { const g = pad.querySelector(".fm-live"); if (g) g.innerHTML = padMark(at, drag ? from : null, pad.dataset.m); };
+  pad.onpointerdown = (e) => {
+    if (e.button) return;
+    e.preventDefault(); try { pad.setPointerCapture(e.pointerId); } catch { /* the tap still works */ }
+    from = at = padSpot(pad, e); x0 = e.clientX; y0 = e.clientY; drag = false; live(true);
+    pad.querySelector(".fm-ghost")?.remove(); draw(); moved(at, null);
+  };
+  pad.onpointermove = (e) => {
+    if (!from) return;
+    if (!drag && Math.hypot(e.clientX - x0, e.clientY - y0) > 22) { drag = true; buzz("tick"); }
+    if (drag) { at = padSpot(pad, e); draw(); moved(at, from); }
+  };
+  const up = (ok) => () => {
+    if (!from) return;
+    const s = drag ? from : null, p = at; from = null; live(false);
+    if (ok) { buzz("select"); store.set("mapUsed", Number(store.get("mapUsed") || 0) + 1); }
+    placed(p, s);
+  };
+  pad.onpointerup = up(true); pad.onpointercancel = up(false);
+}
+const frontDots = (key = "feel") => (U.fun?.alive() || []).slice(0, 40).map((id) => FE?.pointOf(FEEL.got.get(id), key)).filter(Boolean);
+// are the other four maps scored for most titles yet? (they fill in the background; until then only Bright-Dark x Slow-Fast)
+async function mapsReady() {
+  if (U.mapsAt && Date.now() - U.mapsAt < 600000) return;
+  U.mapsAt = Date.now();
+  try {
+    const n = (f) => f(sb.from("titles").select("id", { count: "exact", head: true })).then((x) => x.count || 0);
+    const [all, on] = await Promise.all([n((q) => q), n((q) => q.eq("feel->space->>v", "3"))]);
+    U.mapsAll = all > 0 && on / all >= 0.7;
+  } catch { U.mapsAll = false; }
+}
+// ---------- the opening map: on screen while the films load ----------
+function openPre() {
+  if (!FE || U.mode === "find" || U.pre) return;
+  const group = U.mode === "night" && (U.joiners?.size || 0) > 0;
+  U.pre = { m: group ? "feel" : FE.openingMap(B.askText(U.brief), { all: !!U.mapsAll }), p: null, s: null, off: false, note: null };
+  narrate("While they wait there's a small map on their screen: a tap on it says how the film should leave them, a drag draws how it starts and how it ends.");
+  renderQ();
+}
+const MAP_Q = "Where should it leave you?";
+const mapSays = (p, s, key) => { const b = s && FE.spotWords(s, key), e = FE.spotWords(p, key), w = b && b !== e ? `${b} → ${e}`.replaceAll(" and ", " & ") : e; return w.charAt(0).toUpperCase() + w.slice(1); };
+function renderPre(box) {
+  const pre = U.pre, key = "pre:" + pre.m;
+  box.classList.remove("hidden", "thinking");
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.innerHTML = `<div class="q-main"><div class="q-text">${pre.p ? esc(mapSays(pre.p, pre.s, pre.m)) : MAP_Q}</div></div>
+    ${feelPad({ pick: pre.p, start: pre.s, cls: "tap", key: pre.m })}<button class="q-row any q-anyrow"><span class="q-l">Doesn't matter</span></button>`;
+  if (!RM.matches) box.animate?.([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "cubic-bezier(.2,.8,.2,1)" });
+  const say = box.querySelector(".q-text");
+  wirePad(box.querySelector(".upad.tap"), {
+    moved: (p, s) => { say.textContent = mapSays(p, s, pre.m); },
+    live: (on) => { pre.live = on; if (on) U.talk?.active?.(); },
+    placed: (p, s) => { if (U.pre !== pre) return; pre.p = p; pre.s = s; preNote(pre); },
+  });
+  box.querySelector(".q-anyrow").onclick = () => { if (U.pre !== pre) return; pre.off = true; pre.p = pre.s = null; preNote(pre); buzz("select"); renderQ(); };
+  preDots();
+}
+// their spot goes into the wish at once, so the search outside the app already knows it
+function preNote(pre) {
+  if (pre.note) U.brief.notes = U.brief.notes.filter((n) => n.text !== pre.note);
+  pre.note = pre.p ? `How it should feel: ${FE.mapWords(pre.p, pre.s, pre.m)}` : null;
+  if (pre.note) B.applyPatch(U.brief, { note: pre.note });
+  saveBrief(); renderBrief();
+}
+// the films already on the wall show as faint dots behind their finger
+function preDots() {
+  const ids = [...$("u-wall").children].map((e) => e.dataset.id).filter(Boolean); if (!ids.length || !U.pre) return;
+  feelRead(ids).catch(() => {}).then(() => {
+    const pre = U.pre, g = pre && $("u-q").dataset.key === "pre:" + pre.m && $("u-q").querySelector(".fm-dots"); if (!g) return;
+    g.innerHTML = dotMarks(ids.map((id) => FE.pointOf(FEEL.got.get(id), pre.m)).filter(Boolean), pre.m);
+  });
+}
+// the wall is ready: an answered map counts as the first question; one they haven't touched stays on screen as the first
+function placePre() {
+  const pre = U.pre; U.pre = null;
+  if (!FE || !pre || U.mode === "find") return;
+  if (U.mode === "night" && (U.joiners?.size || 0) > 0) {   // movie night: everyone's ring; yours is already there
+    const s = U.fun.pushMap("feel"); if (pre.p && pre.m === "feel") U.fun.answerSpot(s.id, pre.p, "me", false, pre.s); return;
+  }
+  if (pre.live) { const s = U.fun.pushMap(pre.m); U.mapPick = { id: s.id, p: pre.p, s: pre.s }; return; }
+  if (!pre.p && !pre.off) { U.fun.pushMap(pre.m); return; }
+  const s = U.fun.placeMap(pre.m, pre.p, pre.s);
+  if (pre.note) s.note = pre.note;
+  logStep("question", MAP_Q, [pre.m], "map first");
+  logStep("answer", `${MAP_Q} → ${pre.p ? U.fun.spotText(s) : "doesn't matter"}`, [], "tap");
+}
 // who has a ring on the map: you first, then the people who joined (movie night)
 function ringPeople(q) {
   const ppl = [["me", "You"], ...[...(U.joiners || new Map())].map(([id, n]) => [id, String(n || "Someone").split(" ")[0]])];
@@ -5213,34 +5340,37 @@ function mapBody(q) {
   const night = U.mode === "night" && (U.joiners?.size || 0) > 0;
   if (night) {
     const ppl = ringPeople(q), mine = q.spots.get("me");
-    return `${feelPad({ dots: frontDots(), pick: mine, cls: "tap" })}
+    return `${feelPad({ dots: frontDots(q.m), pick: mine, start: q.starts?.get("me"), cls: "tap", key: q.m })}
       <div class="fm-who">${ppl.map((x) => `<span class="${x.p ? "on" : ""}" style="--rc:${x.c}">${x.p ? "✓" : "…"} ${esc(x.name)}</span>`).join("")}</div>
       <div class="q-tools"><button class="q-done btn sm fm-go"${mine ? "" : " disabled"}>Show rings</button></div>
       <button class="q-row any q-anyrow" data-o="Doesn't matter"><span class="q-l">Doesn't matter</span></button>`;
   }
-  const pick = U.mapPick?.id === q.id ? U.mapPick.p : null;
-  return `${feelPad({ dots: frontDots(), pick, cls: "tap" })}
-    <div class="q-tools"><button class="q-done btn sm fm-go"${pick ? "" : " disabled"}>${pick ? "Use this spot" : "Tap a spot"}</button></div>
+  const pick = U.mapPick?.id === q.id ? U.mapPick : null;
+  return `${feelPad({ dots: frontDots(q.m), pick: pick?.p, start: pick?.s, cls: "tap", key: q.m })}
+    <div class="q-tools"><button class="q-done btn sm fm-go"${pick?.p ? "" : " disabled"}>Use this</button></div>
     <button class="q-row any q-anyrow" data-o="Doesn't matter"><span class="q-l">Doesn't matter</span></button>`;
 }
 function wireMap(box, q) {
-  const pad = box.querySelector(".upad.tap"), go = box.querySelector(".fm-go");
+  const go = box.querySelector(".fm-go"), say = box.querySelector(".q-text");
   const night = U.mode === "night" && (U.joiners?.size || 0) > 0;
-  if (pad) pad.onclick = (e) => {
-    if (U.fun?.open()?.id !== q.id) return;
-    const p = padSpot(pad, e);
-    if (night) return mapAnswer(q.id, p, false);
-    U.mapPick = { id: q.id, p }; renderQ();
-  };
+  wirePad(box.querySelector(".upad.tap"), {
+    moved: (p, s) => { if (say) say.textContent = mapSays(p, s, q.m); },
+    live: (on) => { if (on) U.talk?.active?.(); },
+    placed: (p, s) => {
+      if (U.fun?.open()?.id !== q.id) return;
+      if (night) return mapAnswer(q.id, p, false, "me", s);
+      U.mapPick = { id: q.id, p, s }; if (go) go.disabled = false;
+    },
+  });
   if (go) go.onclick = () => {
     if (night) return ringsDone(q);
-    if (U.mapPick?.id === q.id) mapAnswer(q.id, U.mapPick.p, true);
+    if (U.mapPick?.id === q.id && U.mapPick.p) mapAnswer(q.id, U.mapPick.p, true, "me", U.mapPick.s);
   };
 }
-async function mapAnswer(qid, spot, close = true, who = "me") {
+async function mapAnswer(qid, spot, close = true, who = "me", start = null) {
   const q = U.fun?.open(); if (!q?.map || q.id !== qid) return;
   if (who === "me") { U.talk?.active?.(); uHush(); }
-  const was = snapFront(), r = U.fun.answerSpot(qid, spot, who, close);
+  const was = snapFront(), r = U.fun.answerSpot(qid, spot, who, close, start);
   if (!r) return;
   if (!close) {   // movie night: rings come in from each phone; they show together once everyone has one
     paintWall(); nightWall();
@@ -5300,9 +5430,48 @@ async function startWall({ fresh = false, first = [], gen = U.fillGen } = {}) {
 // picker reads what kind of wish it is and what to look for, every title that truly fits goes on the wall (their saved ones
 // that fit first, only because they load at once; then the app's; then fresh ones from outside), and the questions are
 // written for the stories on this wall. A wish that grows while the wall fills starts the fill again with all of it.
+const SETTLE_MS = 1500;   // no new word for this long: they've finished (8 s at most)
+async function wishSettled(stale) {
+  const t0 = Date.now();
+  while (!stale() && Date.now() - t0 < 8000 && Date.now() - Math.max(U.lastWordAt || 0, U.wishAt || 0) < SETTLE_MS) await new Promise((r) => setTimeout(r, 150));
+}
+// they asked for something new after the wall was built: their whole wish is read again (what every film must give them),
+// what fits joins up front, and the rest is put in order for it. Nothing leaves the wall.
+async function refreshWish(still = null) {
+  const fun = U.fun; if (!fun) return false;
+  const media = U.brief.media, on = new Set(fun.order), ok0 = () => U.fun === fun && (!still || still());
+  try {
+    const { ok, score } = wallRules(false), seen = seenIds();
+    const r = await fn({ media_type: media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night", wall: "near", small: true,
+      exclude: [...on].slice(0, 400), agreed: [...(U.agreed || [])].filter((id) => !on.has(id) && id.startsWith(media + ":")).slice(0, 300) }, "usher-pick");
+    if (!ok0()) return false;
+    if (r?.specific && r.need) {
+      U.wish = { kind: r.kind || "other", look_for: r.look_for || "", need: r.need };
+      logStep("wish", `read again: ${String(U.brief.notes.at(-1)?.text || "").slice(0, 80)} → need: ${r.need.need}`, (r.need.layers || []).map((l) => l.says), "need");
+      for (const x of r.ids || []) if (x.why) U.why.set(x.id, x.why);
+      const ids = (r.ids || []).map((x) => x.id).filter((id) => !on.has(id) && !seen.has(id)).slice(0, 10);
+      if (ids.length) {
+        const { data } = await sb.from("titles").select(WALL_COLS + ",overview").in("id", ids); if (!ok0()) return false;
+        const by = new Map((data || []).map((t) => [t.id, t]));
+        const rows = ids.map((id) => by.get(id)).filter((t) => t && ok(t)).slice(0, Math.max(0, (F.CAP || 40) + 8 - fun.all().length));
+        joinWall(fun, rows, score);
+      }
+    }
+  } catch (e) { console.warn("wish again:", e.message); }
+  if (!ok0()) return false;
+  return await rankBoost(still);
+}
+// titles that join a finished wall near the top
+function joinWall(fun, rows, score = () => 0) {
+  if (!rows.length) return;
+  const rk = fun.rank(), top = Math.max(...rk.front.slice(0, 3).map((id) => rk.sc.get(id) || 0), 1);
+  for (const t of rows) if (!S.titles.has(t.id)) S.titles.set(t.id, t);
+  fun.addTitles(rows, new Map(rows.map((t, i) => [t.id, top - 0.05 * i + 0.2 * score(t)])));
+  addTiles(rows); feelWall(rows.map((t) => t.id), fun);
+}
 async function fillWall({ fresh = false } = {}) {
   const gen = ++U.fillGen, stale = () => gen !== U.fillGen;
-  U.wall = "filling"; U.fun = null; U.final = null; U.why = new Map(); U.refill = false; U.wish = null; U.feelWish = null; U.busyMore = false; U.toldBusy = false;
+  U.wall = "filling"; U.fun = null; U.final = null; U.pre = null; U.why = new Map(); U.refill = false; U.wish = null; U.feelWish = null; U.busyMore = false; U.toldBusy = false;
   const grid = $("u-wall"); buildWall(grid, []); renderQ();
   fillSteps(0); narrateStart(gen);
   try {
@@ -5315,8 +5484,22 @@ async function fillWall({ fresh = false } = {}) {
     const kindW = media === "tv" ? "series" : "films", wishW = (B.askText?.(U.brief) || (U.brief.notes || []).slice(-3).map((x) => x.text).join(" ")).slice(0, 220);
     narrate(`What they asked for: "${wishW}". First, their ${agreedIds.length ? `${agreedIds.length} saved ${kindW} are` : `${kindW} in the app are`} being checked for ones that truly fit.`);
     const base = { media_type: media, notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief), langs: U.brief.hard.langs, group: U.mode === "night" };
-    const near = await fn({ ...base, wall: "near", small: true, agreed: agreedIds.slice(0, 400) }, "usher-pick");
-    if (stale()) return { stale: true };
+    // (Dec 24 2026) he said "very romantic, very comedy, English, Christmas" and the wall was built from "very romantic": the
+    // reading waits until they've stopped talking, and starts again with all of it if they say more before it's back
+    let near = null;
+    for (let k = 0; k < 3; k++) {
+      await wishSettled(stale); if (stale()) return { stale: true };
+      openPre();
+      const said = B.askText(U.brief), more = { on: false };
+      base.notes = B.notesForPicker(U.brief); base.limits = B.limitsText(U.brief); base.langs = U.brief.hard.langs;
+      const reading = fn({ ...base, wall: "near", small: true, agreed: agreedIds.slice(0, 400) }, "usher-pick");
+      reading.catch(() => {});
+      const grew = k < 2 ? (async () => { while (!stale() && !more.on) { if (B.askText(U.brief) !== said) return "grew"; await new Promise((r) => setTimeout(r, 250)); } return new Promise(() => {}); })() : new Promise(() => {});
+      const got = await Promise.race([reading, grew]); more.on = true;
+      if (stale()) return { stale: true };
+      if (got !== "grew") { near = got; break; }
+    }
+    U.pendingNote = false;
     // (Dec 21 2026, owner: "find out what this person is talking about, and that is the thing which needs to be satisfied")
     // the core need the picker read from their words goes with every later call (more titles, questions, their answers),
     // and every title that joins is checked against it on the server. No model to check with: say so, show nothing unchecked.
@@ -5356,11 +5539,13 @@ async function fillWall({ fresh = false } = {}) {
     let earlyDone = false;
     const early = nearN >= 8 ? writeQuestions(set, base, { quiet: true }).finally(() => { earlyDone = true; }) : null;
     await growWall(set, gen); if (stale()) return { stale: true };
+    preDots();
     let more = [];
     if (set.length < F.START) {
       fillSteps(1); narrate(`${nearN} on the wall so far. Now looking beyond the app for more ${kindW} like this, ones they may not know yet.`);
       const have = new Set(set.map((t) => t.id)), seen = seenIds();
       const avoid = [...set, ...[...seen].map((id) => S.titles.get(id)).filter(Boolean)].map(nameYear).slice(0, 150);
+      base.notes = B.notesForPicker(U.brief);   // the spot on the map, if they've put one, steers this search
       const r = await fn({ ...base, wall: "fresh", need: F.START - set.length, avoid, kind: U.wish?.kind, look_for: U.wish?.look_for }, "usher-pick").catch(() => ({ cands: [], busy: true }));
       if (stale()) return { stale: true };
       more = (r?.cands || []).filter((t) => !have.has(t.id) && !seen.has(t.id) && ok(t)).slice(0, F.START - set.length);
@@ -5687,10 +5872,17 @@ function pivotApply(q, label) {
 // their words (how recent, how long, language, genres ruled out) become limits: titles that break them leave the running
 // (still on the wall, never picked or asked about), the open card is redone if it shows one, and when fewer than 3 are
 // left the app finds more that meet them before anything is offered. Mood and story stay with the picker, by meaning.
+// (Dec 24 2026) "Laughing my ass out" had banned Drama, Romance, Family and History: only their own "no <genre>" bans one
+function saidNo(genre, note = "") {
+  if (!ST) return false;
+  const lines = (U.lines || []).filter((l) => l.role === "you").slice(-8).map((l) => l.text);
+  return ST.namedBan([note, ...lines, ST.ownWords(U.brief?.notes)].join(" | "), genre);
+}
 function applyLimits(lim, fun) {
   // (Dec 16 2026) a genre they came for is never ruled out by the picker's reading of a later answer ("no Comedy" turned
   // up after Keep going when he'd asked for an absurd comedy); they can still rule it out themselves, by voice
   if (Array.isArray(lim?.never_genres)) lim = { ...lim, never_genres: lim.never_genres.filter((g) => !B.clashesWithAsk?.(U.brief, g)) };
+  if (Array.isArray(lim?.never_genres)) lim = { ...lim, never_genres: lim.never_genres.filter((g) => saidNo(g)) };
   const before = B.limitsText(U.brief);
   B.applyPatch(U.brief, lim);
   const now = B.limitsText(U.brief); if (now === before) return;
@@ -5907,7 +6099,7 @@ async function afterFill(r) {
   if (!U.talk) return;
   if (U.pendingNote && U.fun) {   // they said more while the wall filled: read the wall for it first (the clock waits)
     U.pendingNote = false;
-    await busyWhile(rankBoost());
+    await busyWhile(refreshWish());   // (Dec 24 2026) all of the wish is read again, not only the order
     if (!U.talk || !U.fun) return;
     await funAfter();   // the card's first question stays (Usher hasn't said it yet); only the wall moved
   }
@@ -5930,7 +6122,7 @@ async function afterFill(r) {
 // screen, a recorded line in Usher's voice says so (after whatever Usher is saying ends, never over it); the model is only
 // told what happened. Without the recording (or if Usher keeps talking), the model says it live as before.
 const FIRST_Q_CLIP = "load1-Kore-en-9.m4a";
-const QUIET_RULE = `Stay quiet from here: never read a question out loud, never ask one, never tell them to type. If they answer out loud, the app passes it to the card itself; say "Got it" at most.`;
+const QUIET_RULE = `Stay quiet from here: never read a question out loud, never ask one, never tell them to type. If they answer out loud, the app passes it to the card itself; say "Got it" at most. But if they ASK you something (what a word means, about a film, anything), always answer it, in one or two short sentences.`;
 // (Dec 16 2026, owner: the card was up 30 s before its line) the line starts the moment the card is on screen
 // (wallReady), straight from the phone: no waiting for Usher to finish everything it has queued and no asking the model
 function firstQLine() {
@@ -5977,7 +6169,7 @@ async function funAnswerAll(labels) {
 }
 // (Dec 15 2026, owner: "I can type as well") their own words for the question on screen: the next question shows at once;
 // the picker reads the wall for those words in the background and the wall moves when it's done (nothing waits on it)
-async function typeAnswer(text, { via = "typed", noted = false } = {}) {
+async function typeAnswer(text, { via = "typed", noted = false, kind = null } = {}) {
   text = String(text || "").trim().slice(0, 200);
   if (!text || !U.fun || U.final || !U.talk) return;
   U.talk.active?.(); if (via !== "voice") uHush();
@@ -5990,7 +6182,9 @@ async function typeAnswer(text, { via = "typed", noted = false } = {}) {
   const step = q, fun = U.fun;
   const r = await funAfter(snapFront());
   if (r.next && !hushed()) uSayNow(`(App: they typed: "${text}". ${r.next})`);
-  busyWhile(rankBoost(() => U.fun === fun && (!step || step.said === text.slice(0, 140)))).then(() => {
+  const still = () => U.fun === fun && (!step || step.said === text.slice(0, 140));
+  kind = kind || ST?.sortLocal(text, step)?.kind;
+  busyWhile(kind === "wish" ? refreshWish(still) : rankBoost(still)).then(() => {
     if (U.fun !== fun || U.final) return;
     paintWall(); nightWall(); maybeAddMore();
   });
@@ -6005,7 +6199,9 @@ function heardLine(lines) {
   const i = lines.length - 1, l = lines[i];
   if (!l || l.role !== "you") return;
   if (!U.heard || U.heard.i !== i) U.heard = { i, start: Date.now() };
-  U.heard.text = String(l.text || "").trim();
+  const now = String(l.text || "").trim();
+  if (now !== U.heard.text) U.lastWordAt = Date.now();   // still talking (the wish is read once they've stopped)
+  U.heard.text = now;
   clearTimeout(U.heardT);
   U.heardT = setTimeout(routeHeard, HEARD_PAUSE_MS);
 }
@@ -6052,7 +6248,103 @@ async function routeHeard() {
   }
   const hit = q.open ? null : matchOption(q, text);
   if (hit) { done(hit); return tapAnswer(hit === "*" ? "Doesn't matter" : hit, null, q.id); }
-  done(); return typeAnswer(text, { via: "voice" });
+  // (Dec 24 2026) sorted before anything moves: a question or small talk leaves the card alone
+  const kind = await sortSaid(text, q);
+  if (h.done || h.text !== text || U.fun?.open() !== q) return;   // they went on talking, or the card has changed
+  if ((U.voiceActAt || 0) >= h.start) { h.done = true; return; }
+  if (["ask", "odd", "chat"].includes(kind)) h.done = true; else done();
+  return actOn(kind, text, q, "voice", h.start);
+}
+// what kind of thing did they say? Clear ones at once (usher/sorter.js), the rest by a quick model call, 3 s at most
+async function sortSaid(text, q) {
+  const s = ST ? ST.sortLocal(text, q) : { kind: "answer", sure: true };
+  if (s.sure) return s.kind;
+  const r = await Promise.race([fn({ action: "sort", text, question: q?.question || "", options: (q?.options || []).map((o) => o.label) }, "usher-brain").catch(() => null), new Promise((x) => setTimeout(() => x(null), 3000))]);
+  return r?.kind || s.kind;
+}
+async function actOn(kind, text, q, via, since = Date.now()) {
+  if (!U.talk || !U.fun) return;
+  if (kind === "chat") return;
+  if (kind === "back" && U.fun.canBack()) return goBack();
+  if (kind === "pick") return $("u-ask").onclick();
+  if (kind === "skip" && q && !q.open && !q.offer) return tapAnswer("Doesn't matter", null, q.id);
+  if (kind === "odd") return startThink(text, via);
+  if (kind === "ask") {
+    logStep("asked", text, [], via); U.talk.active?.();
+    const line = `(App: they asked, ${via === "typed" ? "by typing" : "out loud"}: "${text}". Answer it now, out loud, in one or two short sentences, in their language.${q?.question ? ` On screen is the question "${q.question}"${q.options?.length ? ` (answers: ${q.options.map((o) => o.label).join(" / ")})` : ""}; it stays there.` : ""} If it's about a film, call about_title first. Don't ask them anything back.)`;
+    if (via === "typed") return uSayAny(line);
+    const t = U.talk;   // out loud: Usher heard it too and usually answers by itself; if nothing is heard, it's asked to
+    setTimeout(() => { if (U.talk === t && (t.lastHeard?.() || 0) < since) uSayAny(line); }, 2600);
+    return;
+  }
+  return typeAnswer(text, { via, kind });
+}
+// ---------- the film expert and the Thinker (Dec 24 2026, owner: "a lot of agents, and the voice bot just calls them") ----------
+async function titleFrom(a) {
+  const id = fromShort(a.id); if (id) return await ensureTitle(id);
+  const name = String(a.name || "").trim(); if (!name) return null;
+  const k = norm(name).join(" ");
+  for (const i of [...(U.fun?.all() || []), ...(U.shown || []).map((t) => t.id)]) { const t = tOf(i); if (t && norm(t.title).join(" ") === k) return await ensureTitle(i); }
+  return await findByName({ title: name, year: a.year, type: a.type || (U.brief?.media === "tv" ? "series" : "film") });
+}
+async function aboutTitle(a) {
+  const t = await titleFrom(a); if (!t) return { error: "That title couldn't be found. Say so, and ask which one they mean." };
+  if (!FEEL.got.has(t.id)) await feelRead([t.id]).catch(() => {});
+  const f = FEEL.got.get(t.id), mine = S.swipes.get(t.id);
+  return { title: t.title, year: t.year, type: t.media_type === "tv" ? "series" : "film", story: t.overview, genres: t.genres, cast: (t.cast_names || []).slice(0, 8), by: t.directors || [],
+    ...(t.media_type === "tv" ? { seasons: t.seasons, status: t.show_status, next_episode: t.next_air } : { minutes: t.runtime }), age_rating: t.cert, language: LANGN[t.original_language] || t.original_language,
+    ...(t.collection_name ? { part_of: `${t.collection_name}${t.collection_part ? `, part ${t.collection_part}` : ""}` } : {}), stream: t.providers?.stream || [], rent: t.providers?.rent || [],
+    themes: (t.keywords || []).slice(0, 12), feels: (f?.tiles || []).map((x) => x[0]), leaves_you: f ? FE?.spotWords(FE.dotOf(f)) : undefined, ...(mine ? { in_their_library: LIB_NAME[listOf(mine)] } : {}),
+    next: "Answer only what they asked, in one or two short sentences, from these facts. No spoilers. If the answer isn't here, call think with their question; never make it up." };
+}
+async function usherTrailer(a) {
+  const t = await titleFrom(a); if (!t) return { error: "That title couldn't be found. Ask which one they mean." };
+  // the mic is off while it plays (or the trailer's own voices would count as theirs) and comes back when they close it
+  const talk = U.talk, was = U.muted;
+  uHush(); U.muted = true; applyMic(); talk?.hold?.(true);
+  titleSheet(t, { open: "trailer" }); logStep("trailer", t.title, [], "voice");
+  const t0 = Date.now(), iv = setInterval(() => {
+    const tv = $("tv"); if (tv && !tv.classList.contains("hidden") && Date.now() - t0 < 300000) return;
+    clearInterval(iv); talk?.hold?.(false);
+    if (U.talk === talk && U.muted && !was) { U.muted = false; applyMic(); }
+  }, 500);
+  return { ok: true, playing: t.title, next: "The trailer is playing on their screen. Say nothing until they speak to you." };
+}
+function thinkCall(a) {
+  const request = String(a.request || "").trim(); if (!request) return { error: "Pass what they asked for in request." };
+  if (U.wall === "filling") { B.applyPatch(U.brief, { note: request, core: true }); U.wishAt = Date.now(); U.pendingNote = true; saveBrief(); return { ok: true, next: "Got it; it's part of their wish now. Say a few words back and nothing else." }; }
+  if (!U.fun && U.mode !== "find" && !(ST && ST.sortLocal(request, null).kind === "ask")) return uUpdateBrief({ note: request });   // a first wish fills the wall as usual
+  startThink(request, "voice");
+  return { ok: true, next: "Say one short line that you're working it out (like \"Let me think about that one…\"), nothing more. The answer comes in an app message in a few seconds." };
+}
+async function startThink(request, via = "voice") {
+  if (U.thinking || !U.talk) return;
+  U.thinking = true; logStep("think", request, [], via);
+  const fun = U.fun, media = U.brief.media, talk = U.talk;
+  if (via === "typed") uSayAny(`(App: they typed: "${request}". Say one short line that you're working it out, nothing more; the answer comes in a few seconds.)`);
+  $("u-wall").classList.add("busy");
+  let r = null;
+  try {
+    r = await busyWhile(fn({ action: "think", request, media_type: media, group: U.mode === "night", notes: B.notesForPicker(U.brief), limits: B.limitsText(U.brief),
+      wall: (U.final ? [...U.final.picks, U.final.surprise] : fun?.alive() || U.shown.map((t) => t.id)).filter(Boolean).slice(0, 12).map((id) => nameYear(tOf(id))).filter(Boolean),
+      seen: [...seenIds()].map((id) => nameYear(S.titles.get(id) || S.swipes.get(id)?.titles)).filter(Boolean).slice(0, 600), taste: U.mode === "night" ? {} : tasteFor(media),
+      people: U.mode === "night" ? S.members.map((m) => `${m.name?.split(" ")[0] || "Someone"}${m.note ? `: "${m.note}"` : ""}`) : [] }, "usher-brain"));
+  } catch (e) { console.warn("think:", e.message); }
+  finally { U.thinking = false; $("u-wall").classList.remove("busy"); }
+  if (U.talk !== talk || U.fun !== fun) return;
+  if (!r?.say) { logStep("busy", "the Thinker didn't answer", [], "app"); return uSayAny("(App: that couldn't be worked out just now. Say so in one short sentence; they can ask again in a moment.)"); }
+  const seen = seenIds(), rows = (r.picks || []).filter((t) => !seen.has(t.id) && !U.brief.rejected.includes(t.id) && B.passesHard(U.brief, t));
+  for (const t of rows) if (t.why) U.why.set(t.id, t.why);
+  if (rows.length && fun) {
+    if (U.final) { U.final = null; fun.reopen(); }
+    const o = fun.open(); if (o?.offer) fun.steps.splice(fun.steps.indexOf(o), 1);   // the 3 on offer give way to these
+    B.applyPatch(U.brief, { note: request }); saveBrief(); renderBrief();
+    const was = snapFront(), ids = rows.map((t) => t.id), add = rows.filter((t) => !fun.titles.has(t.id));
+    fun.lead(ids); joinWall(fun, add);
+    if (!fun.open()) await funAfter(was); else { paintWall(); renderQ(); }
+    nightWall(true);
+  } else if (rows.length) await showPicks(rows.slice(0, 6));
+  uSayAny(`(App: this is what came of "${request}": ${r.say}${r.short ? ` ${rows.length ? "Be honest that these are only the closest: " : "Say honestly that nothing quite fits, and drop the line before this: "}${r.short}.` : ""}${rows.length ? ` Now first on their screen: ${rows.slice(0, 4).map((t) => `${t.title} [${shortId(t.id)}]: ${t.why || ""}`).join("; ")}.` : ""} Tell them now, out loud, in one to three short sentences in their language. Name only these films. Don't ask a question from the card.)`);
 }
 // Back: the last answer is taken back and its question shows again
 function goBack() {
@@ -6113,6 +6405,7 @@ function renderQ() {
   if (U.ringShow) return;   // movie night: everyone's rings are on show for a moment
   if ($("u-lf")?.innerHTML) { $("u-lf").innerHTML = ""; $("u-lf").dataset.key = ""; }
   const off = U.paused && !U.talk;   // paused: the card waits for "Continue with Usher"
+  if (U.wall === "filling" && !U.fun && U.pre && !U.pre.off && U.talk) { $("u-ask").classList.add("hidden"); applyMic(); return renderPre($("u-q")); }
   const q = U.fun && !U.final && !off ? U.fun.open() : null, box = $("u-q");
   box.classList.toggle("hidden", !q);
   $("u-ask").classList.toggle("hidden", !U.fun || !!U.final || off);
@@ -6126,14 +6419,14 @@ function renderQ() {
   if (!q) { box.dataset.key = ""; box.classList.remove("thinking"); nightSend("ask", { id: null }); return; }
   const quiet = hushed(), back = U.fun.canBack(), many = !!U.qMany && U.qMany.id === q.id, front = U.fun.alive().length;
   const key = [q.id, q.waiting ? 1 : 0, quiet ? 1 : 0, back ? 1 : 0, many ? [...U.qMany.on].join("|") : "-", q.offer ? 1 : 0,
-    q.map ? [...q.spots.keys()].join("|") + (U.mapPick?.id === q.id ? U.mapPick.p.join(",") : "") + (U.joiners?.size || 0) : ""].join(":");
+    q.map ? [...q.spots.keys()].join("|") + (U.joiners?.size || 0) : ""].join(":");
   const fits = () => {   // live: how many titles up front fit each answer
     const fr = U.fun.alive();
     return q.options.map((o) => { const j = q.tags && q.answers ? q.answers.indexOf(o.label) : -1; return j < 0 ? null : fr.filter((id) => (q.tags.get(id) || []).includes(j)).length; });
   };
   const fitWord = (n) => n ? `${n} up front` : "none up front yet";
   if (box.dataset.key === key && q.map) {   // the map card: only the faint dots move (feels that arrived)
-    const g = box.querySelector(".fm-dots"); if (g) g.innerHTML = frontDots().map((p) => { const [x, y] = padXY(p); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r=".9"/>`; }).join("");
+    const g = box.querySelector(".fm-dots"); if (g) g.innerHTML = dotMarks(frontDots(q.m), q.m);
     const fe = box.querySelector(".q-fit"); if (fe) fe.textContent = `${front} film${front === 1 ? "" : "s"} fit so far`;
     return;
   }
@@ -6184,7 +6477,7 @@ function renderQ() {
   const dn = box.querySelector(".q-done"); if (dn) dn.onclick = () => { const on = [...(U.qMany?.on || [])]; U.qMany = null; if (on.length) tapAnswer(on.join(" or "), on, qid); };
   const bk = box.querySelector(".q-back"); if (bk) bk.onclick = () => { U.qMany = null; U.mapPick = null; goBack(); };
   if (q.map) wireMap(box, q);
-  const f = box.querySelector(".q-type"); if (f) f.onsubmit = (e) => { e.preventDefault(); const v = f.querySelector("input").value.trim(); if (!v || U.fun?.open()?.id !== qid) return; f.querySelector("input").value = ""; f.querySelector("input").blur(); U.qMany = null; typeAnswer(v); };
+  const f = box.querySelector(".q-type"); if (f) f.onsubmit = (e) => { e.preventDefault(); const v = f.querySelector("input").value.trim(); if (!v || U.fun?.open()?.id !== qid) return; f.querySelector("input").value = ""; f.querySelector("input").blur(); U.qMany = null; sortSaid(v, q).then((k) => { if (U.fun?.open()?.id === qid) actOn(k, v, q, "typed"); }); };
   nightSend("ask", q.map ? { id: q.id, map: true, text: q.question, placed: [...q.spots.keys()] }
     : !q.offer && !q.open && !q.pivot ? { id: q.id, text: q.question, options: q.options.map((o) => o.label) } : { id: null });
 }
@@ -6449,8 +6742,8 @@ function picksMap(ids, surprise) {
   if (m?.spots?.size && !m.chosen?.has("*")) rings = m.mode === "mid" ? [{ p: FE.middle(m.spots.values()), c: "#ffffff" }] : [...m.spots.values()].map((p, i) => ({ p, c: RING_C[i % RING_C.length] }));
   else if (t?.spot && t.spot[0] != null && t.spot[1] != null) rings = [{ p: t.spot, c: "#ffffff", dash: true }];
   if (!rings.length) return "";
-  const nums = ids.map((id, i) => ({ p: FE.dotOf(FEEL.got.get(id)), t: id === surprise ? "✨" : String(i + 1) })).filter((n) => n.p);
-  return nums.length >= 2 ? `<div class="up-map">${feelPad({ rings, nums })}</div>` : "";
+  const key = m?.m || "feel", nums = ids.map((id, i) => ({ p: FE.pointOf(FEEL.got.get(id), key), t: id === surprise ? "✨" : String(i + 1) })).filter((n) => n.p);
+  return nums.length >= 2 ? `<div class="up-map">${feelPad({ rings, nums, key })}</div>` : "";
 }
 // (Dec 15 2026, owner: nothing gets cut) the wall in order: the titles up front first, the rest after them, dimmed; tiles
 // glide to their new places. At the end only the picks show. New titles carry "New"; when the top 3 are offered, #1–#3.
@@ -6519,9 +6812,8 @@ function renderJoinQ() {
     const mine = U.jSpot?.id === q.id ? U.jSpot.p : null;
     box.innerHTML = q.reveal
       ? `<div class="q-text">${FE?.overlap((q.rings || []).map((x) => x.p)) ? "Your rings overlap 💞" : "Different moods tonight"}</div>${feelPad({ rings: (q.rings || []).map((x) => ({ p: x.p, c: x.c })) })}<div class="fm-who">${(q.rings || []).map((x) => `<span class="on" style="--rc:${esc(x.c)}">${esc(x.name)}</span>`).join("")}</div>`
-      : `<div class="q-text">${esc(q.text)}</div>${feelPad({ pick: mine, cls: "tap" })}<div class="q-opts"><button data-o="Doesn't matter" class="any ${U.jA === "Doesn't matter" ? "on" : ""}">Doesn't matter</button></div>`;
-    const pad = box.querySelector(".upad.tap");
-    if (pad) pad.onclick = (e) => { const p = padSpot(pad, e); U.jSpot = { id: q.id, p }; U.jA = null; renderJoinQ(); nightSend("answer", { qid: q.id, spot: p, name: nameOf(S.user.id) }); };
+      : `<div class="q-text">${esc(q.text)}</div>${feelPad({ pick: mine, start: U.jSpot?.id === q.id ? U.jSpot.s : null, cls: "tap" })}<div class="q-opts"><button data-o="Doesn't matter" class="any ${U.jA === "Doesn't matter" ? "on" : ""}">Doesn't matter</button></div>`;
+    wirePad(box.querySelector(".upad.tap"), { placed: (p, s) => { U.jSpot = { id: q.id, p, s }; U.jA = null; renderJoinQ(); nightSend("answer", { qid: q.id, spot: p, start: s, name: nameOf(S.user.id) }); } });
     box.querySelectorAll("[data-o]").forEach((b) => b.onclick = () => { U.jA = b.dataset.o; renderJoinQ(); nightSend("answer", { qid: q.id, o: b.dataset.o, name: nameOf(S.user.id) }); });
     return;
   }
@@ -6854,7 +7146,7 @@ function subscribeNight() {
   on("answer", (p) => {   // a guest's tap counts too; a title moves back only when NOBODY chose its answer
     if (!(U.mode === "night" && U.talk) || !U.joiners.has(p.from) || !U.fun || U.final) return;
     const who = (p.name || "").split(" ")[0];
-    if (Array.isArray(p.spot)) { mapAnswer(p.qid, p.spot, false, p.from); return; }
+    if (Array.isArray(p.spot)) { mapAnswer(p.qid, p.spot, false, p.from, Array.isArray(p.start) ? p.start : null); return; }
     if (U.fun.open()?.map && U.fun.open().id === p.qid) return;   // "Doesn't matter" from one phone leaves the map open for the others
     const r = U.fun.answer(p.o === "Doesn't matter" ? "*" : p.o, p.qid, false);
     if (!r) return;

@@ -37,6 +37,69 @@ const num = (v) => (Number.isFinite(+v) ? +v : null);
 const pt = (a) => (Array.isArray(a) && num(a[0]) != null && num(a[1]) != null ? [+a[0], +a[1]] : null);
 /** The remembered spot of a saved feel: [heavy, intense], or null. */
 export const dotOf = (f) => pt(f?.map?.dot);
+// ---------- the maps (Dec 24 2026, owner: "some of the first questions should be the 2D maps, where we place the pointer of
+// where we want the movies to start or end"; "Build all") ----------
+// One map opens every talk, while the films load. A tap says where it should LEAVE you; a drag draws the way from how it
+// starts to how it leaves you. "feel" (Bright-Dark x Slow-Fast) is saved for every title; the other four come from the feel
+// space v3 and are used only once most titles have it. A spot is always [y value, x value] on 1-9.
+// ax: [top, bottom, left, right]; down: the y value grows downwards; lo/hi: the words for each end, y first.
+export const MAPS = {
+  feel: { y: "dark", x: "pace", down: true, ax: ["Bright", "Dark", "Slow", "Fast"], yw: ["bright", "dark"], xw: ["slow", "fast"] },
+  world: { y: "dark", x: "fantasy", down: true, ax: ["Bright", "Dark", "Real", "Fantasy"], yw: ["bright", "dark"], xw: ["real", "fantasy"], ft: "#f5c518, #d65cc8", fb: "#8b1e3f, #3b3a9e" },
+  mind: { y: "complex", x: "pace", ax: ["Complex", "Simple", "Slow", "Fast"], yw: ["simple", "complex"], xw: ["slow", "fast"], ft: "#3b3a9e, #b36bf0", fb: "#2f8f86, #ff7a45" },
+  heart: { y: "romance", x: "funny", ax: ["Romantic", "Not romantic", "Not funny", "Funny"], yw: ["not romantic", "romantic"], xw: ["serious", "funny"], ft: "#b3456e, #ff8fb1", fb: "#4b5563, #f5c518" },
+  chills: { y: "scary", x: "tears", ax: ["Scary", "Not scary", "No tears", "Tears"], yw: ["not scary", "scary"], xw: ["no tears", "tears"], ft: "#8b1e3f, #5b2a86", fb: "#2f8f86, #2486b8" },
+};
+export const mapOf = (key) => MAPS[key] || MAPS.feel;
+/** Where a title sits on a map: which = "dot" (where it leaves you) or "start". Null when it isn't scored for that map. */
+export function pointOf(f, key = "feel", which = "dot") {
+  if (key === "feel" || !MAPS[key]) return pt(f?.map?.[which]);
+  const v = +f?.space?.v === 3 ? f.space.trail?.[which] : null; if (!Array.isArray(v) || v.length !== 8) return null;
+  return pt([v[DIRS.indexOf(MAPS[key].y)], v[DIRS.indexOf(MAPS[key].x)]]);
+}
+// what their words already settle, per direction: a map about something they've said is a wasted question
+const SAID = {
+  dark: /\b(dark|bright|light(?:er|hearted)?|heavy|happy|cheerful|bleak|grim|gritty|feel[- ]?good|uplifting|cozy|cosy|wholesome|depressing)\b/i,
+  pace: /\b(slow|fast|quick|slow[- ]?burn|fast[- ]?paced|high[- ]?octane|non[- ]?stop|action|adrenaline|calm|relax\w*|chill)\b/i,
+  funny: /\b(funny|comed\w*|laugh\w*|hilarious|rom-?com|serious|witty)\b/i,
+  romance: /\b(roman\w*|rom-?com|love stor\w+)\b/i,
+  fantasy: /\b(fantas\w*|sci-?fi|science fiction|superhero\w*|magic\w*|aliens?|space|realistic|true stor\w+|real life|documentar\w*|biopic|supernatural)\b/i,
+  complex: /\b(mind[- ]?bend\w*|twist\w*|complex|clever|simple|easy|puzzle|myster\w*|whodunn?it|thought[- ]?provoking|makes? (?:me|us) think)\b/i,
+  tears: /\b(cry\w*|tears?|tear ?jerker|sad|emotional|weep\w*|heart ?break\w*)\b/i,
+  scary: /\b(scary|horror|creepy|spooky|terrif\w*|ghost\w*)\b/i,
+};
+export const saidDirs = (text) => new Set(Object.keys(SAID).filter((d) => SAID[d].test(String(text || ""))));
+/** The map worth asking first: the one that settles the most they haven't said. all: are the other four maps scored? */
+export function openingMap(text, { all = false } = {}) {
+  const said = saidDirs(text), open = (k) => [MAPS[k].y, MAPS[k].x].filter((d) => !said.has(d)).length;
+  const keys = all ? Object.keys(MAPS) : ["feel"];
+  return keys.reduce((best, k) => (open(k) > open(best) ? k : best), "feel");   // a tie goes to the first: every title is on it
+}
+/** A second map, once there are films to look at: scored for most of them, about something new, where they sit far apart. */
+export function nextMap(top, feels, used = [], text = "") {
+  const said = saidDirs(text), usedDirs = new Set(used.flatMap((k) => [mapOf(k).y, mapOf(k).x]));
+  let best = null;
+  for (const [k, m] of Object.entries(MAPS)) {
+    if (used.includes(k) || [m.y, m.x].some((d) => usedDirs.has(d)) || [m.y, m.x].every((d) => said.has(d))) continue;
+    const s = spread(top, feels, k); if (s >= 1.3 && (!best || s > best.s)) best = { k, s };
+  }
+  return best?.k || null;
+}
+function spread(top, feels, key) {
+  const all = top.slice(0, 16), dots = all.map((id) => pointOf(feels.get(id), key)).filter(Boolean);
+  if (dots.length < 6 || dots.length < all.length * SCORED_SHARE) return 0;
+  const sd = (k) => { const m = dots.reduce((a, d) => a + d[k], 0) / dots.length; return Math.sqrt(dots.reduce((a, d) => a + (d[k] - m) ** 2, 0) / dots.length); };
+  return Math.max(sd(0), sd(1));
+}
+const START_W = 0.3;   // how it starts counts half as much as where it leaves you, and never moves a title back
+/** What the start they drew adds to one title. */
+export const startScore = (f, key, starts) => { const p = pointOf(f, key, "start"), s = [...(starts || [])].filter(Boolean); return p && s.length ? START_W * Math.max(...s.map((x) => closeness(p, x))) : 0; };
+/** A map answer in words: "bright and slow", or "starts dark, ends bright". */
+export function mapWords(end, start = null, key = "feel") {
+  const e = spotWords(end, key); if (!start) return e;
+  const b = spotWords(start, key); return b === e ? `${e} all the way` : `starts ${b}, ends ${e}`;
+}
+
 /** Distance between two spots; a spot may leave one axis open (null), then only the other counts. */
 export function dist(a, b) {
   if (!a || !b) return Infinity;
@@ -250,9 +313,9 @@ export function pickEach(ranked, spots, feels, n = 3) {
   return out;
 }
 /** A spot in a few words, in the map's own words: "bright and slow", "dark and fast", "in between". */
-export function spotWords(p) {
+export function spotWords(p, key = "feel") {
   if (!p) return "";
-  const h = p[0] < 4 ? "bright" : p[0] > 6 ? "dark" : "", i = p[1] < 4 ? "slow" : p[1] > 6 ? "fast" : "";
+  const m = mapOf(key), h = p[0] < 4 ? m.yw[0] : p[0] > 6 ? m.yw[1] : "", i = p[1] < 4 ? m.xw[0] : p[1] > 6 ? m.xw[1] : "";
   return h && i ? `${h} and ${i}` : h || i || "in between";
 }
 

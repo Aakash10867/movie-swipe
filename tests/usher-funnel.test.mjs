@@ -147,3 +147,13 @@ assert.equal(F.matchOption([{ label: "Make us laugh" }, { label: "Edge of the se
   assert.equal(w.addQuestions([{ question: "More like Deewaar or less?", answers: ["More", "Less"] }, { question: "Laugh or cry?", answers: ["Laugh", "Cry"] }]), 1);
 }
 console.log("usher funnel: all good");
+
+// (Dec 24 2026) what the Thinker found goes first, even titles earlier answers had moved back
+{
+  const { Funnel: Fn } = await import("../usher/funnel.js");
+  const rows = Array.from({ length: 8 }, (_, i) => ({ id: "movie:" + i, title: "T" + i, genres: [], media_type: "movie" }));
+  const f = new Fn(rows, { story: [{ question: "Old or new?", answers: ["Old", "New"], tags: new Map(rows.map((t, i) => [t.id, [i % 2]])) }] });
+  f.nextQuestion(); f.answer("Old"); f.lead(["movie:1", "movie:3"]);
+  if (f.alive().slice(0, 2).join() !== "movie:1,movie:3") throw new Error("lead: " + f.alive());
+  console.log("thinker's films lead: ok");
+}
