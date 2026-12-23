@@ -3436,7 +3436,10 @@ function updateBadge() {
 S.mNewOnly = false; S.mVisit = new Set(); S.mShown = null;
 document.addEventListener("visibilitychange", () => { if (document.hidden && onMatches()) markVisitSeen(); });
 function firstWatchPool(x, media) { return [...x.perfect, ...x.good, ...x.maybe].filter((m) => m.t.media_type === media && !seenBy(m.t).length); }
-function newIdsFor(media, x = tiers()) { return firstWatchPool(x, media).map((m) => m.t.id).filter((id) => !S.seenMatches.has(id)); }
+function newIdsFor(media, x = tiers()) { return byNewest(firstWatchPool(x, media)).map((m) => m.t.id).filter((id) => !S.seenMatches.has(id)); }
+// when a title became what it is on Matches: the latest vote on it from anyone in the room (the vote that made the match)
+function matchedAt(t) { let max = 0; for (const m of S.members) { const u = Date.parse(swipeOf(m.id, t.id)?.updated_at || "") || 0; if (u > max) max = u; } return max; }
+function byNewest(list) { return list.map((m) => ({ m, at: matchedAt(m.t) })).sort((a, b) => b.at - a.at).map((o) => o.m); }
 function saveSeenMatches() { store.set("seenMatches", JSON.stringify([...S.seenMatches])); }
 function onMatches() { return !$("tab-matches")?.classList.contains("hidden"); }
 // leaving the page (or the app): what was on screen as new counts as seen
@@ -3547,15 +3550,16 @@ function renderMatches() {
       info: two ? null : (t) => "Waiting on " + (x.vote.find((m) => m.t.id === t.id)?.waiting || []).map(nameOf).join(", ") },
   ];
   const pool = SECS.flatMap((c) => c.list);
-  const newPool = pool.filter((m) => isNew.has(m.t.id)), newOnly = S.mNewOnly = S.mNewOnly && newPool.length > 0;
+  const newPool = byNewest(pool.filter((m) => isNew.has(m.t.id))), newOnly = S.mNewOnly = S.mNewOnly && newPool.length > 0;
   S.mShown = new Set(newPool.map((m) => m.t.id));
   if (onMatches()) newPool.forEach((m) => S.mVisit.add(m.t.id));
   const mood = S.tonightMood = validMood(S.tonightMood);
   const lims = moodParts(mood).filter((k) => LIMIT_MOODS.has(k)), kinds = moodKinds(mood);
   const count = (k) => pool.filter((m) => LIMIT_MOODS.has(k) ? fitsMood(m.t, [...kinds, ...lims, k].join("+")) : fitsMood(m.t, [k, ...lims].join("+"))).length;
   // new ones first in each section; with the New chip on, only the new ones (whatever the mood)
-  const pick = (list) => newOnly ? list.filter((m) => isNew.has(m.t.id))
-    : list.filter((m) => fitsMood(m.t, mood)).map((m, i) => ({ m, i, h: moodHits(m.t, mood).length, n: isNew.has(m.t.id) ? 1 : 0 })).sort((a, b) => b.n - a.n || b.h - a.h || a.i - b.i).map((o) => o.m);
+  // (Dec 23 2026, owner: "Everything should be by the newest") every section and row lists the newest match first, and it
+  // stays there after it's been seen; a mood or the New chip only narrows the list, it never reorders it
+  const pick = (list) => byNewest(newOnly ? list.filter((m) => isNew.has(m.t.id)) : list.filter((m) => fitsMood(m.t, mood)));
   const shown = pool.filter((m) => fitsMood(m.t, mood)).length;
   const fresh = newPool.length, noun = S.media === "movie" ? "film" : "series";
   $("m-sub").innerHTML = pool.length ? `<span>${pool.length} to pick from</span>${fresh ? `<button class="newpill${newOnly ? " on" : ""}" id="m-newpill" aria-pressed="${newOnly}">${newFaces(newPool.map((m) => m.t))}<b>${fresh} new</b></button>` : ""}` : "";
