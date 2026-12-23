@@ -3421,8 +3421,11 @@ function tiers() {
 function matchIds() { const x = tiers(); return [...x.perfect, ...x.good].map((m) => m.t.id); }
 // badge: red number = new 💞 matches; grey dot = something quieter is new (👍, 🤔, or a film to review)
 function updateBadge() {
-  const x = tiers(), fresh = (a) => a.filter((m) => !S.seenMatches.has(m.t.id)).length;
-  const n = fresh(x.perfect), quiet = fresh(x.good) + fresh(x.maybe) + (S.reviews?.length || 0);
+  // (Dec 23 2026, owner: "There is no update, why is the page showing the dot?") count only what the page itself marks NEW:
+  // first watches for everyone, films or series (the switch's red dot shows the other side). A match one of you has already
+  // seen sits in "More in this room", never gets a NEW tag and is never marked seen, so it used to keep the dot on for good.
+  const x = tiers(), fresh = (a) => a.filter((m) => !S.seenMatches.has(m.t.id) && !seenBy(m.t).length).length;
+  const n = fresh(x.perfect), quiet = fresh(x.good) + fresh(x.maybe) + (S.reviews || []).filter((r) => r.titles).length;
   const b = $("match-badge");
   b.textContent = n || ""; b.classList.toggle("dot", !n && quiet > 0); b.classList.toggle("hidden", !n && !quiet);
   liveNew(); mediaDots();
