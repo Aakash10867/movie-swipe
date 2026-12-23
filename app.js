@@ -6332,7 +6332,11 @@ async function startThink(request, via = "voice") {
   } catch (e) { console.warn("think:", e.message); }
   finally { U.thinking = false; $("u-wall").classList.remove("busy"); }
   if (U.talk !== talk || U.fun !== fun) return;
-  if (!r?.say) { logStep("busy", "the Thinker didn't answer", [], "app"); return uSayAny("(App: that couldn't be worked out just now. Say so in one short sentence; they can ask again in a moment.)"); }
+  if (!r?.say) { logStep("busy", "the Thinker didn't answer", [], "app");
+    if (fun && !U.final && ST?.sortLocal(request, null).kind !== "ask") {   // it still counts as an ordinary wish: the wall moves for it as before
+      typeAnswer(request, { via, kind: "wish" });
+      return uSayAny("(App: their request couldn't be looked into in depth, so the films on screen are being put in order for it instead. Say that in one short sentence.)");
+    } return uSayAny("(App: that couldn't be worked out just now. Say so in one short sentence; they can ask again in a moment.)"); }
   const seen = seenIds(), rows = (r.picks || []).filter((t) => !seen.has(t.id) && !U.brief.rejected.includes(t.id) && B.passesHard(U.brief, t));
   for (const t of rows) if (t.why) U.why.set(t.id, t.why);
   if (rows.length && fun) {
