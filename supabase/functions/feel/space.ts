@@ -1,120 +1,78 @@
-// The feel space (Dec 19 2026, owner: "Make them independent", then "This is good, we'll build it").
-// Pure code (no imports, no network): shared by the feel function and tested with node (tests/feel-space.test.mjs).
+// The feel space, v3 (Dec 23 2026, owner: "I want the dimensions to be pretty intuitive... as much independent as they can
+// be", then "Build it"). Pure code (no imports, no network): shared by the feel function and tested with node
+// (tests/feel-space.test.mjs).
 //
-// Every scored title gets eight directions. Two are the map's own (Mood = Bright to Dark, Pace = Slow to Fast) and stay
-// exactly as the map shows them. Laughs comes from the hidden funny score. Five are new, rated by Gemini on 1-9 scales
-// pinned to films (SCALES below): Edge, Heart, Mind, Romance, World.
-// The plain scales move together in real films (rough films mostly leave you heavy: 0.69), so a fixed formula turns them
-// into the independent set closest to them: the six are first freed of what Mood and Pace already say (least squares),
-// then made independent of each other by symmetric (Lowdin) whitening, which changes each one as little as possible.
-// Laughs and Edge move most: they become "playful for its mood" and "rougher than its mood" (the dark-comedy signal).
-// Tested Dec 19 on 272 titles: on 150 titles the formula never saw, 27 of 28 pairs moved together less than 0.3
-// (plain scales: up to 0.83); a fresh third Gemini run put each direction back in the same place at 0.81-0.97.
-// The formula is fitted on the whole scored catalogue and kept in server_keys('feel_space'); z is in catalogue
-// standard deviations (0 = a typical title).
+// Eight plain directions, each one idea with one plain word at each end, and each number means exactly its name (no
+// correction formula: the v2 formula made "Playful" mean "funnier than its mood", which is why the old names felt off).
+// Like Spotify's audio features (valence = happy to sad, energy = calm to intense) and Netflix's tag scales (romance,
+// gore, plot resolution), every scale is one idea, rated 1 to 9 against pin films.
+// The four maps pair them so the two directions on a map barely move together. Tested Dec 23 on the real Gemini API,
+// 128 titles (films and series) asked twice: repeat 0.91-0.98; on each map |r| 0.10 at most:
+//   Real-Fantasy x Bright-Dark 0.05 · Slow-Fast x Simple-Complex 0.10 · Not funny-Funny x Not romantic-Romantic 0.06 ·
+//   No tears-Tears x Not scary-Scary -0.04.
+// Across maps Dark goes with Scary (0.77) and against Funny (-0.63): that's films (most dark films are a bit scary and few
+// are funny), so they sit on different maps. Five more scales are asked for the whole watch only, for Usher's asks
+// ("nothing violent"): they mostly repeat Dark or Fast (0.71-0.83), so they stay off the maps.
 
-export const SPACE_V = 2; // v2 (Dec 19, owner: "Build it"): start / peak / end on six directions, so every map has a trail
-export const DIRS = ["mood", "pace", "laughs", "edge", "heart", "mind", "romance", "world"] as const;
-// the five new scales, worded and pinned as in the Dec 19 test (the pins are films the model knows well)
-export const SCALES: Record<string, string> = {
-  edge: "how harsh and rough it is along the way: violence, gore, cruelty, crude or savage humour, grim subject matter. 1 gentle and wholesome; 9 brutal or savage. Not how it leaves you: a feel-good film can be very rough and a sad one gentle. Pins: 1 Paddington 2, 1 My Neighbor Totoro, 2 Manchester by the Sea, 4 Knives Out, 5 Superbad, 8 John Wick, 9 Saving Private Ryan",
-  heart: "how much it moves you: a lump in the throat, tears (sad or happy), being touched or lifted. Not how dark or how funny: a bright film can move you a lot and a bleak one hardly at all. Pins: 1 John Wick, 1 Superbad, 3 Knives Out, 5 Paddington 2, 8 The Shawshank Redemption, 9 Coco, 9 Schindler's List",
-  mind: "how much it makes you think or puzzle: twists, mysteries, ideas, needing full attention. 1 switch your brain off; 9 your head is busy the whole way. Not how dark or tense. Pins: 1 Superbad, 1 Paddington 2, 3 John Wick, 6 Knives Out, 8 Arrival, 9 Inception",
-  romance: "how much a love story drives it: 1 none at all; 9 the love story is the whole point. Pins: 1 Mad Max: Fury Road, 1 Prisoners, 3 Knives Out, 5 Spider-Man: Into the Spider-Verse, 8 La La Land, 9 Pride & Prejudice (2005)",
-  world: "how far its world is from everyday life: 1 it could happen next door, today; 9 magic, fantasy, space or dreamlike strangeness. Pins: 1 Manchester by the Sea, 2 Knives Out, 4 John Wick, 6 Spider-Man: Into the Spider-Verse, 8 Inception, 9 Spirited Away",
-};
-export const NEW = Object.keys(SCALES);
-// v2 asks all eight scales at three moments and overall, worded exactly as in the Dec 19 trail test (25 titles asked
-// twice: each moment back in the same place at 0.79-0.99). Mood and pace are asked for context only: the first map keeps
-// its own trail. The six trail directions come back in TRAIL order; "funny" is the asked key for Laughs.
+export const SPACE_V = 3;
+export const DIRS = ["dark", "fantasy", "pace", "complex", "funny", "romance", "tears", "scary"] as const;
+export const EXTRA = ["violent", "tense", "sad", "action", "true"] as const;
+// worded and pinned exactly as in the Dec 23 test (the pins are films the model knows well)
 export const ASK: Record<string, string> = {
-  mood: "how it leaves you feeling when it ends: 1 light, warm and happy; 9 heavy, sad or bleak. The aftertaste only: not how violent, crude or rough it is along the way (a gory comedy can leave you grinning). Pins: 1 Paddington 2, 2 Spider-Man: Into the Spider-Verse, 3 Superbad, 5 The Social Network, 8 Manchester by the Sea, 9 Grave of the Fireflies",
-  pace: "how fast the story and its scenes move: 1 slow (long, quiet scenes, little happens quickly); 9 fast (one event straight after another, constant motion). Pace only: not mood and not tension. Pins: 1 Lost in Translation, 2 My Neighbor Totoro, 2 Manchester by the Sea, 3 Prisoners, 5 Knives Out, 8 Spider-Man: Into the Spider-Verse, 8 Uncut Gems, 9 Mad Max: Fury Road",
-  funny: "how much it makes you laugh: 1 no laughs at all; 9 laugh-out-loud all the way. Laughs only, not how light or warm it is. Pins: 1 Schindler's List, 1 Mad Max: Fury Road, 2 Coco, 4 Knives Out, 7 Paddington 2, 9 Superbad",
-  ...SCALES,
+  dark: "Bright to Dark: the overall tone of the story. 1 bright, light-hearted, sunny; 9 dark, grim, bleak. Tone only: a comedy can be dark (In Bruges) and a serious drama can be bright. Not how much violence is shown and not how many laughs. Pins: 1 Paddington 2, 2 Mamma Mia!, 3 Toy Story, 5 Knives Out, 7 Prisoners, 8 No Country for Old Men, 9 Requiem for a Dream",
+  fantasy: "Real to Fantasy: how much the story is built on things that cannot exist in real life: superpowers, magic, gods, aliens, monsters, time travel, impossible technology. 1 everything in it could really happen; 9 built on the impossible from start to finish. Not how stylish or far-fetched the plot is: a wild heist that could really happen is still real. Pins: 1 Manchester by the Sea, 1 Knives Out, 2 John Wick, 3 Mission: Impossible - Fallout, 6 Jurassic Park, 7 Inception, 9 Avengers: Endgame, 9 Spirited Away",
+  pace: "Slow to Fast: how fast the story and its scenes move. 1 slow (long, quiet scenes, little happens quickly); 9 fast (one event straight after another, constant motion). Pace only: not mood and not tension. Pins: 1 Lost in Translation, 2 My Neighbor Totoro, 2 Manchester by the Sea, 3 Prisoners, 5 Knives Out, 8 Spider-Man: Into the Spider-Verse, 8 Uncut Gems, 9 Mad Max: Fury Road",
+  complex: "Simple to Complex: how hard the story is to follow and how much it makes you think: twists, puzzles, layered plots, big ideas. 1 easy to follow with your brain switched off; 9 needs full attention and maybe a rewatch. Not how dark or serious it is. Pins: 1 Superbad, 1 Paddington 2, 2 Mad Max: Fury Road, 3 Toy Story, 5 Knives Out, 8 Arrival, 9 Tenet, 9 Primer",
+  funny: "Not funny to Funny: how much it makes you laugh. 1 no laughs at all; 9 laugh-out-loud all the way. Laughs only, not how light or warm it is. Pins: 1 Schindler's List, 1 Mad Max: Fury Road, 2 Coco, 4 Knives Out, 7 Paddington 2, 9 Superbad",
+  romance: "Not romantic to Romantic: how much a love story drives it. 1 none at all; 9 the love story is the whole point. Pins: 1 Mad Max: Fury Road, 1 Prisoners, 3 Knives Out, 5 Spider-Man: Into the Spider-Verse, 8 La La Land, 9 Pride & Prejudice (2005)",
+  tears: "No tears to Tears: how likely it is to make you cry or choke up (sad or happy tears). Not how dark or how sad the story is in general: a bleak thriller can leave you dry-eyed. Pins: 1 Superbad, 1 Knives Out, 2 Mad Max: Fury Road, 4 Toy Story, 6 La La Land, 8 The Notebook, 9 Coco, 9 Grave of the Fireflies",
+  scary: "Not scary to Scary: how much fear, dread or horror it gives you. Fear only, not sadness and not violence. Pins: 1 Paddington 2, 1 La La Land, 2 Knives Out, 4 Jurassic Park, 6 The Silence of the Lambs, 8 The Conjuring, 9 Hereditary",
 };
-export const TRAIL_KEYS = ["funny", ...NEW]; // laughs, edge, heart, mind, romance, world (DIRS 2-7)
+export const ASK_EXTRA: Record<string, string> = {
+  violent: "Gentle to Violent: how much violence and gore it shows: fights, killing, blood, injuries. On-screen violence only, not how dark, sad or tense it is. Pins: 1 Paddington 2, 1 La La Land, 2 Manchester by the Sea, 3 Knives Out, 4 Jurassic Park, 7 Mad Max: Fury Road, 8 Kill Bill: Vol. 1, 9 Saving Private Ryan",
+  tense: "Relaxed to Tense: how much suspense keeps you on the edge of your seat. 1 relaxed, nothing at stake from moment to moment; 9 nerve-racking the whole way. Pins: 1 Lost in Translation, 1 Mamma Mia!, 3 Paddington 2, 5 Knives Out, 7 Jurassic Park, 9 Uncut Gems, 9 Prisoners",
+  sad: "Happy to Sad: how the ending leaves you. 1 happy and glowing; 9 sad, heartbroken or crushed. The ending's aftertaste only. Pins: 1 Paddington 2, 2 Mamma Mia!, 3 Knives Out, 5 The Social Network, 8 Manchester by the Sea, 9 Grave of the Fireflies",
+  action: "Little action to Action-packed: how much of it is fights, chases, battles and stunts. Pins: 1 Lost in Translation, 1 Manchester by the Sea, 2 Knives Out, 3 Paddington 2, 6 Jurassic Park, 8 Spider-Man: Into the Spider-Verse, 9 Mad Max: Fury Road",
+  true: "Made up to True story: how much it is based on real events or real people. 1 completely invented; 9 a close retelling of real events. Pins: 1 Knives Out, 1 Spirited Away, 3 Titanic (1997), 6 Argo, 8 The Social Network, 9 Schindler's List, 9 Apollo 13",
+};
 export const MOMENTS = ["start", "peak", "end", "overall"] as const;
 export type Spots = Record<(typeof MOMENTS)[number], number[]>;
 
-/** Each map's trail in the independent directions: the map sits where the title's eight directions put it (z), and moves
- *  through the watch by each direction's own change on its plain scale (catalogue SDs), so a change in mood or pace never
- *  drags another map. dot = 40% peak, 40% end, 20% overall, as on the first map. Six numbers each, DIRS 2-7. */
-export function trailOf(w: Weights, z: number[], spots: Spots) {
-  const at = (m: "start" | "peak" | "end") => spots[m].map((v, j) => z[2 + j] + (v - spots.overall[j]) / w.sd[2 + j]);
-  const start = at("start"), peak = at("peak"), end = at("end");
-  const dot = peak.map((p, j) => 0.4 * p + 0.4 * end[j] + 0.2 * z[2 + j]);
-  const r2 = (a: number[]) => a.map((v) => Math.round(v * 100) / 100);
-  return { start: r2(start), peak: r2(peak), end: r2(end), dot: r2(dot) };
+const r1 = (x: number) => Math.round(x * 10) / 10;
+const num9 = (v: unknown) => { if (v === null || v === undefined || v === "") return null; const n = Number(v); return Number.isFinite(n) ? Math.min(9, Math.max(1, n)) : null; };
+
+/** Each map's trail, straight from the plain values (1-9): start, peak, end, and the dot where it leaves you
+ *  (40% peak, 40% end, 20% overall, as on the first map since Dec 18). Eight numbers each, in DIRS order. */
+export function trailOf(spots: Spots) {
+  const dot = spots.peak.map((p, j) => r1(0.4 * p + 0.4 * spots.end[j] + 0.2 * spots.overall[j]));
+  return { start: [...spots.start], peak: [...spots.peak], end: [...spots.end], dot };
 }
 
-export type Weights = { v: number; n: number; mu: number[]; sd: number[]; B: number[][]; T: number[][]; at?: string };
-
-const mean = (a: number[]) => a.reduce((s, x) => s + x, 0) / a.length;
-
-/** Eigen pairs of a small symmetric matrix (Jacobi rotations): values and columns of vectors. */
-export function eigSym(A0: number[][]): { values: number[]; vectors: number[][] } {
-  const n = A0.length, A = A0.map((r) => [...r]), V = A0.map((_, i) => A0.map((_, j) => (i === j ? 1 : 0)));
-  for (let sweep = 0; sweep < 100; sweep++) {
-    let off = 0; for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) off += A[i][j] ** 2;
-    if (off < 1e-20) break;
-    for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) {
-      if (Math.abs(A[p][q]) < 1e-15) continue;
-      const th = (A[q][q] - A[p][p]) / (2 * A[p][q]);
-      const t = Math.sign(th || 1) / (Math.abs(th) + Math.sqrt(th * th + 1)), c = 1 / Math.sqrt(t * t + 1), s = t * c;
-      for (let k = 0; k < n; k++) { const akp = A[k][p], akq = A[k][q]; A[k][p] = c * akp - s * akq; A[k][q] = s * akp + c * akq; }
-      for (let k = 0; k < n; k++) { const apk = A[p][k], aqk = A[q][k]; A[p][k] = c * apk - s * aqk; A[q][k] = s * apk + c * aqk; }
-      for (let k = 0; k < n; k++) { const vkp = V[k][p], vkq = V[k][q]; V[k][p] = c * vkp - s * vkq; V[k][q] = s * vkp + c * vkq; }
-    }
+/** One answer from the model (start/peak/end/overall objects keyed by DIRS, the extras in "overall") as a saved feel
+ *  space, or null when any of the eight is missing at any moment. Missing extras are left out. */
+export function spaceOf(x: any): { v: number; spots: Spots; extra: Record<string, number>; trail: ReturnType<typeof trailOf> } | null {
+  const spots = {} as Spots;
+  for (const m of MOMENTS) {
+    const vs = DIRS.map((k) => num9(x?.[m]?.[k]));
+    if (vs.some((v) => v == null)) return null;
+    spots[m] = vs.map((v) => r1(v as number));
   }
-  return { values: A.map((r, i) => r[i]), vectors: V };
-}
-const solve2 = (M: number[][], b: number[]) => { // 2x2 system
-  const d = M[0][0] * M[1][1] - M[0][1] * M[1][0] || 1e-12;
-  return [(b[0] * M[1][1] - M[0][1] * b[1]) / d, (M[0][0] * b[1] - b[0] * M[1][0]) / d];
-};
-
-/** Fit the formula on rows of the 8 plain values, in DIRS order (mood, pace, laughs, edge, heart, mind, romance, world). */
-export function fitSpace(rows: number[][]): Weights {
-  const n = rows.length, k = 8;
-  const mu = Array.from({ length: k }, (_, j) => mean(rows.map((r) => r[j])));
-  const sd = Array.from({ length: k }, (_, j) => Math.sqrt(mean(rows.map((r) => (r[j] - mu[j]) ** 2))) || 1);
-  const Z = rows.map((r) => r.map((v, j) => (v - mu[j]) / sd[j]));
-  // B: the part of each of the six that Mood and Pace explain (2 x 6)
-  const AtA = [[0, 0], [0, 0]];
-  for (const z of Z) { AtA[0][0] += z[0] * z[0]; AtA[0][1] += z[0] * z[1]; AtA[1][0] += z[1] * z[0]; AtA[1][1] += z[1] * z[1]; }
-  const B = [[], []] as number[][];
-  for (let j = 2; j < k; j++) {
-    const b = [0, 0]; for (const z of Z) { b[0] += z[0] * z[j]; b[1] += z[1] * z[j]; }
-    const [b0, b1] = solve2(AtA, b); B[0].push(b0); B[1].push(b1);
-  }
-  const E = Z.map((z) => z.slice(2).map((v, j) => v - z[0] * B[0][j] - z[1] * B[1][j]));
-  const C = Array.from({ length: 6 }, (_, a) => Array.from({ length: 6 }, (_, b) => mean(E.map((e) => e[a] * e[b]))));
-  const { values, vectors } = eigSym(C);
-  // T = V diag(1/sqrt(w)) V'  (symmetric whitening: the independent set closest to the six)
-  const T = Array.from({ length: 6 }, (_, a) => Array.from({ length: 6 }, (_, b) =>
-    values.reduce((s, w, m) => s + vectors[a][m] * vectors[b][m] / Math.sqrt(Math.max(w, 1e-6)), 0)));
-  return { v: SPACE_V, n, mu, sd, B, T };
+  const extra: Record<string, number> = {};
+  for (const k of EXTRA) { const v = num9(x?.overall?.[k] ?? x?.extra?.[k]); if (v != null) extra[k] = r1(v); }
+  return { v: SPACE_V, spots, extra, trail: trailOf(spots) };
 }
 
-/** A title's eight independent directions (catalogue standard deviations), from its 8 plain values. */
-export function applySpace(w: Weights, x: number[]): number[] {
-  const z = x.map((v, j) => (v - w.mu[j]) / w.sd[j]);
-  const e = z.slice(2).map((v, j) => v - z[0] * w.B[0][j] - z[1] * w.B[1][j]);
-  const o = w.T.map((row) => row.reduce((s, t, b) => s + t * e[b], 0));
-  return [z[0], z[1], ...o].map((v) => Math.round(v * 100) / 100);
-}
-
-/** The 8 plain values of a saved feel, or null when something is missing. */
-export function plainOf(feel: any): number[] | null {
-  const dot = feel?.map?.dot ?? feel?.place?.dot, raw = feel?.space?.raw, funny = Number(feel?.funny);
-  if (!Array.isArray(dot) || !raw || !Number.isFinite(funny)) return null;
-  const vals = [Number(dot[0]), Number(dot[1]), funny, ...NEW.map((k) => Number(raw[k]))];
-  return vals.every(Number.isFinite) ? vals : null;
+/** A saved feel space's whole-watch value for one direction or extra, or null. */
+export function valueOf(space: any, key: string): number | null {
+  if (Number(space?.v) !== SPACE_V) return null;
+  const j = (DIRS as readonly string[]).indexOf(key);
+  const v = j >= 0 ? space?.spots?.overall?.[j] : space?.extra?.[key];
+  return v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v);
 }
 
 /** Pearson correlation of two lists (for the checks). */
 export function corr(a: number[], b: number[]) {
+  const mean = (x: number[]) => x.reduce((s, v) => s + v, 0) / x.length;
   const ma = mean(a), mb = mean(b); let s = 0, sa = 0, sb = 0;
   for (let i = 0; i < a.length; i++) { s += (a[i] - ma) * (b[i] - mb); sa += (a[i] - ma) ** 2; sb += (b[i] - mb) ** 2; }
   return s / Math.sqrt(sa * sb || 1);

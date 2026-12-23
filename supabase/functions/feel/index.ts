@@ -27,8 +27,8 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { gfetch, GEMINI_KEYS, firstGood } from "../_shared/gemini.ts";
 import { AXES, AXES_V, CHECKS, FAM_TEXT, FAMILIES, FAMILY_OF, WORDS, type Check } from "./vocab.ts";
-import { applySpace, ASK, fitSpace, MOMENTS, NEW, plainOf, SPACE_V, TRAIL_KEYS, trailOf, type Spots, type Weights } from "./space.ts";
-import { blendMap, blendSpots, CHECK_MODEL, CHECK_V, readAnswer } from "./second.ts";
+import { ASK, ASK_EXTRA, DIRS, EXTRA, MOMENTS, SPACE_V, spaceOf } from "./space.ts";
+import { blendSpots, CHECK_MODEL, CHECK_V, readAnswer } from "./second.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -121,26 +121,27 @@ ${items.map((t, i) => line(i + 1, t)).join("\n")}
 JSON only: {"titles":[{"n":1,${SPOTS}}]}`;
 }
 
-// the feel space (Dec 19 2026, space.ts): all eight scales at three moments of the watch and overall, 1-9, pinned to films,
-// for whole titles already on the map. Worded exactly as in the Dec 19 trail test (owner: "Build it").
-function spacePrompt(items: T[]) {
-  const ex = `{${Object.keys(ASK).map((k) => `"${k}":5`).join(",")}}`;
-  return `You place films and series in a feel space for a movie-night app. People pick what to watch from this, so be precise and true. Place a title by comparing it with the pin films on each scale, never by guessing a number.
+// the feel space (v3, Dec 23 2026, space.ts): eight plain scales at three moments of the watch and overall, 1-9, pinned
+// to films, and five more for the whole watch only (Usher's asks). Worded exactly as in the Dec 23 test (owner: "Build it").
+// The second AI is asked the eight only (its free answer limit is 1,000 tokens a call).
+function spacePrompt(items: T[], extras = true) {
+  const ex = `{${DIRS.map((k) => `"${k}":5`).join(",")}}`, exAll = `{${[...DIRS, ...(extras ? EXTRA : [])].map((k) => `"${k}":5`).join(",")}}`;
+  return `You rate films and series on plain feel scales for a movie-night app. People pick what to watch from this, so be precise and true. Place a title by comparing it with the pin films on each scale, never by guessing a number.
 
-For every title, rate every scale at three moments of the watch, then for the whole watch. 1 to 9, halves allowed.
+For every title, rate each of the eight main scales at three moments of the watch, then for the whole watch. 1 to 9, halves allowed.
 - "start": the opening stretch (about the first fifth).
 - "peak": the title's strongest stretch, the part that hits hardest (usually the climax). Use this same stretch for every scale, and name it in a few words in "peak_is".
 - "end": the final stretch and how it leaves you.
 - "overall": the whole watch.
-Rate how that stretch itself feels on each scale (for mood: how light or heavy that stretch feels; for romance: how much the love story drives that stretch). A scale can stay the same across the moments when the title does not change on it; only move it when that stretch really is different. For a series, Season 1 only: start = first episode, end = how the season leaves you.
+Rate how that stretch itself feels on each scale (for dark: how bright or dark that stretch is; for romance: how much the love story drives that stretch). A scale can stay the same across the moments when the title does not change on it; only move it when that stretch really is different. For a series, Season 1 only: start = first episode, end = how the season leaves you.
 Judge each scale on its own: the scales are separate, so a high score on one says nothing about another.
-Scales:
-${Object.entries(ASK).map(([k, v]) => `- ${k}: ${v}`).join("\n")}
-
+Main scales:
+${DIRS.map((k) => `- ${k}: ${ASK[k]}`).join("\n")}
+${extras ? `Also rate these for the whole watch only, inside "overall":\n${EXTRA.map((k) => `- ${k}: ${ASK_EXTRA[k]}`).join("\n")}\n` : ""}
 Titles:
 ${items.map((t, i) => line(i + 1, t)).join("\n")}
 
-JSON only: {"titles":[{"n":1,"known":"well","peak_is":"a few words","start":${ex},"peak":${ex},"end":${ex},"overall":${ex}}]}  ("known": "well" if you know the title itself, "blurb" if only from the description)`;
+JSON only: {"titles":[{"n":1,"known":"well","peak_is":"a few words","start":${ex},"peak":${ex},"end":${ex},"overall":${exAll}}]}  ("known": "well" if you know the title itself, "blurb" if only from the description)`;
 }
 
 // ---------- one Gemini call ----------
@@ -510,64 +511,30 @@ async function remapRound(calls = 1): Promise<number> {
   return done;
 }
 
-// ---------- the feel space (Dec 19 2026, owner: "we'll build it"; space.ts) ----------
-// Titles on the current map get the eight scales at start, peak, end and overall (v2, so every map has a trail), 5 to a
-// call (about 650 calls for the catalogue), a few calls an hour at night once the map switch is
-// done (from Dec 21 1 AM IST, so the Dec 20 night is left to the map). New titles follow the same way. The formula that
-// makes the eight directions independent is fitted on the whole catalogue (server_keys 'feel_space') each morning and
-// every title's eight directions (feel.space.z) are written then; a title scored after that gets its z straight away.
-// Until 150 titles here are scored, the formula is the one fitted on the 272 Dec 19 test titles (server_keys 'feel_space',
-// from: test titles). A tap on Feel scores a title with no feel space on the spot (spaceNow).
-const SPACE_N = 5, SPACE_FROM = Date.parse("2026-12-20T19:30:00Z"), SPACE_MIN = 150;
-async function spaceWeights(): Promise<Weights | null> {
-  const { data } = await admin.from("server_keys").select("value").eq("name", "feel_space").maybeSingle();
-  const w = data?.value as Weights | undefined;
-  return w?.T?.length === 6 && w.v === SPACE_V ? w : null;
-}
-// one title's answer: the six trail directions at each moment, the five new overall scales, and (with a formula) its
-// eight independent directions and a trail for each map
-function spaceFrom(x: any, t: any, w: Weights | null) {
-  const spots = {} as Spots;
-  for (const m of MOMENTS) {
-    const vs = TRAIL_KEYS.map((k) => clamp9(x?.[m]?.[k]));
-    if (vs.some((v) => v == null)) return null;
-    spots[m] = vs.map((v) => r1(v as number));
-  }
-  const raw: Record<string, number> = {};
-  NEW.forEach((k, j) => { raw[k] = spots.overall[1 + j]; });
-  const space: any = { v: SPACE_V, raw, spots };
-  const plain = w ? plainOf({ ...t.feel, space }) : null;
-  if (w && plain) { space.z = applySpace(w, plain); space.trail = trailOf(w, space.z, spots); }
-  return space;
-}
-// a tap on Feel for a title with no feel space yet (owner, Dec 19: "when one opens feels they call the Gemini and it loads
-// like it does now"): one call for that title, saved, answered straight away. Two taps at once share the wait.
+// ---------- the feel space (v3, Dec 23 2026, owner: "Build it"; space.ts) ----------
+// Every title gets the eight plain scales at start, peak, end and overall, and five extras for the whole watch, 5 to a
+// call (about 730 calls for the catalogue), a call every 4 minutes at night and every 30 by day, most-voted titles first
+// (so the titles people open most are done in the first nights). Titles scored on the old v2 space are re-scored.
+// Each number means exactly its name, so a title's maps come straight from its answer (no formula, no morning refit).
+// A tap on Feel for a title not on v3 yet scores it on the spot (spaceNow).
+const SPACE_N = 5, SPACE_FROM = Date.parse("2026-12-20T19:30:00Z");
 const spaceFly = new Map<string, Promise<any>>();
 async function spaceNow(id: string) {
   const { data: t } = await admin.from("titles").select(TCOLS).eq("id", id).maybeSingle();
   if (!t?.feel?.map) return null;
-  if (t.feel.space?.v === SPACE_V && t.feel.space.trail) return t.feel.space;
+  if (Number(t.feel.space?.v) === SPACE_V && t.feel.space.trail) return t.feel.space;
   if (!spaceFly.has(id)) spaceFly.set(id, (async () => {
-    const w = await spaceWeights(); if (!w) return null;
-    // scored at night before a formula existed: only the formula is missing, no call needed
-    const had = t.feel.space, plain = had?.v === SPACE_V && had.spots ? plainOf(t.feel) : null;
-    if (plain) {
-      const z = applySpace(w, plain), space = { ...had, z, trail: trailOf(w, z, had.spots) };
-      await admin.rpc("feel_remap", { rows: [{ id, set: { space } }] });
-      return space;
-    }
     const { out } = await call("A", spacePrompt([t as T]), "space", 1);
-    const space = spaceFrom(out.find((x) => nOf(x, 0) === 0) ?? out[0], t, w);
-    if (space?.trail) await admin.rpc("feel_remap", { rows: [{ id, set: { space } }] });
-    return space?.trail ? space : null;
+    const space = spaceOf(out.find((x) => nOf(x, 0) === 0) ?? out[0]);
+    if (space) await admin.rpc("feel_remap", { rows: [{ id, set: { space } }] });
+    return space;
   })().finally(() => spaceFly.delete(id)));
   return spaceFly.get(id);
 }
 async function spaceRound(calls = 1): Promise<number> {
   const { data } = await admin.from("titles").select(TCOLS).eq("feel_v", FEEL_V).eq("feel->>axes", String(AXES_V))
-    .or(`feel->space.is.null,feel->space->>v.neq.${SPACE_V}`).order("id").limit(SPACE_N * calls);
+    .or(`feel->space.is.null,feel->space->>v.neq.${SPACE_V}`).order("votes", { ascending: false, nullsFirst: false }).order("id").limit(SPACE_N * calls);
   const ts = (data ?? []) as any[]; if (!ts.length) return 0;
-  const w = await spaceWeights();
   const chunks: any[][] = []; for (let i = 0; i < ts.length; i += SPACE_N) chunks.push(ts.slice(i, i + SPACE_N));
   let done = 0;
   await Promise.all(chunks.map(async (ch) => {
@@ -576,36 +543,17 @@ async function spaceRound(calls = 1): Promise<number> {
     const rows: any[] = [];
     out.forEach((x, i) => {
       const t = ch[nOf(x, i)]; if (!t) return;
-      const space = spaceFrom(x, t, w); if (space) rows.push({ id: t.id, set: { space } });
+      const space = spaceOf(x); if (space) rows.push({ id: t.id, set: { space } });
     });
     if (rows.length) { const { data: n } = await admin.rpc("feel_remap", { rows }); done += Number(n) || 0; }
   }));
   return done;
 }
-// fit the formula on every title with all eight plain values, save it, and write every title's eight directions
-async function spaceFit(): Promise<{ n: number; written: number } | null> {
-  const got: { id: string; feel: any; plain: number[] }[] = [];
-  for (let from = 0; ; from += 1000) {
-    const { data } = await admin.from("titles").select("id,feel").eq("feel_v", FEEL_V).not("feel->space", "is", null).range(from, from + 999);
-    for (const t of data ?? []) { const plain = plainOf(t.feel); if (plain && Number(t.feel?.axes) === AXES_V) got.push({ id: t.id, feel: t.feel, plain }); }
-    if ((data ?? []).length < 1000) break;
-  }
-  if (got.length < SPACE_MIN) return null;
-  const w = { ...fitSpace(got.map((g) => g.plain)), at: new Date().toISOString() };
-  await admin.from("server_keys").upsert({ name: "feel_space", value: w }, { onConflict: "name" });
-  const rows = got.map((g) => {
-    const z = applySpace(w, g.plain), sp = g.feel.space;
-    return { id: g.id, set: { space: { ...sp, z, ...(sp?.spots ? { trail: trailOf(w, z, sp.spots) } : {}) } } };
-  });
-  let written = 0;
-  for (let i = 0; i < rows.length; i += 200) { const { data: n } = await admin.rpc("feel_remap", { rows: rows.slice(i, i + 200) }); written += Number(n) || 0; }
-  return { n: got.length, written };
-}
 
 // ---------- the second AI (Dec 19 2026, owner: wrong curves "can't be left to the user"; second.ts) ----------
 // Every title with a feel space gets the same question from Qwen on Groq (free plan, GROQ_API_KEY; never the Gemini
 // quota), 2 titles a call, every 15 minutes at any hour (Groq's free 100 calls a day: about 190 titles a day). Its answer counts one part to Gemini's two in all four maps'
-// curves. Gemini's own answers stay as space.gem and place_gem, so a title is never mixed twice. When Groq says to wait
+// curves (v3: the eight plain scales; the extras stay Gemini's own). Gemini's answer stays as space.gem, so a title is never mixed twice. When Groq says to wait
 // (per-minute or daily limit) the lane rests for as long as it asks.
 const GROQ_KEY = (Deno.env.get("GROQ_API_KEY") || "").trim(), CHECK_N = 2;
 let groqRest = 0;
@@ -631,31 +579,25 @@ async function checkRound(): Promise<number> {
     .not("feel->space->spots", "is", null).or(`feel->space->chk.is.null,feel->space->chk->>v.neq.${CHECK_V},feel->space->chk->>miss.lt.3`).order("id").limit(CHECK_N);
   const ts = (data ?? []) as any[]; if (!ts.length) return 0;
   let out: any[];
-  try { out = await groqAsk(spacePrompt(ts as T[]), ts.length); } catch (e) { console.log("feel check", String((e as Error)?.message ?? e)); return 0; }
-  const w = await spaceWeights(), at = new Date().toISOString();
+  try { out = await groqAsk(spacePrompt(ts as T[], false), ts.length); } catch (e) { console.log("feel check", String((e as Error)?.message ?? e)); return 0; }
+  const at = new Date().toISOString();
   const rows: any[] = [];
   const seen = new Set<string>();
+  const miss = (sp: any) => ({ space: { ...sp, chk: { v: CHECK_V, m: CHECK_MODEL, at, miss: (sp.chk?.miss ?? 0) + 1 } } });
   out.forEach((x, i) => {
     const t = ts[nOf(x, i)]; if (!t || seen.has(t.id)) return; seen.add(t.id);
     const sp = t.feel.space, gem = sp.gem ?? sp.spots;
-    const six = readAnswer(x, TRAIL_KEYS), mp = readAnswer(x, ["mood", "pace"]);
-    if (!six || !mp || !gem?.start) { rows.push({ id: t.id, set: { space: { ...sp, chk: { v: CHECK_V, m: CHECK_MODEL, at, miss: (sp.chk?.miss ?? 0) + 1 } } } }); return; }
-    const set: any = {};
-    const pl = t.feel.place, gp = t.feel.place_gem ?? pl;
-    let feel = t.feel;
-    if (pl?.dot && gp?.dot) {
-      const m = blendMap(gp, pl, t.feel.map?.dot ? t.feel.map : null, mp);
-      set.place = m.place; set.map = m.map; set.place_gem = gp;
-      feel = { ...feel, place: m.place, map: m.map };
-    }
-    const mixed = blendSpots(gem, six), xb: any = {};
-    for (const mo of MOMENTS) xb[mo] = Object.fromEntries(TRAIL_KEYS.map((k, j) => [k, mixed[mo][j]]));
-    const space = spaceFrom(xb, { ...t, feel }, w);
+    const chk = readAnswer(x, DIRS);
+    if (!chk || !gem?.start) { rows.push({ id: t.id, set: miss(sp) }); return; }
+    // Qwen counts one part to Gemini's two on every map's curve; the extras stay Gemini's own
+    const mixed = blendSpots(gem, chk), xb: any = {};
+    for (const mo of MOMENTS) xb[mo] = Object.fromEntries(DIRS.map((k, j) => [k, mixed[mo][j]]));
+    xb.extra = sp.extra;
+    const space = spaceOf(xb);
     if (!space) return;
-    set.space = { ...space, gem, chk: { v: CHECK_V, m: CHECK_MODEL, at, spots: six, mp } };
-    rows.push({ id: t.id, set });
+    rows.push({ id: t.id, set: { space: { ...space, gem, chk: { v: CHECK_V, m: CHECK_MODEL, at, spots: chk } } } });
   });
-  for (const t of ts) if (!seen.has(t.id)) { const sp = t.feel.space; rows.push({ id: t.id, set: { space: { ...sp, chk: { v: CHECK_V, m: CHECK_MODEL, at, miss: (sp.chk?.miss ?? 0) + 1 } } } }); }
+  for (const t of ts) if (!seen.has(t.id)) rows.push({ id: t.id, set: miss(t.feel.space) });
   if (!rows.length) return 0;
   const { data: n } = await admin.rpc("feel_remap", { rows });
   return Number(n) || 0;
@@ -702,14 +644,13 @@ async function tick() {
     if (out.pairs) out.moved = await refit();
   }
   // the feel space: once the map switch is done, a call every 4 minutes at night and every 30 by day, leaving room under
-  // the daily cap for taps and the fast lane; the formula is refitted each morning
+  // the daily cap for taps and the fast lane
   if (Date.now() >= SPACE_FROM && !out.remap && today < DAILY_CAP - 150) {
     const night = h >= 1 && h < 7, m = new Date().getUTCMinutes();
     if (night ? m % 4 === 0 : m % 30 === 0) {
       const { count } = await admin.from("titles").select("id", { count: "exact", head: true }).eq("feel_v", FEEL_V).or(`feel->axes.is.null,feel->>axes.neq.${AXES_V}`);
       if (!count) out.space = await spaceRound(1);
     }
-    if (h === 6 && m === 55) { const f = await spaceFit(); if (f) out.fitted = f.n; }
   }
   // tidy the call log
   if (Math.random() < 0.02) await admin.from("feel_calls").delete().lt("at", new Date(Date.now() - 3 * 86400_000).toISOString());
@@ -763,7 +704,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const body = await req.json();
-    if (["tick", "admin", "rescore", "pairs", "refit", "remap", "space", "spacefit", "space_one", "check"].includes(body.action)) {
+    if (["tick", "admin", "rescore", "pairs", "refit", "remap", "space", "space_one", "check"].includes(body.action)) {
       const { data: sec } = await admin.from("server_keys").select("value").eq("name", "cron").maybeSingle();
       if (!sec?.value?.secret || req.headers.get("x-cron") !== sec.value.secret) return json({ error: "forbidden" }, 403);
       if (body.action === "tick") return json(await tick());
@@ -781,7 +722,6 @@ Deno.serve(async (req) => {
       if (body.action === "space") return json({ scored: await spaceRound(Math.min(6, body.calls ?? 1)) });
       if (body.action === "space_one") return json({ space: await spaceNow(String(body.title_id ?? "")) });
       if (body.action === "check") { let n = 0; for (let i = 0; i < Math.min(4, body.calls ?? 1); i++) n += await checkRound(); return json({ checked: n, resting: groqRest > Date.now() ? Math.round((groqRest - Date.now()) / 1000) : 0 }); }
-      if (body.action === "spacefit") return json(await spaceFit() ?? { error: `fewer than ${SPACE_MIN} titles have all eight` });
       // admin: score these titles now as one batch (the 20-title check)
       const ids = (body.ids ?? []).slice(0, BATCH).map(String);
       await admin.from("feel_queue").upsert(ids.map((title_id: string) => ({ title_id })), { onConflict: "title_id", ignoreDuplicates: true });

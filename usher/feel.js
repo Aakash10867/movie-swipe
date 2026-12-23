@@ -152,40 +152,45 @@ export function funnyQuestion(top, feels) {
   for (const [id, f] of feels) { const v = num(f?.funny); if (v == null) continue; tags.set(id, v >= 6 ? [0] : v <= 3 ? [1] : [0, 1]); }
   return { key: "feel:funny", question: "Laughs or serious?", answers: ["😂 Laughs", "🎭 Serious"], tags, source: "feel" };
 }
-// ---------- the feel space: one direction per question (Dec 19 2026, owner: "we'll build it") ----------
-// Every scored title has eight independent directions (titles.feel.space.z, catalogue standard deviations; Mood and Pace are
-// the map's own). A direction question asks about one of the other six, with three answers; each answer can show a film
-// this person has seen and liked that sits there ("like Deadpool 2"), never one they haven't seen. The funnel picks the
-// direction where the titles up front differ most (like Akinator); the answers are catalogue thirds, so a direction the
-// titles share tells nothing apart and isn't asked. Answers nudge, never cut.
-export const DIRS = ["mood", "pace", "laughs", "edge", "heart", "mind", "romance", "world"];
+// ---------- the feel space: one direction per question (Dec 19 2026; v3 plain directions Dec 23 2026) ----------
+// Every title on the v3 feel space has eight plain directions on 1-9 (titles.feel.space.spots.overall, DIRS order), each one
+// idea with one plain word at each end (owner, Dec 23: names "pretty intuitive", one meaning each). A direction question asks
+// about one of them in those words, with three answers; each answer can show a film this person has seen and liked that
+// sits there ("like Deadpool 2"), never one they haven't seen. The funnel picks the direction where the titles up front
+// differ most (like Akinator); a direction the titles share tells nothing apart and isn't asked. Answers nudge, never cut.
+// Bright-Dark and Slow-Fast have their own questions (the ending and the ride, on the map), so they aren't asked here.
+export const DIRS = ["dark", "fantasy", "pace", "complex", "funny", "romance", "tears", "scary"];
 export const DIR_Q = {
-  laughs: ["How playful?", ["🎭 Earnest", "🙂 A little fun", "😜 Playful"]],
-  edge: ["How rough can it get?", ["🕊️ Gentle", "🌶️ Some bite", "🔥 Savage"]],
-  heart: ["How much should it move you?", ["😐 Not much", "🥹 Touching", "😭 Tearjerker"]],
-  mind: ["How busy should your head be?", ["🛋️ Switch off", "🤔 Some thinking", "🧩 Puzzle"]],
-  romance: ["How much romance?", ["🙅 None", "💗 A little", "💞 Love story"]],
-  world: ["Real life or another world?", ["🏠 Real life", "✨ A bit unreal", "🪐 Another world"]],
+  funny: ["Funny?", ["🎭 Not funny", "🙂 A few laughs", "😂 Funny"]],
+  romance: ["Romantic?", ["🙅 Not romantic", "💗 A little", "💞 Romantic"]],
+  fantasy: ["Real or fantasy?", ["🏠 Real", "✨ A bit of both", "🐉 Fantasy"]],
+  complex: ["Simple or complex?", ["🛋️ Simple", "🤔 In between", "🧩 Complex"]],
+  tears: ["Tears tonight?", ["🙂 No tears", "🥹 Maybe a few", "😭 Tears"]],
+  scary: ["Scary?", ["😌 Not scary", "😬 A bit", "😱 Scary"]],
 };
-const THIRD = 0.43, EDGE_BAND = 0.15;   // catalogue thirds of a standard normal; near a border a title fits both sides
-/** A saved feel's eight directions, or null. */
-export const spaceOf = (f) => (Array.isArray(f?.space?.z) && f.space.z.length === 8 && f.space.z.every((v) => Number.isFinite(+v)) ? f.space.z.map(Number) : null);
-const band = (z) => (z < -THIRD ? 0 : z > THIRD ? 2 : 1);
+const LOW = 3.5, HIGH = 6.5, EDGE_BAND = 0.5;   // on the 1-9 scale: 3.5 or less is the low end, 6.5 or more the high end
+/** A saved feel's eight plain directions (whole watch, 1-9), or null. */
+export const spaceOf = (f) => {
+  const o = +f?.space?.v === 3 ? f.space.spots?.overall : null;
+  return Array.isArray(o) && o.length === 8 && o.every((v) => v !== null && Number.isFinite(+v)) ? o.map(Number) : null;
+};
+const band = (v) => (v <= LOW ? 0 : v >= HIGH ? 2 : 1);
 /** One direction's question. anchors: [{id, title}] of films this person has seen and liked (feels holds their feels). */
 export function dirQuestion(dir, feels, anchors = []) {
-  const j = DIRS.indexOf(dir), spec = DIR_Q[dir]; if (j < 2 || !spec) return null;
+  const j = DIRS.indexOf(dir), spec = DIR_Q[dir]; if (j < 0 || !spec) return null;
   const tags = new Map();
   for (const [id, f] of feels) {
-    const z = spaceOf(f)?.[j]; if (z == null) continue;
-    const b = band(z), t = [b];
-    if (Math.abs(z + THIRD) < EDGE_BAND || Math.abs(z - THIRD) < EDGE_BAND) t.push(z < 0 ? (b === 0 ? 1 : 0) : (b === 2 ? 1 : 2));
+    const v = spaceOf(f)?.[j]; if (v == null) continue;
+    const b = band(v), t = [b];
+    if (Math.abs(v - LOW) < EDGE_BAND) t.push(b === 0 ? 1 : 0);
+    if (Math.abs(v - HIGH) < EDGE_BAND) t.push(b === 2 ? 1 : 2);
     tags.set(id, [...new Set(t)].sort());
   }
   // an example for each answer: the clearest of their liked films there (the far end for the ends, the middle for the middle)
   const like = [null, null, null];
   for (const a of anchors || []) {
-    const z = spaceOf(feels.get(a?.id))?.[j]; if (z == null || !a.title) continue;
-    const b = band(z), score = b === 1 ? -Math.abs(z) : Math.abs(z);
+    const v = spaceOf(feels.get(a?.id))?.[j]; if (v == null || !a.title) continue;
+    const b = band(v), score = b === 1 ? -Math.abs(v - 5) : Math.abs(v - 5);
     if (!like[b] || score > like[b].score) like[b] = { title: String(a.title), score };
   }
   const answers = spec[1].map((w, i) => (like[i] ? `${w} · like ${like[i].title}` : w));

@@ -118,31 +118,34 @@ console.log("usher-feel wish: ok");
   assert.equal(FE.funnyQuestion(["a", "b", "c", "d"], flat), null); // nothing to tell apart
 }
 
-// the feel space (Dec 19): one direction per question, answers shown beside films this person liked, only once most
-// titles up front have their eight directions
+// the feel space (v3, Dec 23): one plain direction per question, answers shown beside films this person liked, only once
+// most titles up front are on it
 {
-  const sp = new Map(ts.map((t, i) => [t.id, { ...feels.get(t.id), space: { v: 1, z: [0, 0, 0, i % 3 === 0 ? -1.2 : i % 3 === 1 ? 0 : 1.3, 0.1, 0, 0, 0] } }]));
-  sp.set("movie:liked1", { map: { dot: [3, 3] }, space: { z: [0, 0, 0, 2.1, 0, 0, 0, 0] } });
-  sp.set("movie:liked2", { map: { dot: [3, 3] }, space: { z: [0, 0, 0, -1.5, 0, 0, 0, 0] } });
-  const anchors = [{ id: "movie:liked1", title: "Deadpool 2" }, { id: "movie:liked2", title: "Paddington 2" }];
-  const q = FE.dirQuestion("edge", sp, anchors);
-  assert.equal(q.question, "How rough can it get?");
-  assert.ok(q.answers[2].endsWith("like Deadpool 2") && q.answers[0].endsWith("like Paddington 2") && !q.answers[1].includes("like"), q.answers.join(" | "));
+  const ov = (scary) => [4, 2, 5, 3, 4, 2, 3, scary];
+  const sp3 = (o) => ({ v: 3, spots: { start: o, peak: o, end: o, overall: o } });
+  const sp = new Map(ts.map((t, i) => [t.id, { ...feels.get(t.id), space: sp3(ov(i % 3 === 0 ? 1.5 : i % 3 === 1 ? 5 : 8.5)) }]));
+  sp.set("movie:liked1", { map: { dot: [3, 3] }, space: sp3(ov(9)) });
+  sp.set("movie:liked2", { map: { dot: [3, 3] }, space: sp3(ov(1)) });
+  const anchors = [{ id: "movie:liked1", title: "Hereditary" }, { id: "movie:liked2", title: "Paddington 2" }];
+  const q = FE.dirQuestion("scary", sp, anchors);
+  assert.equal(q.question, "Scary?");
+  assert.ok(q.answers[2].endsWith("like Hereditary") && q.answers[0].endsWith("like Paddington 2") && !q.answers[1].includes("like"), q.answers.join(" | "));
   assert.deepEqual(q.tags.get("movie:0"), [0]); assert.deepEqual(q.tags.get("movie:2"), [2]); assert.deepEqual(q.tags.get("movie:1"), [1]);
   const top = ts.map((t) => t.id);
   const qs = FE.questionsFor(top, sp, new Set(), { anchors });
-  assert.ok(qs.some((x) => x.key === "feel:dir:edge"), "edge is offered when titles differ on it");
+  assert.ok(qs.some((x) => x.key === "feel:dir:scary"), "scary is offered when titles differ on it");
   assert.ok(!qs.some((x) => x.key === "feel:funny"), "laughs comes from the feel space once it is there");
-  // the funnel prefers the direction the titles differ on (edge) over one they share (heart)
+  // the funnel prefers the direction the titles differ on (scary) over one they share (tears)
   const fun = new F.Funnel(ts, { feel: sp, anchors });
   const story = { question: "Old or new?", answers: ["Old", "New"], tags: new Map(ts.map((t, i) => [t.id, [i < 20 ? 0 : 1]])), level: 2 };
   fun.addQuestions([story]); fun.nextQuestion(); fun.answer("Old");
-  const best = fun.bestWritten(); assert.ok(!best || best.key !== "feel:dir:heart", "a direction everyone shares is never asked");
-  assert.equal(FE.spaceOf({ space: { z: [1, 2] } }), null);
+  const best = fun.bestWritten(); assert.ok(!best || best.key !== "feel:dir:tears", "a direction everyone shares is never asked");
+  assert.equal(FE.spaceOf({ space: { z: [1, 2] } }), null, "the old v2 space is not read");
+  assert.equal(FE.spaceOf({ space: { v: 2, spots: { overall: [1, 2, 3, 4, 5, 6, 7, 8] } } }), null);
   // movie night: no anchors (someone may not have seen the film)
   const night = new F.Funnel(ts, { feel: sp, anchors, night: true });
   night.addQuestions([story]); night.nextQuestion(); night.answer("Old");
-  const nq = FE.questionsFor(ts.map((t) => t.id), sp, new Set(), { anchors: night.night ? [] : anchors }).find((x) => x.key === "feel:dir:edge");
+  const nq = FE.questionsFor(ts.map((t) => t.id), sp, new Set(), { anchors: night.night ? [] : anchors }).find((x) => x.key === "feel:dir:scary");
   assert.ok(nq && !nq.answers.some((a) => a.includes("like")));
 }
 console.log("feel space questions ok");
