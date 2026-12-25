@@ -2232,6 +2232,22 @@ function spaceFetch(t, f) {
     }).catch(() => null).finally(() => FEEL2.fly.delete(t.id)));
   return FEEL2.fly.get(t.id);
 }
+// Every other title's faint dot, one per spot (Dec 25 2026). Many titles score exactly the same (574 of the first 1,248 have
+// no fantasy at all, on only 78 spots at Real), and their see-through dots stacked into solid white lines that looked just
+// like a trail, so a trail running along one vanished (owner on Babyteeth: "the line is not visible"). Like map apps draw
+// places at the same point as one marker, titles on the same spot draw one dot, never brighter than any other, in a softer
+// white than before (owner picked "1", the softer white). The colour is set on each dot, so a phone still on yesterday's
+// style.css gets it too.
+function fmDots(all, P) {
+  const seen = new Set();
+  let out = "";
+  for (const d of all) {
+    const [a, b] = P(d), k = Math.round(a * 2) + "," + Math.round(b * 2);
+    if (seen.has(k)) continue; seen.add(k);
+    out += `<circle cx="${a.toFixed(1)}" cy="${b.toFixed(1)}" r="1.7" style="fill:rgba(255,255,255,.13)"/>`;
+  }
+  return out;
+}
 // fm: the first map, already on the page. known: the feel was already here (quicker animation).
 function feelMore(fm, f, t, W, H, known) {
   const maps = [{ m: FEEL_MAPS[0], svg: fm.querySelector("svg"), drawn: false, shown: true }];
@@ -2260,7 +2276,7 @@ function feelMore(fm, f, t, W, H, known) {
       if (mp.drawn) continue; mp.drawn = true;
       const { x, y, down } = mp.m;
       const P = (v) => [feelLin(v[x]) * W, (down ? feelLin(v[y]) : 1 - feelLin(v[y])) * H];
-      mp.svg.insertAdjacentHTML("afterbegin", `<g class="fm-dots">${all.map((d) => { const [a, b] = P(d); return `<circle cx="${a.toFixed(1)}" cy="${b.toFixed(1)}" r="1.7"/>`; }).join("")}</g>`);
+      mp.svg.insertAdjacentHTML("afterbegin", `<g class="fm-dots">${fmDots(all, P)}</g>`);
       fmTrail(mp.svg, P(tr.start), P(tr.peak), P(tr.dot), W, H);
       if (mp.shown && !calm()) fmAnim(mp.svg, known);
     }
