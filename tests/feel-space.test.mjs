@@ -33,3 +33,25 @@ assert.equal(SP.valueOf(s, "fantasy"), 9); assert.equal(SP.valueOf(s, "violent")
 assert.equal(SP.valueOf({ v: 2, spots: s.spots }, "fantasy"), null, "the old space is not read");
 assert.ok(Math.abs(SP.corr([1, 2, 3], [2, 4, 6]) - 1) < 1e-9);
 console.log("feel space v3 ok");
+// a fresh reading merges in (Dec 29): averaged up to KEEP readings, then each new one moves the mean by a KEEP-th, and the
+// second AI's part is kept
+{
+  const base = SP.spaceOf(x);
+  const y = JSON.parse(JSON.stringify(x)); for (const m of ["start", "peak", "end", "overall"]) for (const k of SP.DIRS) y[m][k] = 9; y.overall.violent = 1;
+  const m2 = SP.mergeReading(base, y, 1 / 3, "t1");
+  assert.equal(m2.gn, 2); assert.equal(m2.read_at, "t1");
+  assert.equal(m2.gem.overall[0], 6.3, "two readings averaged: (3.5 + 9) / 2");
+  assert.equal(m2.extra.violent, 4, "extras too: (7 + 1) / 2");
+  assert.deepEqual(m2.spots, m2.gem, "no second AI yet: spots are Gemini's mean");
+  const m3 = SP.mergeReading(m2, y), m4 = SP.mergeReading(m3, y);
+  assert.equal(m3.gn, 3); assert.equal(m4.gn, 4);
+  assert.ok(Math.abs(m3.gem.overall[0] - (3.5 + 9 + 9) / 3) < 0.11);
+  assert.ok(Math.abs(m4.gem.overall[0] - (m3.gem.overall[0] + (9 - m3.gem.overall[0]) / 3)) < 0.11, "after 3, each reading replaces a third");
+  const withChk = { ...m2, chk: { spots: { start: Array(8).fill(1), peak: Array(8).fill(1), end: Array(8).fill(1), overall: Array(8).fill(1) } } };
+  const m5 = SP.mergeReading(withChk, y);
+  assert.ok(m5.spots.overall[0] < m5.gem.overall[0], "the second AI still counts a third");
+  assert.equal(m5.trail.dot.length, 8);
+  assert.equal(SP.mergeReading(base, { ...y, end: {} }), null, "an incomplete reading changes nothing");
+  assert.equal(SP.mergeReading({ v: 2 }, y), null);
+}
+console.log("feel space merge ok");

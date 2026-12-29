@@ -27,7 +27,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { gfetch, GEMINI_KEYS, firstGood } from "../_shared/gemini.ts";
 import { AXES, AXES_V, CHECKS, FAM_TEXT, FAMILIES, FAMILY_OF, WORDS, type Check } from "./vocab.ts";
-import { ASK, ASK_EXTRA, DIRS, EXTRA, MOMENTS, SPACE_V, spaceOf } from "./space.ts";
+import { ASK, ASK_EXTRA, DIRS, EXTRA, mergeReading, MOMENTS, SPACE_V, spaceOf } from "./space.ts";
 import { blendSpots, CHECK_MODEL, CHECK_V, readAnswer } from "./second.ts";
 
 const cors = {
@@ -531,23 +531,58 @@ async function spaceNow(id: string) {
   })().finally(() => spaceFly.delete(id)));
   return spaceFly.get(id);
 }
+// titles still to put on the v3 space: a title the model left out of 3 answers in a row is set aside (space_miss), so it
+// can't hold up the rest; it's tried again by the re-reading round once everything else is done
+const notSetAside = (t: any) => (Number(t.feel?.space_miss ?? t.miss) || 0) < 3;
+async function spaceLeft(): Promise<number> {
+  const { data } = await admin.from("titles").select("id,miss:feel->space_miss").eq("feel_v", FEEL_V).eq("feel->>axes", String(AXES_V))
+    .or(`feel->space.is.null,feel->space->>v.neq.${SPACE_V}`).limit(1000);
+  return (data ?? []).filter(notSetAside).length;
+}
 async function spaceRound(calls = 1): Promise<number> {
   const { data } = await admin.from("titles").select(TCOLS).eq("feel_v", FEEL_V).eq("feel->>axes", String(AXES_V))
-    .or(`feel->space.is.null,feel->space->>v.neq.${SPACE_V}`).order("votes", { ascending: false, nullsFirst: false }).order("id").limit(SPACE_N * calls);
-  const ts = (data ?? []) as any[]; if (!ts.length) return 0;
+    .or(`feel->space.is.null,feel->space->>v.neq.${SPACE_V}`).order("votes", { ascending: false, nullsFirst: false }).order("id").limit(SPACE_N * calls + 500);
+  const ts = ((data ?? []) as any[]).filter(notSetAside).slice(0, SPACE_N * calls); if (!ts.length) return 0;
   const chunks: any[][] = []; for (let i = 0; i < ts.length; i += SPACE_N) chunks.push(ts.slice(i, i + SPACE_N));
   let done = 0;
   await Promise.all(chunks.map(async (ch) => {
     let out: any[];
-    try { ({ out } = await call("A", spacePrompt(ch as T[]), "space", ch.length)); } catch { return; }
-    const rows: any[] = [];
+    try { ({ out } = await call("A", spacePrompt(ch as T[]), "space", ch.length)); } catch { return; }   // busy or down: not the titles' fault
+    const rows: any[] = [], got = new Set<string>();
     out.forEach((x, i) => {
-      const t = ch[nOf(x, i)]; if (!t) return;
-      const space = spaceOf(x); if (space) rows.push({ id: t.id, set: { space } });
+      const t = ch[nOf(x, i)]; if (!t || got.has(t.id)) return;
+      const space = spaceOf(x); if (space) { got.add(t.id); rows.push({ id: t.id, set: { space, space_miss: 0 } }); }
     });
-    if (rows.length) { const { data: n } = await admin.rpc("feel_remap", { rows }); done += Number(n) || 0; }
+    for (const t of ch) if (!got.has(t.id)) rows.push({ id: t.id, set: { space_miss: (Number(t.feel?.space_miss) || 0) + 1 } });
+    if (rows.length) { const { data: n } = await admin.rpc("feel_remap", { rows }); done += got.size ? Math.min(Number(n) || 0, got.size) : 0; }
   }));
   return done;
+}
+// once every title is on v3, the scoring keeps going for good, slower (Dec 29 2026, owner: "I don't want it to stop at
+// that. It needs to keep on going on. Even at a slower pace"): at night, a fresh Gemini reading for the titles read
+// longest ago (never re-read first), merged into what they have (space.ts mergeReading: averaged up to 3 readings, then each
+// new one refreshes a third). Titles set aside for missing answers get another try here too.
+async function readRound(): Promise<number> {
+  const { data } = await admin.from("titles").select(TCOLS).eq("feel_v", FEEL_V).eq("feel->>axes", String(AXES_V))
+    .eq("feel->space->>v", String(SPACE_V)).order("feel->space->read_at", { ascending: true, nullsFirst: true }).order("votes", { ascending: false, nullsFirst: false }).limit(SPACE_N);
+  let ts = (data ?? []) as any[];
+  const { data: rest } = await admin.from("titles").select(TCOLS).eq("feel_v", FEEL_V).eq("feel->>axes", String(AXES_V))
+    .or(`feel->space.is.null,feel->space->>v.neq.${SPACE_V}`).order("feel_at").limit(200);
+  const aside = ((rest ?? []) as any[]).filter((t) => !notSetAside(t)).slice(0, 1);   // one set-aside title a round, least recently tried
+  if (aside.length) ts = [...aside, ...ts].slice(0, SPACE_N);
+  if (!ts.length) return 0;
+  let out: any[];
+  try { ({ out } = await call("A", spacePrompt(ts as T[]), "space", ts.length)); } catch { return 0; }
+  const rows: any[] = [], at = new Date().toISOString(), got = new Set<string>();
+  out.forEach((x, i) => {
+    const t = ts[nOf(x, i)]; if (!t || got.has(t.id)) return;
+    const had = t.feel?.space, space = Number(had?.v) === SPACE_V ? mergeReading(had, x, 1 / 3, at) : spaceOf(x);
+    if (space) { got.add(t.id); rows.push({ id: t.id, set: { space: Number(had?.v) === SPACE_V ? space : { ...space, read_at: at }, space_miss: 0 } }); }
+  });
+  // a title the model skipped still moves to the back of the line, so the round never sticks on it
+  for (const t of ts) if (!got.has(t.id)) rows.push({ id: t.id, set: Number(t.feel?.space?.v) === SPACE_V ? { space: { ...t.feel.space, read_at: at } } : { space_miss: (Number(t.feel?.space_miss) || 0) + 1 } });
+  if (rows.length) await admin.rpc("feel_remap", { rows });
+  return got.size;
 }
 
 // ---------- the second AI (Dec 19 2026, owner: wrong curves "can't be left to the user"; second.ts) ----------
@@ -649,7 +684,12 @@ async function tick() {
     const night = h >= 1 && h < 7, m = new Date().getUTCMinutes();
     if (night ? m % 4 === 0 : m % 30 === 0) {
       const { count } = await admin.from("titles").select("id", { count: "exact", head: true }).eq("feel_v", FEEL_V).or(`feel->axes.is.null,feel->>axes.neq.${AXES_V}`);
-      if (!count) out.space = await spaceRound(1);
+      // new and old titles first; once none are left, a fresh reading every 8 minutes at night only (about 45 calls a
+      // night, half of the first fill's pace)
+      if (!count) {
+        if (await spaceLeft()) out.space = await spaceRound(1);
+        else if (night && m % 8 === 0) out.reread = await readRound();
+      }
     }
   }
   // tidy the call log
@@ -704,7 +744,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const body = await req.json();
-    if (["tick", "admin", "rescore", "pairs", "refit", "remap", "space", "space_one", "check"].includes(body.action)) {
+    if (["tick", "admin", "rescore", "pairs", "refit", "remap", "space", "reread", "space_one", "check"].includes(body.action)) {
       const { data: sec } = await admin.from("server_keys").select("value").eq("name", "cron").maybeSingle();
       if (!sec?.value?.secret || req.headers.get("x-cron") !== sec.value.secret) return json({ error: "forbidden" }, 403);
       if (body.action === "tick") return json(await tick());
@@ -719,7 +759,8 @@ Deno.serve(async (req) => {
       if (body.action === "pairs") { const pairs = await pairRound(body.calls ?? PAIR_CALLS); return json({ pairs, moved: await refit() }); }
       if (body.action === "refit") return json({ moved: await refit() });
       if (body.action === "remap") return json({ remapped: await remapRound(Math.min(6, body.calls ?? 3)) });
-      if (body.action === "space") return json({ scored: await spaceRound(Math.min(6, body.calls ?? 1)) });
+      if (body.action === "space") return json({ scored: await spaceRound(Math.min(6, body.calls ?? 1)), left: await spaceLeft() });
+      if (body.action === "reread") { let n = 0; for (let i = 0; i < Math.min(3, body.calls ?? 1); i++) n += await readRound(); return json({ reread: n }); }
       if (body.action === "space_one") return json({ space: await spaceNow(String(body.title_id ?? "")) });
       if (body.action === "check") { let n = 0; for (let i = 0; i < Math.min(4, body.calls ?? 1); i++) n += await checkRound(); return json({ checked: n, resting: groqRest > Date.now() ? Math.round((groqRest - Date.now()) / 1000) : 0 }); }
       // admin: score these titles now as one batch (the 20-title check)

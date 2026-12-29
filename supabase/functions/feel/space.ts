@@ -62,6 +62,26 @@ export function spaceOf(x: any): { v: number; spots: Spots; extra: Record<string
   return { v: SPACE_V, spots, extra, trail: trailOf(spots) };
 }
 
+/** A fresh Gemini reading merged into a saved v3 space (Dec 29 2026, owner: the nightly scoring "needs to keep on going
+ *  on... even at a slower pace"). space.gem holds Gemini's own spots and gn how many readings are in it: readings are
+ *  averaged up to KEEP (on Dec 19, two readings averaged made the curves steadier: shape .85-.92 -> .89-.98), then each
+ *  new one replaces a KEEP-th of the mean, so the scores keep getting refreshed for good. The second AI's spots (chk), when
+ *  there, still count one part to Gemini's two. Null when the reading is incomplete (nothing changes). */
+export const KEEP = 3;
+export function mergeReading(space: any, x: any, w = 1 / 3, at = new Date().toISOString()) {
+  const fresh = spaceOf(x); if (!fresh || Number(space?.v) !== SPACE_V) return null;
+  const gem: Spots = space.gem ?? space.spots, gn = Math.max(1, Number(space.gn) || 1);
+  const k = Math.min(gn, KEEP - 1) + 1;   // the new reading's share is 1/k
+  const mix = (a: number[], b: number[]) => a.map((v, j) => r1(v + (b[j] - v) / k));
+  const gem2 = {} as Spots; for (const m of MOMENTS) gem2[m] = mix(gem[m], fresh.spots[m]);
+  const extra: Record<string, number> = { ...(space.extra ?? {}) };
+  for (const [key, v] of Object.entries(fresh.extra)) extra[key] = extra[key] == null ? v : r1(extra[key] + (v - extra[key]) / k);
+  const chk = space.chk?.spots as Spots | undefined;
+  const spots = {} as Spots;
+  for (const m of MOMENTS) spots[m] = chk?.[m]?.length === 8 ? gem2[m].map((g, j) => r1(Math.min(9, Math.max(1, (1 - w) * g + w * chk[m][j])))) : gem2[m];
+  return { ...space, spots, extra, trail: trailOf(spots), gem: gem2, gn: Math.min(gn + 1, 99), read_at: at };
+}
+
 /** A saved feel space's whole-watch value for one direction or extra, or null. */
 export function valueOf(space: any, key: string): number | null {
   if (Number(space?.v) !== SPACE_V) return null;
