@@ -40,22 +40,26 @@ export const dotOf = (f) => pt(f?.map?.dot);
 // ---------- the maps (Dec 24 2026, owner: "some of the first questions should be the 2D maps, where we place the pointer of
 // where we want the movies to start or end"; "Build all") ----------
 // One map opens every talk, while the films load. A tap says where it should LEAVE you; a drag draws the way from how it
-// starts to how it leaves you. "feel" (Bright-Dark x Slow-Fast) is saved for every title; the other four come from the feel
-// space v3 and are used only once most titles have it. A spot is always [y value, x value] on 1-9.
-// ax: [top, bottom, left, right]; down: the y value grows downwards; lo/hi: the words for each end, y first.
+// starts to how it leaves you. (Jan 1 2027, owner: "in Usher you have not updated the maps that gets asked to the latest
+// ones that are in feels. Update that") Usher asks the same four maps the Feel button shows, in the same order, words and
+// colours (app.js FEEL_MAPS), all from the feel space v3. The old Bright-Dark x Slow-Fast map (f.map) is never drawn now;
+// "legacy" keeps its words only for describing an old saved spot, and an old "feel" key reads as the first map.
+// A spot is always [y value, x value] on 1-9. ax: [top, bottom, left, right]; down: the y value grows downwards.
 export const MAPS = {
-  feel: { y: "dark", x: "pace", down: true, ax: ["Bright", "Dark", "Slow", "Fast"], yw: ["bright", "dark"], xw: ["slow", "fast"] },
   world: { y: "dark", x: "fantasy", down: true, ax: ["Bright", "Dark", "Real", "Fantasy"], yw: ["bright", "dark"], xw: ["real", "fantasy"], ft: "#f5c518, #d65cc8", fb: "#8b1e3f, #3b3a9e" },
   mind: { y: "complex", x: "pace", ax: ["Complex", "Simple", "Slow", "Fast"], yw: ["simple", "complex"], xw: ["slow", "fast"], ft: "#3b3a9e, #b36bf0", fb: "#2f8f86, #ff7a45" },
   heart: { y: "romance", x: "funny", ax: ["Romantic", "Not romantic", "Not funny", "Funny"], yw: ["not romantic", "romantic"], xw: ["serious", "funny"], ft: "#b3456e, #ff8fb1", fb: "#4b5563, #f5c518" },
   chills: { y: "scary", x: "tears", ax: ["Scary", "Not scary", "No tears", "Tears"], yw: ["not scary", "scary"], xw: ["no tears", "tears"], ft: "#8b1e3f, #5b2a86", fb: "#2f8f86, #2486b8" },
 };
-export const mapOf = (key) => MAPS[key] || MAPS.feel;
-/** Where a title sits on a map: which = "dot" (where it leaves you) or "start". Null when it isn't scored for that map. */
-export function pointOf(f, key = "feel", which = "dot") {
-  if (key === "feel" || !MAPS[key]) return pt(f?.map?.[which]);
-  const v = +f?.space?.v === 3 ? f.space.trail?.[which] : null; if (!Array.isArray(v) || v.length !== 8) return null;
-  return pt([v[DIRS.indexOf(MAPS[key].y)], v[DIRS.indexOf(MAPS[key].x)]]);
+export const FIRST = "world";   // the first Feel map: every talk and movie night opens with it unless their words settle it
+const LEGACY = { y: "dark", x: "pace", down: true, ax: ["Bright", "Dark", "Slow", "Fast"], yw: ["bright", "dark"], xw: ["slow", "fast"] };
+export const keyOf = (key) => (MAPS[key] ? key : FIRST);
+export const mapOf = (key) => (key === "legacy" ? LEGACY : MAPS[keyOf(key)]);
+/** Where a title sits on a map: which = "dot" (where it leaves you) or "start". Null when it isn't on the feel space yet. */
+export function pointOf(f, key = FIRST, which = "dot") {
+  if (key === "legacy") return pt(f?.map?.[which]);
+  const m = MAPS[keyOf(key)], v = +f?.space?.v === 3 ? f.space.trail?.[which] : null; if (!Array.isArray(v) || v.length !== 8) return null;
+  return pt([v[DIRS.indexOf(m.y)], v[DIRS.indexOf(m.x)]]);
 }
 // what their words already settle, per direction: a map about something they've said is a wasted question
 const SAID = {
@@ -70,10 +74,9 @@ const SAID = {
 };
 export const saidDirs = (text) => new Set(Object.keys(SAID).filter((d) => SAID[d].test(String(text || ""))));
 /** The map worth asking first: the one that settles the most they haven't said. all: are the other four maps scored? */
-export function openingMap(text, { all = false } = {}) {
+export function openingMap(text) {
   const said = saidDirs(text), open = (k) => [MAPS[k].y, MAPS[k].x].filter((d) => !said.has(d)).length;
-  const keys = all ? Object.keys(MAPS) : ["feel"];
-  return keys.reduce((best, k) => (open(k) > open(best) ? k : best), "feel");   // a tie goes to the first: every title is on it
+  return Object.keys(MAPS).reduce((best, k) => (open(k) > open(best) ? k : best), FIRST);   // a tie goes to the first map
 }
 /** A second map, once there are films to look at: scored for most of them, about something new, where they sit far apart. */
 export function nextMap(top, feels, used = [], text = "") {
@@ -95,7 +98,7 @@ const START_W = 0.3;   // how it starts counts half as much as where it leaves y
 /** What the start they drew adds to one title. */
 export const startScore = (f, key, starts) => { const p = pointOf(f, key, "start"), s = [...(starts || [])].filter(Boolean); return p && s.length ? START_W * Math.max(...s.map((x) => closeness(p, x))) : 0; };
 /** A map answer in words: "bright and slow", or "starts dark, ends bright". */
-export function mapWords(end, start = null, key = "feel") {
+export function mapWords(end, start = null, key = FIRST) {
   const e = spotWords(end, key); if (!start) return e;
   const b = spotWords(start, key); return b === e ? `${e} all the way` : `starts ${b}, ends ${e}`;
 }
@@ -275,12 +278,7 @@ export function questionsFor(top, feels, asked = new Set(), { anchors = [] } = {
 }
 
 /** Does a tap on the map help? Only when the titles up front sit far apart on it. */
-export function mapHelps(top, feels) {
-  const dots = top.slice(0, 16).map((id) => dotOf(feels.get(id))).filter(Boolean);
-  if (dots.length < 6) return false;
-  const sd = (k) => { const m = dots.reduce((a, d) => a + d[k], 0) / dots.length; return Math.sqrt(dots.reduce((a, d) => a + (d[k] - m) ** 2, 0) / dots.length); };
-  return Math.max(sd(0), sd(1)) >= 1.3;
-}
+export const mapHelps = (top, feels, key = FIRST) => spread(top, feels, key) >= 1.3;
 
 // ---------- rings (the map answer; one per person on movie night) ----------
 
@@ -301,19 +299,19 @@ export function ringScore(dot, spots, mode = "all", w = 0.6) {
   return { add, miss: cs.every((c) => c === 0) };
 }
 /** "One from each": the picks, taken in turn from each person's ring (best first), then the rest. */
-export function pickEach(ranked, spots, feels, n = 3) {
+export function pickEach(ranked, spots, feels, n = 3, key = FIRST) {
   const s = [...spots]; if (s.length < 2) return ranked.slice(0, n);
   const out = [];
   for (let round = 0; out.length < n && round < n; round++) for (const p of s) {
     if (out.length >= n) break;
-    const id = ranked.find((x) => !out.includes(x) && closeness(dotOf(feels.get(x)), p) > 0);
+    const id = ranked.find((x) => !out.includes(x) && closeness(pointOf(feels.get(x), key), p) > 0);
     if (id) out.push(id);
   }
   for (const id of ranked) { if (out.length >= n) break; if (!out.includes(id)) out.push(id); }
   return out;
 }
 /** A spot in a few words, in the map's own words: "bright and slow", "dark and fast", "in between". */
-export function spotWords(p, key = "feel") {
+export function spotWords(p, key = FIRST) {
   if (!p) return "";
   const m = mapOf(key), h = p[0] < 4 ? m.yw[0] : p[0] > 6 ? m.yw[1] : "", i = p[1] < 4 ? m.xw[0] : p[1] > 6 ? m.xw[1] : "";
   return h && i ? `${h} and ${i}` : h || i || "in between";

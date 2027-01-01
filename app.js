@@ -4804,7 +4804,6 @@ function warmUsher() {
   import("./usher/funnel.js?v=" + Date.now()).then((m) => { F = F || m; }).catch(() => {});
   import("./usher/feel.js?v=" + Date.now()).then((m) => { FE = FE || m; }).catch(() => {});
   import("./usher/sorter.js?v=" + Date.now()).then((m) => { ST = ST || m; }).catch(() => {});
-  mapsReady();
 }
 $("btn-usher").onclick = () => { if (U.talk || U.paused) return $("usher").classList.remove("hidden"); uShow("u-start"); $("usher").classList.remove("hidden"); warmUsher(); };
 $("u-close").onclick = () => (U.paused && !U.talk ? $("usher").classList.add("hidden") : closeUsher());
@@ -4827,7 +4826,7 @@ async function startUsher(mode, find = null) {
   F = F || await import("./usher/funnel.js?v=" + Date.now());
   FE = FE || await import("./usher/feel.js?v=" + Date.now()).catch(() => null);
   ST = ST || await import("./usher/sorter.js?v=" + Date.now()).catch(() => null);
-  U.pre = null; U.thinking = false; U.wishAt = 0; U.lastWordAt = 0; mapsReady();
+  U.pre = null; U.thinking = false; U.wishAt = 0; U.lastWordAt = 0;
   U.brief = loadBrief(); U.qs = null; U.fun = null; U.final = null; U.why = new Map(); U.wall = null; U.agreed = new Set();
   buildWall($("u-wall"), []); $("u-count").textContent = "";   // the wall starts empty; their first words fill it (fillWall)
   if (mode === "find") { await lfStartState(); if (find?.media) U.lf.setMedia(find.media === "series" ? "tv" : "movie"); }
@@ -5223,12 +5222,14 @@ async function applyFeelWish(fun) {
 }
 // the map: across slow to fast, down bright to dark (the same as the Feel button), drawn 100 x 60
 const RING_C = ["#ffffff", "#ff5c8a", "#2ec4b6", "#f6b73c", "#5b8def"];
-const mapSpec = (key) => FE?.mapOf?.(key) || { down: true, ax: ["Bright", "Dark", "Slow", "Fast"] };
-const padXY = (p, key = "feel") => { const v = (p[0] - 1) / 8; return [4 + (p[1] - 1) / 8 * 92, 4 + (mapSpec(key).down ? v : 1 - v) * 52]; };
+// (Jan 1 2027, owner: update Usher's maps "to the latest ones that are in feels") the same four maps as the Feel button,
+// placed with the same scale (feelLin), so a spot sits exactly where it sits on the Feel maps
+const mapSpec = (key) => FE?.mapOf?.(key) || { down: true, ax: ["Bright", "Dark", "Real", "Fantasy"], ft: "#f5c518, #d65cc8", fb: "#8b1e3f, #3b3a9e" };
+const padXY = (p, key) => { const v = feelLin(p[0]); return [feelLin(p[1]) * 100, (mapSpec(key).down ? v : 1 - v) * 60]; };
 // the way they drew: a hollow ring where it starts, a curve, the pin and its ring where it leaves you
 function padMark(end, start, key) {
   if (!end) return "";
-  const r = FE?.RING || 1.5, rx = r / 8 * 92, ry = r / 8 * 52, [x, y] = padXY(end, key);
+  const r = FE?.RING || 1.5, rx = r / 8 * 86, ry = r / 8 * 51.6, [x, y] = padXY(end, key);
   let way = "";
   if (start) {
     const [a, b] = padXY(start, key), mx = (a + x) / 2 - (y - b) * 0.16, my = (b + y) / 2 + (x - a) * 0.16;
@@ -5237,8 +5238,9 @@ function padMark(end, start, key) {
   return `<ellipse class="fm-ring" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" style="--rc:#ffffff"/>${way}<circle class="fm-pin" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.8"/>`;
 }
 const dotMarks = (dots, key) => dots.map((p) => { const [x, y] = padXY(p, key); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r=".9"/>`; }).join("");
-function feelPad({ dots = [], rings = [], pick = null, start = null, nums = [], cls = "", key = "feel" } = {}) {
-  const r = FE?.RING || 1.5, rx = r / 8 * 92, ry = r / 8 * 52, m = mapSpec(key);
+function feelPad({ dots = [], rings = [], pick = null, start = null, nums = [], cls = "", key } = {}) {
+  key = FE?.keyOf?.(key) || key || "world";
+  const r = FE?.RING || 1.5, rx = r / 8 * 86, ry = r / 8 * 51.6, m = mapSpec(key);
   const ring = (p, c, dash) => { const [x, y] = padXY(p, key); return `<ellipse class="fm-ring" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" style="--rc:${c}"${dash ? ' stroke-dasharray="2 1.5"' : ""}/>`; };
   // until they've used it a couple of times, a finger shows what a drag does (no words needed)
   const ghost = cls.includes("tap") && !pick && Number(store.get("mapUsed") || 0) < 2
@@ -5251,8 +5253,8 @@ function feelPad({ dots = [], rings = [], pick = null, start = null, nums = [], 
 }
 function padSpot(el, e) {
   const b = el.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * 100, y = (e.clientY - b.top) / b.height * 60;
-  const c = (v) => Math.round(Math.min(9, Math.max(1, v)) * 10) / 10, v = (y - 4) / 52;
-  return [c(1 + (mapSpec(el.dataset.m).down ? v : 1 - v) * 8), c(1 + (x - 4) / 92 * 8)];
+  const c = (v) => Math.round(Math.min(9, Math.max(1, v)) * 10) / 10, un = (f) => 1 + (f - 0.07) / 0.86 * 8, v = y / 60;
+  return [c(un(mapSpec(el.dataset.m).down ? v : 1 - v)), c(un(x / 100))];
 }
 // (Dec 24 2026, owner: "place the pointer of where we want the movies to start or end, or maybe both") one gesture for both:
 // a tap says where it should leave you; a drag draws from how it starts to how it leaves you. moved(end, start) follows the
@@ -5280,22 +5282,12 @@ function wirePad(pad, { moved = () => {}, placed = () => {}, live = () => {} } =
   };
   pad.onpointerup = up(true); pad.onpointercancel = up(false);
 }
-const frontDots = (key = "feel") => (U.fun?.alive() || []).slice(0, 40).map((id) => FE?.pointOf(FEEL.got.get(id), key)).filter(Boolean);
-// are the other four maps scored for most titles yet? (they fill in the background; until then only Bright-Dark x Slow-Fast)
-async function mapsReady() {
-  if (U.mapsAt && Date.now() - U.mapsAt < 600000) return;
-  U.mapsAt = Date.now();
-  try {
-    const n = (f) => f(sb.from("titles").select("id", { count: "exact", head: true })).then((x) => x.count || 0);
-    const [all, on] = await Promise.all([n((q) => q), n((q) => q.eq("feel->space->>v", "3"))]);
-    U.mapsAll = all > 0 && on / all >= 0.7;
-  } catch { U.mapsAll = false; }
-}
+const frontDots = (key) => (U.fun?.alive() || []).slice(0, 40).map((id) => FE?.pointOf(FEEL.got.get(id), key)).filter(Boolean);
 // ---------- the opening map: on screen while the films load ----------
 function openPre() {
   if (!FE || U.mode === "find" || U.pre) return;
   const group = U.mode === "night" && (U.joiners?.size || 0) > 0;
-  U.pre = { m: group ? "feel" : FE.openingMap(B.askText(U.brief), { all: !!U.mapsAll }), p: null, s: null, off: false, note: null };
+  U.pre = { m: group ? FE.FIRST || "feel" : FE.openingMap(B.askText(U.brief)), p: null, s: null, off: false, note: null };
   narrate("While they wait there's a small map on their screen: a tap on it says how the film should leave them, a drag draws how it starts and how it ends.");
   renderQ();
 }
@@ -5338,7 +5330,7 @@ function placePre() {
   const pre = U.pre; U.pre = null;
   if (!FE || !pre || U.mode === "find") return;
   if (U.mode === "night" && (U.joiners?.size || 0) > 0) {   // movie night: everyone's ring; yours is already there
-    const s = U.fun.pushMap("feel"); if (pre.p && pre.m === "feel") U.fun.answerSpot(s.id, pre.p, "me", false, pre.s); return;
+    const s = U.fun.pushMap(FE.FIRST || "feel"); if (pre.p && pre.m === (FE.FIRST || "feel")) U.fun.answerSpot(s.id, pre.p, "me", false, pre.s); return;
   }
   if (pre.live) { const s = U.fun.pushMap(pre.m); U.mapPick = { id: s.id, p: pre.p, s: pre.s }; return; }
   if (!pre.p && !pre.off) { U.fun.pushMap(pre.m); return; }
@@ -6310,7 +6302,7 @@ async function aboutTitle(a) {
   return { title: t.title, year: t.year, type: t.media_type === "tv" ? "series" : "film", story: t.overview, genres: t.genres, cast: (t.cast_names || []).slice(0, 8), by: t.directors || [],
     ...(t.media_type === "tv" ? { seasons: t.seasons, status: t.show_status, next_episode: t.next_air } : { minutes: t.runtime }), age_rating: t.cert, language: LANGN[t.original_language] || t.original_language,
     ...(t.collection_name ? { part_of: `${t.collection_name}${t.collection_part ? `, part ${t.collection_part}` : ""}` } : {}), stream: t.providers?.stream || [], rent: t.providers?.rent || [],
-    themes: (t.keywords || []).slice(0, 12), feels: (f?.tiles || []).map((x) => x[0]), leaves_you: f ? FE?.spotWords(FE.dotOf(f)) : undefined, ...(mine ? { in_their_library: LIB_NAME[listOf(mine)] } : {}),
+    themes: (t.keywords || []).slice(0, 12), feels: (f?.tiles || []).map((x) => x[0]), leaves_you: f ? FE?.spotWords(FE.dotOf(f), "legacy") : undefined, ...(mine ? { in_their_library: LIB_NAME[listOf(mine)] } : {}),
     next: "Answer only what they asked, in one or two short sentences, from these facts. No spoilers. If the answer isn't here, call think with their question; never make it up." };
 }
 async function usherTrailer(a) {
@@ -6762,7 +6754,7 @@ function picksMap(ids, surprise) {
   if (m?.spots?.size && !m.chosen?.has("*")) rings = m.mode === "mid" ? [{ p: FE.middle(m.spots.values()), c: "#ffffff" }] : [...m.spots.values()].map((p, i) => ({ p, c: RING_C[i % RING_C.length] }));
   else if (t?.spot && t.spot[0] != null && t.spot[1] != null) rings = [{ p: t.spot, c: "#ffffff", dash: true }];
   if (!rings.length) return "";
-  const key = m?.m || "feel", nums = ids.map((id, i) => ({ p: FE.pointOf(FEEL.got.get(id), key), t: id === surprise ? "✨" : String(i + 1) })).filter((n) => n.p);
+  const key = FE.keyOf?.(m?.m) || m?.m, nums = ids.map((id, i) => ({ p: FE.pointOf(FEEL.got.get(id), key), t: id === surprise ? "✨" : String(i + 1) })).filter((n) => n.p);
   return nums.length >= 2 ? `<div class="up-map">${feelPad({ rings, nums, key })}</div>` : "";
 }
 // (Dec 15 2026, owner: nothing gets cut) the wall in order: the titles up front first, the rest after them, dimmed; tiles

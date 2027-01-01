@@ -83,7 +83,7 @@ export class Funnel {
   setFeel(target) { this.feelTarget = target && (target.spot || target.want?.length || target.avoid?.length) ? target : null; }
   /** The map question, if it was asked (the first one: the opening map, and the only one rings are compared on). */
   mapStep() { return this.steps.find((s) => s.kind === "q" && s.map) || null; }
-  mapsAsked() { return this.steps.filter((s) => s.kind === "q" && s.map).map((s) => s.m || "feel"); }
+  mapsAsked() { return this.steps.filter((s) => s.kind === "q" && s.map).map((s) => FE.keyOf(s.m)); }
   /** (Dec 24 2026) the map they already answered (or skipped) while the films were loading: it counts as the first question. */
   placeMap(key, spot, start = null) {
     const step = this.pushMap(key);
@@ -205,8 +205,9 @@ export class Funnel {
       question: after ? "What's not quite right about these three?" : "", answers: [], options: [] };   // (Dec 16 2026, owner) the open "What else matters?" question is gone: this step is only the "thinking" moment before a tap question
     this.steps.push(step); return step;
   }
-  pushMap(key = "feel") {
-    const step = { kind: "q", id: ++this.qid, facet: "feel:map" + (key === "feel" ? "" : ":" + key), map: true, m: key, starts: new Map(), source: "feel", question: "Where should it leave you?", answers: [], options: [], spots: new Map() };
+  pushMap(key = FE.FIRST) {
+    key = FE.keyOf(key);
+    const step = { kind: "q", id: ++this.qid, facet: "feel:map:" + key, map: true, m: key, starts: new Map(), source: "feel", question: "Where should it leave you?", answers: [], options: [], spots: new Map() };
     this.steps.push(step); return step;
   }
   /** Among the written questions not asked yet: the one whose answers split the titles up front most evenly. Looks at the
@@ -333,7 +334,7 @@ export class Funnel {
     this.done = true; this.skipOpen();
     const { front, back } = this.rank(), all = [...front, ...back];
     const m = this.mapStep();   // "One from each": the picks come in turn from each person's ring
-    const picks = m?.mode === "each" ? FE.pickEach(all, m.spots.values(), this.feel, n) : all.slice(0, n);
+    const picks = m?.mode === "each" ? FE.pickEach(all, m.spots.values(), this.feel, n, m.m) : all.slice(0, n);
     const surprise = all.find((id) => !picks.includes(id)) || null;
     return { picks, surprise, surpriseCut: !!surprise && !front.includes(surprise) };
   }

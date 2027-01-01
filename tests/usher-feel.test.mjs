@@ -3,13 +3,17 @@
 import * as FE from "../usher/feel.js";
 import * as F from "../usher/funnel.js";
 import assert from "node:assert/strict";
+// (Jan 1 2027) Usher's maps are the Feel maps: the first is Real-Fantasy (across) x Bright-Dark (down), read from the v3 trail.
+// v3(m) gives a fixture the same spots on that map as its old f.map ([dark, across]).
+const v3 = (m) => { const o = (p) => (p ? [p[0], p[1], 5, 5, 5, 5, 5, 5] : undefined); return { v: 3, trail: { dot: o(m.dot), start: o(m.start || m.dot), peak: o(m.peak || m.dot), end: o(m.end || m.dot) } }; };
+const withV3 = (f) => ({ ...f, space: v3(f.map) });
 
 // 40 titles: half light and calm (cozy, ends smiling), half heavy and intense (thrilling, ends shaken)
 const ts = Array.from({ length: 40 }, (_, i) => ({ id: "movie:" + i, media_type: "movie", genres: ["Drama"], title: "T" + i }));
 const feels = new Map(ts.map((t, i) => {
   const light = i % 2 === 0, h = light ? 2.5 : 7.5, x = light ? 2.5 : 7.5;
   return [t.id, { v: 1, map: { dot: [h, x], start: [h, light ? 2.4 : 3], peak: [h, light ? 3 : 8.5], end: [light ? 2 : 7.2, x] },
-    tiles: light ? [["Cozy", 3], ["Funny", 2]] : [["Thrilling", 3], ["Tense", 2]] }];
+    tiles: light ? [["Cozy", 3], ["Funny", 2]] : [["Thrilling", 3], ["Tense", 2]] }].map((x, k) => (k ? withV3(x) : x));
 }));
 
 // helpers
@@ -20,7 +24,7 @@ assert.ok(FE.fit(feels.get("movie:1"), { spot: [2, 2], want: ["Cozy"] }) < 0, "a
 assert.equal(FE.cleanTarget({ heavy: null, intense: null, want: ["Nope"] }), null, "nothing about feeling: no target");
 assert.deepEqual(FE.cleanTarget({ heavy: 3, want: ["Cozy", "x"] }).spot, [3, null]);
 assert.ok(FE.overlap([[3, 3], [4, 4]]) && !FE.overlap([[2, 2], [8, 8]]));
-assert.equal(FE.spotWords([2, 8]), "bright and fast");
+assert.equal(FE.spotWords([2, 8]), "bright and fantasy"); assert.equal(FE.spotWords([2, 8], "legacy"), "bright and fast"); assert.equal(FE.mapOf("feel"), FE.MAPS.world, "an old saved map key reads as the first Feel map");
 const pq = FE.pairQuestion(ts.map((t) => t.id), feels);
 assert.ok(pq && /tonight\?$/.test(pq.question) && pq.answers.length === 3, "a pair of feelings that splits them: " + pq?.question);
 
@@ -60,7 +64,7 @@ q = f.nextQuestion();
 assert.notEqual(q.source, "feel", "under 70% scored: no feeling question");
 
 // the map question in just me: when the titles up front sit far apart on the map and no feeling question splits them
-const flat = new Map(ts.map((t, i) => { const x = i % 2 ? 8 : 2; return [t.id, { v: 1, map: { dot: [5, x], start: [5, x], peak: [5, x + 0.5], end: [5, x] }, tiles: [["Epic", 3]] }]; }));
+const flat = new Map(ts.map((t, i) => { const x = i % 2 ? 8 : 2; return [t.id, { v: 1, map: { dot: [5, x], start: [5, x], peak: [5, x + 0.5], end: [5, x] }, tiles: [["Epic", 3]] }].map((x, k) => (k ? withV3(x) : x)); }));
 const two = [...story, { question: "Any dogs?", answers: ["Dogs", "No dogs"], tags: new Map(ts.map((t, i) => [t.id, [i % 3 ? 0 : 1]])) }];
 f = new F.Funnel(ts, { feel: flat, story: two });
 q = f.nextQuestion(); assert.ok(!q.map, "never first"); f.answer(q.options[0].label);
@@ -70,10 +74,10 @@ assert.ok(q?.map, "the map question comes when it helps");
 f.answerSpot(q.id, [5, 2]);
 assert.ok(f.alive().every((id) => flat.get(id).map.dot[1] < 5), "outside the ring moves back");
 assert.equal(f.all().length, 40, "and nothing is cut");
-assert.ok(f.answers().some((a) => a.includes("slow")));
+assert.ok(f.answers().some((a) => a.includes("real")));
 f.back(); assert.equal(f.mapStep().spots.size, 0, "back clears the ring");
 // all on one spot: the map doesn't help, so it isn't asked
-const same = new Map(ts.map((t) => [t.id, { v: 1, map: { dot: [5, 5], start: [5, 5], peak: [5, 5.5], end: [5, 5] }, tiles: [["Epic", 3]] }]));
+const same = new Map(ts.map((t) => [t.id, withV3({ v: 1, map: { dot: [5, 5], start: [5, 5], peak: [5, 5.5], end: [5, 5] }, tiles: [["Epic", 3]] })]));
 f = new F.Funnel(ts, { feel: same, story: two });
 f.answer(f.nextQuestion().options[0].label); f.answer(f.nextQuestion().options[0].label);
 q = f.nextQuestion(); assert.ok(!q?.map, "map not asked when it can't help");
@@ -152,11 +156,12 @@ console.log("feel space questions ok");
 
 // (Dec 24 2026) the opening map: one gesture, a tap (where it leaves you) or a drag (how it starts, how it leaves you)
 {
-  assert.equal(FE.openingMap("very romantic, very comedy, Christmas", { all: true }), "feel", "both ends unsaid: the map every title is on");
-  assert.equal(FE.openingMap("a slow scary film", { all: true }), "world"); assert.equal(FE.openingMap("a slow scary film"), "feel", "only the first map until the others are scored");
-  assert.equal(FE.mapWords([8, 5], null), "dark"); assert.equal(FE.mapWords([2, 8], [8, 2]), "starts dark and slow, ends bright and fast"); assert.equal(FE.mapWords([2, 8], [2, 8]), "bright and fast all the way");
+  assert.equal(FE.openingMap("very romantic, very comedy, Christmas"), "world", "both ends unsaid: the first Feel map");
+  assert.equal(FE.openingMap("a dark fantasy epic"), "mind", "both of the first map's ends said: a map about something unsaid");
+  assert.ok(Object.keys(FE.MAPS).every((k) => k !== "feel"), "the old Bright-Dark x Slow-Fast map is never asked");
+  assert.equal(FE.mapWords([8, 5], null), "dark"); assert.equal(FE.mapWords([2, 8], [8, 2]), "starts dark and real, ends bright and fantasy"); assert.equal(FE.mapWords([2, 8], [2, 8]), "bright and fantasy all the way");
   assert.equal(FE.spotWords([8, 8], "heart"), "romantic and funny");
-  const fl = new Map([["movie:1", { map: { dot: [2, 5], start: [8, 5] } }], ["movie:2", { map: { dot: [2, 5], start: [2, 5] } }], ["movie:3", { map: { dot: [8, 5], start: [8, 5] } }]]);
+  const fl = new Map([["movie:1", { map: { dot: [2, 5], start: [8, 5] } }], ["movie:2", { map: { dot: [2, 5], start: [2, 5] } }], ["movie:3", { map: { dot: [8, 5], start: [8, 5] } }]].map(([k, f]) => [k, withV3(f)]));
   const rows = [1, 2, 3].map((i) => ({ id: "movie:" + i, title: "T" + i, genres: [], media_type: "movie" }));
   const g = new F.Funnel(rows, { feel: fl });
   g.placeMap("feel", [2, 5], [8, 5]);
